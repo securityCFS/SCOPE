@@ -9,6 +9,7 @@ import {
   createLoginCode,
   createPrivateGateway,
   inferDeviceName,
+  isSafePublicShareSuffix,
   listTrustedDevices,
   loadOrCreatePrivateAccessToken,
   parsePortOrigin,
@@ -1078,8 +1079,19 @@ test("opt-in public static share enforces isolated read-only GET/HEAD, strips co
       response.end();
       return;
     }
+    if (request.url === "/dir/") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><html><head><title>Directory listing for /dir/</title></head><body><ul><li>secret.txt</li></ul></body></html>");
+      return;
+    }
+    if (request.url === "/boom") {
+      request.socket.destroy();
+      return;
+    }
     response.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
+      Server: "SimpleHTTP/0.6 Python/3.12.3",
+      "X-Powered-By": "SecretStack",
       "Set-Cookie": "leak=1; Path=/",
       "Service-Worker-Allowed": "/",
       "Clear-Site-Data": '"cookies"',
@@ -1190,6 +1202,11 @@ test("opt-in public static share enforces isolated read-only GET/HEAD, strips co
   assert.equal(docRes.body.includes("window.WebSocket="), false);
   assert.equal(docRes.headers["x-robots-tag"], "noindex, nofollow, noarchive");
   assert.equal(docRes.headers["referrer-policy"], "no-referrer");
+  assert.equal(docRes.headers["cross-origin-resource-policy"], "same-origin");
+  assert.match(docRes.headers["permissions-policy"] || "", /camera=\(\)/);
+  assert.match(docRes.headers["content-security-policy"] || "", /form-action 'none'/);
+  assert.equal(docRes.headers.server, undefined);
+  assert.equal(docRes.headers["x-powered-by"], undefined);
   assert.equal(docRes.headers["set-cookie"], undefined);
   assert.equal(docRes.headers["service-worker-allowed"], undefined);
   assert.equal(docRes.headers["clear-site-data"], undefined);
@@ -1200,6 +1217,39 @@ test("opt-in public static share enforces isolated read-only GET/HEAD, strips co
   assert.equal(upstreamSeen.at(-1).origin, "");
   assert.equal(upstreamSeen.at(-1).referer, "");
   assert.equal(upstreamSeen.at(-1).range, "bytes=0-100");
+
+  // Path traversal, dotfiles, sensitive files, and directory listings are blocked before/without leaking server data
+  const seenBeforeBlock = upstreamSeen.length;
+  for (const unsafe of [
+    "/.env",
+    "/.git/config",
+    "/.ssh/id_rsa",
+    "/.scope/private-access.json",
+    "/private-access.json",
+    "/cert.pem",
+    "/data.sqlite3",
+    "/%2e%2e/etc/passwd",
+    "/%252e%252e/secret",
+    "/foo%5cbar",
+    "/null%00.html",
+  ]) {
+    assert.equal(isSafePublicShareSuffix(unsafe), false, unsafe);
+    const blocked = await rawRequest(`${gatewayUrl}/s/${validShareToken}${unsafe}`, { host: shareHost });
+    assert.equal(blocked.status, 403, unsafe);
+  }
+  assert.equal(upstreamSeen.length, seenBeforeBlock, "blocked paths must never reach upstream");
+  assert.equal(isSafePublicShareSuffix("/assets/chart-v2.png"), true);
+  assert.equal(isSafePublicShareSuffix("/docs/index.html"), true);
+
+  const dirListRes = await rawRequest(`${gatewayUrl}/s/${validShareToken}/dir/`, { host: shareHost, headers: { accept: "text/html" } });
+  assert.equal(dirListRes.status, 403);
+  assert.match(dirListRes.body, /目录列表浏览已禁用/);
+  assert.equal(dirListRes.body.includes("secret.txt"), false);
+
+  const boomRes = await rawRequest(`${gatewayUrl}/s/${validShareToken}/boom`, { host: shareHost, headers: { accept: "text/html" } });
+  assert.equal(boomRes.status, 502);
+  assert.equal(boomRes.body.includes("127.0.0.1"), false);
+  assert.equal(boomRes.body.includes(String(docPort)), false);
 
   // CSS and Location redirect rewriting under /s/<token>
   const cssRes = await rawRequest(`${gatewayUrl}/s/${validShareToken}/style.css`, { host: shareHost });

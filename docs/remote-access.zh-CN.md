@@ -278,8 +278,8 @@ scope service install --with-gateway --with-cloudflared --tunnel scope-hub --por
 1. **默认零暴露**：只有你在 SCOPE 顶部 **端口** 弹窗中对某个已连接端口手动点击地球图标（**公网分享**）、选择有效期（`24 小时` / `7 天` / `手动撤销`）并确认后，才会生成 192 位不可预测的随机分享链接。
 2. **硬安全边界**：
    - **独立分享域名隔离（`SCOPE_SHARE_ORIGIN=https://share.yourdomain.com`，强烈推荐）**：主控制台 `scope.yourdomain.com` 保持 100% 受 Cloudflare Access 与 `scope_private` 双重锁死；分享域名**仅**放行 `/s/<192位随机Token>/*`，访问 `/`、`/scope-api/*`、`/scope-auth` 或 `/scope-port/*` 一律返回 `404`。
-   - **严格只读静态模式**：仅允许 `GET` 与 `HEAD`（`POST`/`PUT`/`DELETE`/`PATCH` 一律 `405`），硬拒绝 WebSocket 升级与 `Service-Worker: script`（`403`），双向彻底剥离所有 `Cookie`、`Authorization` 与 `Set-Cookie`。
-   - **防搜索引擎收录与防 Token 泄漏**：所有响应自动附加 `X-Robots-Tag: noindex, nofollow, noarchive` 与 `Referrer-Policy: no-referrer`，避免被搜索引擎抓取，且在文档内点击外链不会通过 `Referer` 泄漏分享 Token。
+   - **严格只读静态契约与防数据泄漏隔离**：仅允许 `GET` 与 `HEAD`（`POST`/`PUT`/`DELETE`/`PATCH` 一律 `405`），硬拒绝 WebSocket 升级与 `Service-Worker: script`（`403`），双向剥离所有 `Cookie`/`Authorization`/`Set-Cookie`，抹除上游 `Server`/`X-Powered-By` 指纹与内部报错细节，禁止自动目录列表浏览（`Directory listing` / `Index of` → `403`），并在请求到达上游前硬拦截所有路径穿越（`..` / `%2e` / 反斜杠 / 空字节）、隐藏文件（`/.env`、`/.git`、`/.ssh`、`/.scope` 等）以及密钥/数据库文件（`.pem`、`.key`、`.sqlite`、`private-access.json`）。
+   - **浏览器沙箱、防收录与防 Token 泄漏**：所有响应自动附加 `X-Robots-Tag: noindex, nofollow, noarchive`、`Referrer-Policy: no-referrer`、`Cross-Origin-Resource-Policy: same-origin`、`Permissions-Policy` 及默认 `Content-Security-Policy`（`frame-ancestors 'self'; form-action 'none'; base-uri 'self'; object-src 'none'`）。
    - **一键立即撤销 & 停端口自动失效**：点击 **撤销** 或停止该端口转发，公网链接立即失效并返回 `404`。
 
 ```sh

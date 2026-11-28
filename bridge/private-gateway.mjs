@@ -47,6 +47,29 @@ const PUBLIC_SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{24,64}$/;
 const SHARE_ORIGIN_PREFIX_RE = /^\/s\/([A-Za-z0-9_-]{24,64})(?:(\/.*))?$/;
 const SAME_ORIGIN_SHARE_PREFIX_RE = /^\/scope-share\/([A-Za-z0-9_-]{24,64})(?:(\/.*))?$/;
 const PUBLIC_SHARE_ALLOWED_METHODS = new Set(["GET", "HEAD"]);
+const PUBLIC_SHARE_SENSITIVE_FILE_RE =
+  /(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|authorized_keys|known_hosts|private-access\.json|credentials\.json|secrets?\.json|shadow|passwd|config\.yml)$/i;
+const PUBLIC_SHARE_SENSITIVE_EXT_RE =
+  /\.(?:env|pem|key|p12|pfx|jks|kdbx|sqlite|sqlite3|db|db-wal|db-shm|bak|swp|swo)$/i;
+const PUBLIC_SHARE_DIR_LISTING_RE =
+  /<title>\s*(?:Directory listing for|Index of)\b/i;
+const PUBLIC_SHARE_STRIPPED_RESPONSE_HEADERS = [
+  "set-cookie",
+  "access-control-allow-origin",
+  "access-control-allow-credentials",
+  "www-authenticate",
+  "server",
+  "x-powered-by",
+  "x-aspnet-version",
+  "via",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "upgrade",
+  ...PORT_PROXY_STRIPPED_RESPONSE_HEADERS,
+];
+const PUBLIC_SHARE_DEFAULT_CSP =
+  "frame-ancestors 'self'; form-action 'none'; base-uri 'self'; object-src 'none'";
 const PUBLIC_SHARE_SAFE_UPSTREAM_HEADERS = [
   "accept",
   "accept-language",
@@ -86,6 +109,40 @@ export function parsePortProxyPath(pathname = "") {
     suffix,
     needsTrailingSlash: suffix === "",
   };
+}
+
+export function isSafePublicShareSuffix(rawSuffix = "/") {
+  if (typeof rawSuffix !== "string") return false;
+  const checkVariant = (candidate) => {
+    if (candidate.includes("\0") || candidate.includes("\\")) return false;
+    if (/%(?:00|5c)/i.test(candidate)) return false;
+    const segments = candidate.split("/");
+    for (const seg of segments) {
+      if (!seg) continue;
+      if (seg === "." || seg === ".." || seg.startsWith(".")) return false;
+    }
+    if (
+      PUBLIC_SHARE_SENSITIVE_FILE_RE.test(candidate) ||
+      PUBLIC_SHARE_SENSITIVE_EXT_RE.test(candidate)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  let current = rawSuffix;
+  if (!checkVariant(current)) return false;
+  for (let round = 0; round < 3; round += 1) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return false;
+    }
+    if (!checkVariant(decoded)) return false;
+    if (decoded === current) break;
+    current = decoded;
+  }
+  return true;
 }
 
 export function parsePublicSharePath(pathname = "", { sameOrigin = false } = {}) {
@@ -136,6 +193,11 @@ function publicShareSecurityHeaders(response) {
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("X-Frame-Options", "SAMEORIGIN");
+  response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  response.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=()",
+  );
 }
 
 function sendPublicShareHtml(response, statusCode, { title, summary, detail = "" }) {
@@ -712,6 +774,9 @@ function proxyRequest(
       upstreamResponse.pipe(response);
     },
   );
+  upstream.on("timeout", () => {
+    upstream.destroy(new Error("Upstream response timed out"));
+  });
   upstream.on("error", (error) => {
     if (response.headersSent) {
       response.destroy(error);
@@ -937,6 +1002,9 @@ function proxyPortRequest(
       });
     },
   );
+  upstream.on("timeout", () => {
+    upstream.destroy(new Error("Upstream response timed out"));
+  });
   upstream.on("error", (error) => {
     if (response.headersSent) {
       response.destroy(error);
@@ -960,18 +1028,22 @@ function proxyPortRequest(
   }
 }
 
-function sendPublicShareUpstreamError(request, response, message) {
+function sendPublicShareUpstreamError(request, response, internalDetail = "") {
+  if (internalDetail) {
+    console.warn(
+      `[scope-share] 502 method=${request.method || "GET"}: ${internalDetail}`,
+    );
+  }
   if (acceptsHtml(request)) {
     sendPublicShareHtml(response, 502, {
       title: "分享文档暂时不可访问",
-      summary: "上游静态文档服务未返回有效的 HTTP 响应，请稍后重试或联系分享者确认服务正在运行。",
-      detail: message,
+      summary: "上游静态文档服务暂时不可用，请稍后重试或联系分享者确认服务正在运行。",
     });
     return;
   }
   publicShareSecurityHeaders(response);
   response.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
-  response.end(JSON.stringify({ error: message }));
+  response.end(JSON.stringify({ error: "Shared document service unavailable" }));
 }
 
 function sanitizePublicShareHeaders(
@@ -1011,21 +1083,17 @@ function proxyPublicShareRequest(
       port: target.port,
       method: request.method,
       path: upstreamPath,
+      timeout: 30_000,
       headers: sanitizePublicShareHeaders(request, prefix, {
         upstreamHostHeader,
       }),
     },
     (upstreamResponse) => {
       const headers = { ...upstreamResponse.headers };
-      delete headers["set-cookie"];
-      delete headers["access-control-allow-origin"];
-      delete headers["access-control-allow-credentials"];
-      delete headers["www-authenticate"];
-      delete headers.connection;
-      delete headers["keep-alive"];
-      delete headers["proxy-connection"];
-      delete headers.upgrade;
-      for (const name of PORT_PROXY_STRIPPED_RESPONSE_HEADERS) delete headers[name];
+      for (const name of PUBLIC_SHARE_STRIPPED_RESPONSE_HEADERS) delete headers[name];
+      if (!headers["content-security-policy"]) {
+        headers["content-security-policy"] = PUBLIC_SHARE_DEFAULT_CSP;
+      }
       const statusCode = upstreamResponse.statusCode || 502;
       if (
         statusCode >= 300 &&
@@ -1081,9 +1149,22 @@ function proxyPublicShareRequest(
           return;
         }
         const rawText = Buffer.concat(chunks).toString("utf8");
+        if (isHtml && PUBLIC_SHARE_DIR_LISTING_RE.test(rawText.slice(0, 2048))) {
+          if (acceptsHtml(request)) {
+            sendPublicShareHtml(response, 403, {
+              title: "目录列表浏览已禁用",
+              summary: "出于安全隔离，公网文档分享仅允许访问具体静态页面，不支持浏览服务器目录列表。",
+            });
+          } else {
+            publicShareSecurityHeaders(response);
+            response.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+            response.end(JSON.stringify({ error: "Directory listing is disabled for public shares" }));
+          }
+          return;
+        }
         const rewritten = isHtml
           ? rewriteProxyHtml(rawText, prefix, {
-              injectRuntimeShim: !headers["content-security-policy"],
+              injectRuntimeShim: !upstreamResponse.headers["content-security-policy"],
               allowWebSocket: false,
             })
           : rewriteProxyCss(rawText, prefix);
@@ -1106,6 +1187,9 @@ function proxyPublicShareRequest(
       });
     },
   );
+  upstream.on("timeout", () => {
+    upstream.destroy(new Error("Upstream response timed out"));
+  });
   upstream.on("error", (error) => {
     if (response.headersSent) {
       response.destroy(error);
@@ -1801,6 +1885,13 @@ export function createPrivateGateway({
       );
       return;
     }
+    const rawPathname = String(request.url || "/").split("?", 1)[0];
+    if (!isSafePublicShareSuffix(rawPathname)) {
+      publicShareSecurityHeaders(response);
+      response.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      response.end(JSON.stringify({ error: "Path is blocked by public share isolation policy" }));
+      return;
+    }
     const parsed = parsePublicSharePath(requestUrl.pathname, { sameOrigin });
     if (!parsed) {
       publicShareSecurityHeaders(response);
@@ -1832,6 +1923,12 @@ export function createPrivateGateway({
         Location: `${parsed.prefix}/${requestUrl.search}`,
       });
       response.end();
+      return;
+    }
+    if (!isSafePublicShareSuffix(parsed.suffix)) {
+      publicShareSecurityHeaders(response);
+      response.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      response.end(JSON.stringify({ error: "Path is blocked by public share isolation policy" }));
       return;
     }
     proxyPublicShareRequest(
