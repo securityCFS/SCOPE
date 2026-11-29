@@ -1,8 +1,10 @@
 """One owned Claude stream-json process, with durable UI control and event snapshots."""
+import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import signal
 import subprocess
@@ -21,6 +23,7 @@ queue = []
 seen = set()
 subagents = {}
 finished = False
+turn_failed = False
 stopping = None
 closing = None
 initialized = False
@@ -30,6 +33,120 @@ last_snapshot = None
 signal_stage = 0
 inflight = set()
 session_state = None
+last_assistant_error = None
+last_stream_error = None
+last_rate_limit_rejection = None
+last_system_error = ""
+non_json_stdout = []
+
+def _stringify(val):
+    if isinstance(val, str):
+        return val.strip()
+    if val is None:
+        return ""
+    if isinstance(val, dict):
+        if isinstance(val.get("message"), str) and val["message"].strip():
+            return val["message"].strip()
+        try:
+            return json.dumps(val, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(val)
+    return str(val).strip()
+
+def _join_errors(errs):
+    if not isinstance(errs, list):
+        return _stringify(errs)
+    parts = [_stringify(item) for item in errs]
+    return "\n".join(p for p in parts if p)
+
+def _extract_http_status(text):
+    for pat in (
+        r"\bAPI\s+Error:\s*(\d{3})\b",
+        r"\bstatus(?:\s+code)?[\s:=]+(\d{3})\b",
+        r"\bHTTP(?:/[\d.]+)?\s+(\d{3})\b",
+        r"(?:^|[\s{(\"'[])(400|401|402|403|429|500|502|503|504|529)(?:\s+\{|\s+Forbidden\b|\s+Unauthorized\b|\s+Too Many Requests\b|\s+Overloaded\b)",
+    ):
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            code = int(m.group(1))
+            if 400 <= code <= 599:
+                return code
+    return None
+
+def _format_reset_ts(val):
+    try:
+        num = float(val)
+        if num > 1e12:
+            num = num / 1000.0
+        if num <= 0:
+            return ""
+        return datetime.datetime.fromtimestamp(num, tz=datetime.timezone.utc).strftime("%m-%d %H:%M UTC")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+def classify_claude_error(text="", api_error="", stop_reason="", stop_details=None, subtype="", denials=None, rate_limit_info=None, stderr="", stdout_extra=""):
+    parts = [_stringify(p) for p in (text, stderr, stdout_extra) if _stringify(p)]
+    combined = "\n".join(parts)
+    api_err = _stringify(api_error).lower()
+    stop = _stringify(stop_reason).lower()
+    sub = _stringify(subtype).lower()
+    http_status = _extract_http_status(combined)
+    stop_cat = ""
+    stop_exp = ""
+    if isinstance(stop_details, dict):
+        raw_cat = stop_details.get("category") or stop_details.get("reason") or stop_details.get("policy") or ""
+        if isinstance(raw_cat, str) and raw_cat.strip() and raw_cat.strip().lower() != "refusal":
+            stop_cat = raw_cat.strip()
+        if isinstance(stop_details.get("explanation"), str):
+            stop_exp = stop_details["explanation"].strip()
+    rl = rate_limit_info if isinstance(rate_limit_info, dict) else {}
+    reset_label = _format_reset_ts(rl.get("resetsAt") or rl.get("resets_at"))
+    denial_blob = "\n".join(_stringify(d) for d in (denials or []))
+
+    if re.search(r"your\s+account\s+(?:has\s+been\s+)?(?:disabled|suspended|banned|restricted|locked|terminated)|organization\s+(?:has\s+been\s+)?(?:disabled|suspended|banned)|account_on_hold|oauth_org_not_allowed|can'?t\s+receive\s+replies\s+from\s+claude|violated\s+our\s+(?:terms|acceptable\s+use)|verify\s+your\s+identity|identity\s+verification\s+required|account\s+is\s+(?:disabled|suspended|under\s+review)", combined, re.I):
+        code, summary = "claude_account_restricted", "Claude 账号或组织已被风控限制，请停止自动重试并前往 claude.ai 查看账号状态。"
+    elif stop == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal") or re.search(r"violat(?:e|es|ing)\s+our\s+usage\s+policy|output\s+blocked\s+by\s+content\s+filtering|content\s+filtering\s+policy|unable\s+to\s+respond\s+to\s+this\s+request|usage_policy|stop_reason[\"':=\s]+refusal", combined, re.I):
+        suffix = f"（分类：{stop_cat}）" if stop_cat else ""
+        code, summary = "claude_policy_refusal", f"触发 Claude 使用政策或安全分类器拒答{suffix}，请调整提示词或新建会话重试。"
+    elif (denial_blob and re.search(r"classifier|auto[\s_-]*mode|judged\s+this\s+action\s+dangerous|safety\s+classifier|risk\s+classifier", denial_blob, re.I)) or re.search(r"blocked\s+by\s+(?:auto[\s_-]*mode\s+)?classifier|auto[\s_-]*mode\s+classifier|judged\s+this\s+action\s+dangerous", combined, re.I):
+        code, summary = "claude_classifier_blocked", "Claude Auto 模式安全分类器拦截了部分操作，可切换为「默认审批」或「工作区编辑」后继续。"
+    elif api_err == "billing_error" or http_status == 402 or re.search(r"credit\s+balance\s+is\s+too\s+low|insufficient[_\s]+(?:quota|credits|balance)|billing[_\s]+error|active\s+(?:claude\s+)?(?:pro|max)\s+subscription\s+required|does\s+not\s+have\s+an\s+active\s+subscription|spend\s+limit\s+(?:reached|exceeded)|purchase\s+credits", combined, re.I):
+        code, summary = "claude_billing_error", "Claude 订阅权限不足或余额耗尽，请检查订阅计划与账单状态。"
+    elif api_err == "authentication_failed" or http_status == 401 or re.search(r"authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|invalid\s+x-api-key|not\s+logged\s+in|please\s+run\s+(?:`?/login`?|`?claude\s+auth\s+login`?)|token\s+expired|unauthorized|failed\s+to\s+refresh\s+(?:oauth\s+)?token", combined, re.I):
+        code, summary = "claude_auth_error", "Claude 登录凭据已失效或认证被拒 (401)，请在主机终端重新执行 claude auth login，或检查是否残留无效 ANTHROPIC_API_KEY。"
+    elif api_err == "rate_limit" or http_status == 429 or rl.get("status") == "rejected" or rl.get("overageStatus") == "rejected" or re.search(r"rate_limit_error|rate[_\s]+limit(?:ed)?|too\s+many\s+requests|you'?ve\s+hit\s+your\s+limit|usage\s+limit\s+reached|extra\s+usage\s+(?:is\s+)?(?:required|not\s+enabled|disabled|limit)|overage\s+disabled|session\s+limit\s+reached|weekly\s+limit\s+reached", combined, re.I):
+        reset_hint = f"（预计重置：{reset_label}）" if reset_label else ""
+        code, summary = "claude_rate_limit", f"触发 Claude 额度上限或频率限制{reset_hint}，请在「账号管理」查看 /usage 重置时间后重试。"
+    elif http_status == 403 or re.search(r"request\s+not\s+allowed|\"type\"\s*:\s*\"forbidden\"|permission_error|cf-mitigated|attention\s+required!\s*\|\s*cloudflare|just\s+a\s+moment\.\.\.|verify\s+you\s+are\s+human|unsupported\s+(?:country|region|location)|not\s+available\s+in\s+your\s+(?:country|region)|third[- ]party\s+(?:client|app|harness).*?(?:blocked|not\s+allowed)|security\s+verification|access\s+denied\s+by\s+(?:waf|policy|risk)|failed\s+to\s+fetch\s+user\s+roles.*403", combined, re.I):
+        st_hint = f" (HTTP {http_status})" if http_status else ""
+        code, summary = "claude_risk_control", f"触发 Claude 风控或访问拦截{st_hint}，请勿高频重试，先检查主机代理出口、地区与 claude.ai 账号状态。"
+    elif api_err == "server_error" or http_status in (529, 503) or re.search(r"overloaded_error|repeated\s+529|api\s+error:\s*529|experiencing\s+high\s+load|service\s+unavailable|temporarily\s+overloaded", combined, re.I):
+        code, summary = "claude_overloaded", "Anthropic 服务端过载或临时不可用 (529/503)，并非本地风控封禁，请稍后重试。"
+    elif api_err == "max_output_tokens" or stop == "model_context_window_exceeded" or re.search(r"prompt\s+is\s+too\s+long|model_context_window_exceeded|maximum\s+context\s+length|context\s+window\s+exceeded|too\s+many\s+tokens", combined, re.I):
+        code, summary = "claude_context_limit", "上下文或输出长度超出模型限制，请发送 /compact 压缩历史或新建会话。"
+    elif denials:
+        code, summary = "permission_required", "Claude 的部分操作需要权限，尚未执行；可选择工作区权限或默认审批后继续。"
+    elif sub == "error_max_turns":
+        code, summary = "claude_execution_error", "Claude 达到单轮最大步数上限（error_max_turns），请确认当前进展后再继续。"
+    elif sub == "error_max_budget_usd":
+        code, summary = "claude_execution_error", "Claude 达到单轮预算上限（error_max_budget_usd）。"
+    elif re.search(r"ERR_TLS_|UNABLE_TO_VERIFY|CERT_|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|proxy", combined, re.I):
+        code, summary = "claude_execution_error", "Claude 连接 Anthropic 接口失败（网络、TLS 证书或代理异常），请检查主机代理配置。"
+    else:
+        code = "claude_execution_error"
+        summary = (combined.splitlines()[0][:240] if combined else "") or (f"Claude 执行异常中断（{sub}）" if sub else "Claude 执行失败")
+
+    detail_parts = []
+    if stop_exp:
+        detail_parts.append(f"Refusal explanation: {stop_exp}")
+    if combined:
+        detail_parts.append(combined)
+    elif sub:
+        detail_parts.append(f"subtype={sub}")
+    elif api_err:
+        detail_parts.append(f"api_error={api_err}")
+    detail = "\n".join(detail_parts)[:4000]
+    return code, summary, detail
 
 def save():
     global last_snapshot
@@ -62,11 +179,23 @@ def save():
 def event(kind, **data):
     state["events"].append({"kind": kind, "at": int(time.time() * 1000), **data})
 
+def upsert_notice(subtype, text, **extra):
+    if state["events"] and state["events"][-1].get("kind") == "system_notice" and state["events"][-1].get("subtype") == subtype:
+        state["events"][-1].update({"at": int(time.time() * 1000), "text": text, **extra})
+    else:
+        event("system_notice", subtype=subtype, text=text, **extra)
+
 def send(value):
     child.stdin.write((json.dumps(value) + "\n").encode())
     child.stdin.flush()
 
 def user(prompt):
+    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error, turn_failed
+    last_assistant_error = None
+    last_stream_error = None
+    last_rate_limit_rejection = None
+    last_system_error = ""
+    turn_failed = False
     send({"type": "user", "message": {"role": "user", "content": prompt},
           "parent_tool_use_id": None, "session_id": state.get("sessionId") or ""})
 
@@ -110,7 +239,8 @@ def append_subagent_step(entry, step):
     entry["hasWorkflow"] = True
 
 def frame(value):
-    global initialized, partial, result_value, finished, session_state
+    global initialized, partial, result_value, finished, turn_failed, session_state
+    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error
     kind = value.get("type")
     now_ms = int(time.time() * 1000)
     if value.get("session_id"):
@@ -120,6 +250,22 @@ def frame(value):
         if subtype == "init": state["commands"] = [{"name": name} for name in value.get("slash_commands", [])]
         task_id = value.get("task_id")
         if subtype == "session_state_changed": session_state = value.get("state")
+        elif subtype in ("api_retry", "api_error", "error"):
+            err_txt = _stringify(value.get("error") or value.get("cause") or value.get("message") or subtype)
+            last_system_error = err_txt
+            attempt = value.get("retryAttempt") or value.get("attempt")
+            max_r = value.get("maxRetries") or value.get("max_retries")
+            retry_ms = value.get("retryInMs") or value.get("retry_delay_ms")
+            status_code = value.get("error_status") or _extract_http_status(err_txt)
+            parts = []
+            if status_code: parts.append(f"HTTP {status_code}")
+            if attempt:
+                parts.append(f"第 {attempt}/{max_r} 次重试" if max_r else f"第 {attempt} 次重试")
+            if isinstance(retry_ms, (int, float)) and retry_ms > 0:
+                parts.append(f"{retry_ms / 1000:.1f}s 后重试")
+            prefix = " · ".join(parts)
+            notice_text = f"Claude 接口异常自动重试（{prefix}）：{err_txt[:220]}" if prefix else f"Claude 接口异常：{err_txt[:260]}"
+            upsert_notice("api_retry", notice_text, detail=err_txt[:1000])
         elif subtype == "task_started" and value.get("task_type") in ("local_agent", "local_workflow"):
             inflight.add(task_id)
             tool_id = value.get("tool_use_id")
@@ -178,6 +324,22 @@ def frame(value):
                 entry["status"] = done_status if done_status in ("completed", "failed", "stopped") else "completed"
                 entry["lastAction"] = str(value.get("summary") or "已完成")[:120]
                 entry["updatedAt"] = now_ms
+    elif kind == "rate_limit_event":
+        info = value.get("rate_limit_info") if isinstance(value.get("rate_limit_info"), dict) else value
+        state["rateLimit"] = info
+        rl_status = str(info.get("status") or "").lower()
+        ov_status = str(info.get("overageStatus") or "").lower()
+        rl_type = str(info.get("rateLimitType") or "")
+        reset_label = _format_reset_ts(info.get("resetsAt") or info.get("resets_at"))
+        if rl_status == "rejected" or ov_status == "rejected":
+            last_rate_limit_rejection = info
+            reason = str(info.get("overageDisabledReason") or rl_type or "rate_limit")
+            hint = f"（预计重置：{reset_label}）" if reset_label else ""
+            upsert_notice("rate_limit", f"Claude 配额或频率已触顶（{reason}）{hint}", code="claude_rate_limit")
+        elif rl_status == "allowed_warning":
+            util = info.get("utilization")
+            pct = f"（已用 {round(float(util) * 100)}%）" if isinstance(util, (int, float)) else ""
+            upsert_notice("rate_limit_warning", f"Claude 配额预警{pct}，请注意控制并发与上下文体积。")
     if kind in ("assistant", "stream_event") and value.get("parent_tool_use_id") is None:
         finished = False
     if kind == "control_response" and value.get("response", {}).get("request_id") == "scope-init":
@@ -213,18 +375,28 @@ def frame(value):
                 entry["updatedAt"] = now_ms
                 entry["hasWorkflow"] = True
             return
-        if data.get("type") == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
+        etype = data.get("type")
+        if etype == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
             partial += data["delta"].get("text", "")
+        elif etype == "error":
+            err_txt = _stringify(data.get("error") or data)
+            last_stream_error = {"text": err_txt}
+            upsert_notice("stream_error", f"Claude 流式接口返回错误：{err_txt[:240]}", detail=err_txt[:1000])
+        elif etype == "message_delta":
+            delta = data.get("delta") if isinstance(data.get("delta"), dict) else {}
+            if delta.get("stop_reason") == "refusal" or delta.get("stop_details"):
+                last_stream_error = {"stop_reason": delta.get("stop_reason"), "stop_details": delta.get("stop_details")}
     elif kind == "assistant":
         parent_id = value.get("parent_tool_use_id")
+        msg = value.get("message") if isinstance(value.get("message"), dict) else {}
         if parent_id:
             entry = find_subagent(tool_id=parent_id)
             if entry is not None:
                 entry["updatedAt"] = now_ms
                 entry["partial"] = ""
-                msg = value.get("message") if isinstance(value.get("message"), dict) else {}
                 if isinstance(msg.get("model"), str) and not entry.get("model"):
                     entry["model"] = msg["model"][:80]
+                sub_is_err = bool(value.get("error") or value.get("isApiErrorMessage") or msg.get("stop_reason") == "refusal")
                 for block in msg.get("content", []):
                     if not isinstance(block, dict):
                         continue
@@ -263,18 +435,50 @@ def frame(value):
                     elif btype == "text":
                         tval = str(block.get("text") or "").strip()
                         if tval:
-                            if not entry.get("lastAction"):
+                            if sub_is_err:
+                                entry["status"] = "failed"
+                                entry["lastAction"] = "触发风控或 API 错误"
+                            elif not entry.get("lastAction"):
                                 entry["lastAction"] = "生成回复中"
                             append_subagent_step(entry, {
                                 "id": f"live-asst-{now_ms}-{len(entry.get('steps', []))}",
                                 "kind": "assistant",
-                                "title": "回复",
+                                "title": "接口错误 / 拒答" if sub_is_err else "回复",
                                 "text": tval[:6000],
+                                "isError": sub_is_err,
                                 "timestamp": now_ms,
                             })
             return
         partial = ""
-        for block in value.get("message", {}).get("content", []):
+        api_err = value.get("error")
+        is_api_err = bool(value.get("isApiErrorMessage"))
+        stop_reason = msg.get("stop_reason")
+        stop_details = msg.get("stop_details")
+        is_synthetic = str(msg.get("model") or "") == "<synthetic>"
+        content_blocks = msg.get("content", []) if isinstance(msg.get("content"), list) else []
+        text_chunks = [str(b.get("text") or "") for b in content_blocks if isinstance(b, dict) and b.get("type") == "text"]
+        joined_text = "\n".join(c for c in text_chunks if c.strip()).strip()
+        is_error_frame = bool(api_err or is_api_err or is_synthetic or stop_reason == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal"))
+        if is_error_frame:
+            last_assistant_error = {
+                "api_error": api_err,
+                "is_api_error": is_api_err or is_synthetic,
+                "stop_reason": stop_reason,
+                "stop_details": stop_details,
+                "text": joined_text,
+            }
+            if api_err or is_api_err or is_synthetic:
+                # Synthetic API error frames are surfaced via structured turn error instead of normal assistant prose.
+                for block in content_blocks:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        tool_input = block.get("input", {})
+                        if len(json.dumps(tool_input)) > 60000:
+                            tool_input = {"preview": json.dumps(tool_input, ensure_ascii=False)[:60000], "truncated": True}
+                        event("tool", id=block.get("id"), name=block.get("name"), input=tool_input)
+                return
+        for block in content_blocks:
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "text":
                 event("assistant", text=block.get("text", "")[-60000:])
             elif block.get("type") == "tool_use":
@@ -344,8 +548,52 @@ def frame(value):
     elif kind == "result":
         partial = ""
         result_value = value
-        state["text"] = value.get("result", "")[-120000:]
-        state["error"] = (value.get("result") or "; ".join(value.get("errors", []))) if value.get("is_error") else None
+        res_text = _stringify(value.get("result"))
+        errs_text = _join_errors(value.get("errors"))
+        subtype = _stringify(value.get("subtype"))
+        denials = value.get("permission_denials") if isinstance(value.get("permission_denials"), list) else []
+        aerr = last_assistant_error or {}
+        serr = last_stream_error or {}
+        stop_reason = _stringify(value.get("stop_reason") or aerr.get("stop_reason") or serr.get("stop_reason"))
+        stop_details = value.get("stop_details") or aerr.get("stop_details") or serr.get("stop_details")
+        api_error = _stringify(aerr.get("api_error"))
+        has_api_or_refusal = bool(
+            value.get("is_error")
+            or subtype.startswith("error_")
+            or stop_reason.lower() == "refusal"
+            or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal")
+            or bool(denials)
+            or bool(api_error)
+            or bool(aerr.get("is_api_error"))
+            or bool(last_rate_limit_rejection)
+        )
+        if has_api_or_refusal:
+            raw_text = "\n".join(p for p in (errs_text, res_text, aerr.get("text") or "", serr.get("text") or "", last_system_error) if p)
+            code, summary, detail = classify_claude_error(
+                text=raw_text,
+                api_error=api_error,
+                stop_reason=stop_reason,
+                stop_details=stop_details,
+                subtype=subtype,
+                denials=denials,
+                rate_limit_info=last_rate_limit_rejection,
+            )
+            state["errorCode"] = code
+            state["error"] = summary
+            state["errorDetail"] = detail
+            # Keep assistant prose when Claude produced real content before refusal/permission denial/max turns;
+            # drop pure API error strings so they are not duplicated above the error card.
+            if code in ("permission_required", "claude_classifier_blocked", "claude_policy_refusal", "claude_execution_error") and res_text and not re.match(r"^(?:API\s+Error:|\[ede_diagnostic\])", res_text, re.I):
+                state["text"] = res_text[-120000:]
+            else:
+                state["text"] = ""
+            turn_failed = True
+        else:
+            state["text"] = res_text[-120000:]
+            state["error"] = None
+            state["errorCode"] = None
+            state["errorDetail"] = None
+            turn_failed = False
         finished = True
 
 args = [config["executable"], "-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -374,9 +622,17 @@ try:
                 if len(buffer) > 8_000_000: raise RuntimeError("Claude event exceeds size limit")
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
-                    try: value = json.loads(line)
-                    except ValueError: continue
-                    frame(value)
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        plain = line.decode("utf-8", errors="replace").strip()
+                        if plain:
+                            non_json_stdout.append(plain[:500])
+                            if len(non_json_stdout) > 20:
+                                non_json_stdout.pop(0)
+                        continue
+                    if isinstance(value, dict):
+                        frame(value)
             fcntl.flock(mutex, fcntl.LOCK_EX)
             try:
                 incoming = [(file, json.loads(file.read_text())) for file in controls.glob("*.json") if file.name not in seen]
@@ -417,11 +673,14 @@ try:
                     except (KeyError, ValueError) as error:
                         state["controlResults"].append({"id": command.get("id"), "status": "rejected", "error": str(error)})
                 if finished and not stopping and not closing and not pending and not inflight and session_state in (None, "idle"):
-                    if queue:
+                    if queue and not turn_failed:
                         user(queue.pop(0))
                         finished = False
                         state["status"] = "running"
                     else:
+                        if queue and turn_failed:
+                            event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
+                            queue.clear()
                         closing = time.monotonic()
                         state["status"] = "finishing"
                         child.stdin.close()
@@ -438,8 +697,28 @@ try:
             elif closing and now - closing > 15:
                 # The completed turn's CLI is owned by this worker only.
                 os.killpg(child.pid, signal.SIGTERM)
+        # Drain any trailing buffered bytes after process exit so final JSON frames are not lost.
+        try:
+            trailing = child.stdout.read()
+            if trailing:
+                buffer += trailing
+            for line in buffer.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    value = json.loads(line)
+                    if isinstance(value, dict):
+                        frame(value)
+                except ValueError:
+                    plain = line.decode("utf-8", errors="replace").strip()
+                    if plain:
+                        non_json_stdout.append(plain[:500])
+                        if len(non_json_stdout) > 20:
+                            non_json_stdout.pop(0)
+        except Exception:
+            pass
         child.wait()
-        state["status"] = "stopped" if stopping else "failed" if not result_value or result_value.get("is_error") else "completed"
+        state["status"] = "stopped" if stopping else "failed" if (not result_value or turn_failed or result_value.get("is_error")) else "completed"
         if state["status"] == "stopped":
             for entry in subagents.values():
                 if entry.get("status") == "working": entry["status"] = "stopped"
@@ -447,11 +726,44 @@ try:
             for entry in subagents.values():
                 if entry.get("status") == "working":
                     entry["status"] = "completed" if state["status"] == "completed" else "failed"
-        if state["status"] == "failed" and not state.get("error"):
-            state["error"] = (root / "claude-stderr").read_text(errors="replace")[-2000:] or "Claude exited without a result"
+        if state["status"] == "failed" and not state.get("errorCode"):
+            stderr_tail = (root / "claude-stderr").read_text(errors="replace")[-2000:].strip()
+            stdout_tail = "\n".join(non_json_stdout)[-2000:].strip()
+            aerr = last_assistant_error or {}
+            serr = last_stream_error or {}
+            fallback_text = state.get("error") or aerr.get("text") or serr.get("text") or last_system_error or ""
+            if not (fallback_text or stderr_tail or stdout_tail or last_rate_limit_rejection):
+                state["errorCode"] = "claude_execution_error"
+                state["error"] = "Claude exited without a result"
+            else:
+                code, summary, detail = classify_claude_error(
+                    text=fallback_text,
+                    api_error=aerr.get("api_error") or "",
+                    stop_reason=aerr.get("stop_reason") or serr.get("stop_reason") or "",
+                    stop_details=aerr.get("stop_details") or serr.get("stop_details"),
+                    rate_limit_info=last_rate_limit_rejection,
+                    stderr=stderr_tail,
+                    stdout_extra=stdout_tail,
+                )
+                state["errorCode"] = code
+                state["error"] = summary
+                state["errorDetail"] = detail
 except Exception as error:
     state["status"] = "failed"
-    state["error"] = str(error)
+    stderr_tail = ""
+    try:
+        stderr_tail = (root / "claude-stderr").read_text(errors="replace")[-2000:].strip()
+    except OSError:
+        pass
+    stdout_tail = "\n".join(non_json_stdout)[-2000:].strip()
+    code, summary, detail = classify_claude_error(
+        text=str(error),
+        stderr=stderr_tail,
+        stdout_extra=stdout_tail,
+    )
+    state["errorCode"] = code
+    state["error"] = summary
+    state["errorDetail"] = detail
 finally:
     if child and child.poll() is None:
         os.killpg(child.pid, signal.SIGTERM)

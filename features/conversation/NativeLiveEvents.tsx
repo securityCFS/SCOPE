@@ -17,6 +17,9 @@ export type LiveEvent = {
   name?: string;
   id?: string;
   input?: unknown;
+  subtype?: string;
+  code?: string;
+  detail?: string;
 };
 
 function extractAgentIdFromResult(text?: string): string {
@@ -236,6 +239,26 @@ export function NativeLiveEvents({
             <p className="native-note" key={index}>
               {event.text}
             </p>
+          );
+        if (
+          event.kind === "system_notice" ||
+          event.kind === "warning" ||
+          event.kind === "error"
+        )
+          return (
+            <div
+              className={`native-live-notice is-${event.kind === "error" ? "error" : "warning"}`}
+              key={index}
+              role={event.kind === "error" ? "alert" : "status"}
+            >
+              <span>{event.text}</span>
+              {event.detail && event.detail !== event.text && (
+                <details>
+                  <summary>{tr("详情", "Details")}</summary>
+                  <pre>{event.detail}</pre>
+                </details>
+              )}
+            </div>
           );
         return (
           <div

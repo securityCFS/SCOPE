@@ -1,4 +1,5 @@
 import { shellQuote } from "./cli-command.mjs";
+import { classifyClaudeError, CLAUDE_ERROR_CODES } from "../../lib/claude-error.js";
 import { readFile } from "node:fs/promises";
 
 export function parseNativeModels(output) {
@@ -79,10 +80,20 @@ export class NativeModels {
         30000,
         512000,
       );
-      if (result.code !== 0)
+      if (result.code !== 0) {
+        if (provider === "claude") {
+          const classified = classifyClaudeError({
+            stderr: result.stderr || "",
+            stdout: result.stdout || "",
+          });
+          if (classified.code !== CLAUDE_ERROR_CODES.EXECUTION_ERROR) {
+            throw new Error(`无法读取 Claude 模型：${classified.titleZh}`);
+          }
+        }
         throw new Error(
           `无法读取 ${provider} 模型：请检查设备上的代理、登录和 CLI 版本`,
         );
+      }
       const models = provider === "claude" ? parseClaudeModels(result.stdout) : agyModelCapabilities(result.stdout);
       if (!models.length)
         throw new Error(`${provider} 返回了空模型目录，请检查登录状态`);

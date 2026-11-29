@@ -565,3 +565,126 @@ details.native-subagents-card > summary.native-subagents-head::-webkit-details-m
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.native-error-card {
+  margin: 10px 0 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--red, #e5484d) 48%, var(--line));
+  background: color-mix(in srgb, var(--red, #e5484d) 6%, var(--panel));
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.native-error-card.is-warning {
+  border-color: color-mix(in srgb, var(--amber, #d97706) 50%, var(--line));
+  background: color-mix(in srgb, var(--amber, #d97706) 7%, var(--panel));
+}
+.native-error-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.native-error-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--red, #e5484d);
+  background: color-mix(in srgb, var(--red, #e5484d) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red, #e5484d) 36%, transparent);
+}
+.native-error-card.is-warning .native-error-badge {
+  color: var(--amber, #d97706);
+  background: color-mix(in srgb, var(--amber, #d97706) 14%, transparent);
+  border-color: color-mix(in srgb, var(--amber, #d97706) 36%, transparent);
+}
+.native-error-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.native-error-guidance {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.native-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.monitor-shell[data-ui-theme] .native-error-btn,
+.native-error-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.monitor-shell[data-ui-theme] .native-error-btn:hover:not(:disabled),
+.native-error-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.monitor-shell[data-ui-theme] .native-error-btn.is-subtle,
+.native-error-btn.is-subtle {
+  color: var(--muted);
+  background: transparent;
+}
+.monitor-shell[data-ui-theme] .native-error-btn:disabled,
+.native-error-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.native-error-raw {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12px;
+}
+.native-error-raw summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--muted);
+  list-style: none;
+}
+.native-error-raw summary::-webkit-details-marker {
+  display: none;
+}
+.native-error-raw summary code {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.native-error-raw pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}

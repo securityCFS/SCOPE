@@ -13,6 +13,7 @@ import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import { NativeErrorCard } from "./NativeErrorCard";
 import type {
   NativeHistoryMessage,
   NativeSubagent,
@@ -249,16 +250,20 @@ function AgentInteractionCard({
 
 export function NativeHistoryView({
   value,
+  provider = "claude",
   host,
   cwd,
   canInspectSubagent = false,
   onInspectSubagent,
+  onAccounts,
 }: {
   value: ReturnType<typeof useNativeHistory>;
+  provider?: string;
   host?: string;
   cwd?: string;
   canInspectSubagent?: boolean;
   onInspectSubagent?: (subagent: NativeSubagent) => void;
+  onAccounts?: () => void;
 }) {
   const { history, busy, error, earlier, refresh } = value;
   const { prefs } = useSubagentDisplayPrefs();
@@ -323,6 +328,16 @@ export function NativeHistoryView({
                 onInspectSubagent={onInspectSubagent}
               />
             ) : null
+          ) : message.role === "error" ? (
+            <NativeErrorCard
+              provider={provider}
+              error={message.text}
+              errorCode={message.errorCode}
+              errorDetail={message.errorDetail}
+              stopReason={message.stopReason}
+              stopDetails={message.stopDetails}
+              onAccounts={onAccounts}
+            />
           ) : message.role === "activity" ? (
             <details className="native-history-activity">
               <summary>{message.title || "工具记录"}</summary>

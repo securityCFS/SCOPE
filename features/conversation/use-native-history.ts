@@ -32,6 +32,10 @@ export type NativeHistoryMessage = {
   subagentId?: string;
   status?: string;
   summary?: string;
+  errorCode?: string;
+  errorDetail?: string;
+  stopReason?: string;
+  stopDetails?: Record<string, unknown> | null;
 };
 export type NativeSubagent = {
   id: string;

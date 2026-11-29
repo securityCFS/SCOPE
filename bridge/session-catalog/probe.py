@@ -707,6 +707,7 @@ def claude_subagent_workflow(parent_filename, subagent_id, known_version=None):
                             })
             elif rtype == "assistant" and isinstance(content, list):
                 thinking_ms = row.get("thinkingDurationMs") if isinstance(row.get("thinkingDurationMs"), (int, float)) else None
+                row_is_api_err = bool(row.get("isApiErrorMessage") or row.get("error") or msg.get("stop_reason") == "refusal" or str(msg.get("model") or "") == "<synthetic>")
                 for blk in content:
                     if not isinstance(blk, dict):
                         continue
@@ -733,9 +734,10 @@ def claude_subagent_workflow(parent_filename, subagent_id, known_version=None):
                             steps.append({
                                 "id": f"asst-{step_seq}",
                                 "kind": "assistant",
-                                "title": "回复",
+                                "title": "接口错误 / 拒答" if row_is_api_err else "回复",
                                 "text": clipped,
                                 "truncated": trunc,
+                                "isError": row_is_api_err,
                                 "timestamp": ts,
                             })
                     elif btype == "tool_use":
@@ -983,6 +985,28 @@ elif config.get("operation") == "dialogue":
         })
         return True
 
+    def classify_claude_history_error(raw_text="", api_error="", stop_reason="", stop_details=None):
+        blob = str(raw_text or "").strip()
+        api_err = str(api_error or "").strip().lower()
+        stop = str(stop_reason or "").strip().lower()
+        if re.search(r"your\s+account\s+(?:has\s+been\s+)?(?:disabled|suspended|banned|restricted)|organization\s+(?:has\s+been\s+)?(?:disabled|suspended)|account_on_hold|oauth_org_not_allowed|can'?t\s+receive\s+replies\s+from\s+claude|verify\s+your\s+identity", blob, re.I):
+            return "claude_account_restricted"
+        if stop == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal") or re.search(r"violat(?:e|es|ing)\s+our\s+usage\s+policy|content\s+filtering\s+policy|unable\s+to\s+respond\s+to\s+this\s+request|usage_policy", blob, re.I):
+            return "claude_policy_refusal"
+        if api_err == "billing_error" or re.search(r"credit\s+balance\s+is\s+too\s+low|insufficient[_\s]+(?:quota|credits|balance)|billing[_\s]+error|\b402\b", blob, re.I):
+            return "claude_billing_error"
+        if api_err == "authentication_failed" or re.search(r"\b401\b|authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|not\s+logged\s+in", blob, re.I):
+            return "claude_auth_error"
+        if api_err == "rate_limit" or re.search(r"\b429\b|rate_limit|too\s+many\s+requests|hit\s+your\s+limit|extra\s+usage|usage\s+limit", blob, re.I):
+            return "claude_rate_limit"
+        if re.search(r"\b403\b|request\s+not\s+allowed|\"type\"\s*:\s*\"forbidden\"|permission_error|cf-mitigated|attention\s+required!\s*\|\s*cloudflare|unsupported\s+(?:country|region)", blob, re.I):
+            return "claude_risk_control"
+        if api_err == "server_error" or re.search(r"\b529\b|\b503\b|overloaded_error|experiencing\s+high\s+load", blob, re.I):
+            return "claude_overloaded"
+        if api_err == "max_output_tokens" or stop == "model_context_window_exceeded" or re.search(r"prompt\s+is\s+too\s+long|model_context_window_exceeded|maximum\s+context\s+length", blob, re.I):
+            return "claude_context_limit"
+        return "claude_execution_error"
+
     for row in records(filename, full=True, max_bytes=max_tail):
         if provider == "claude" and isinstance(row.get("sessionId"), str) and row.get("sessionId"):
             session_id = row["sessionId"]
@@ -996,6 +1020,27 @@ elif config.get("operation") == "dialogue":
                 att = row.get("attachment")
                 if isinstance(att, dict) and att.get("type") == "queued_command":
                     emit_claude_agent_message(att.get("prompt"), ts)
+                continue
+            if rtype == "system" and row.get("subtype") in ("api_error", "api_retry", "error"):
+                raw_err = row.get("error") or row.get("cause") or row.get("message") or ""
+                raw_str = raw_err if isinstance(raw_err, str) else json.dumps(raw_err, ensure_ascii=False)
+                err_code = classify_claude_history_error(raw_str)
+                attempt = row.get("retryAttempt")
+                max_r = row.get("maxRetries")
+                attempt_label = f"（第 {attempt}/{max_r} 次重试）" if attempt and max_r else (f"（第 {attempt} 次重试）" if attempt else "")
+                summary = f"Claude 接口异常{attempt_label}：{raw_str[:220]}" if raw_str else f"Claude 接口异常{attempt_label}"
+                err_item = {
+                    "id": f"sys-err-{len(messages)}",
+                    "role": "error",
+                    "errorCode": err_code,
+                    "text": summary,
+                    "errorDetail": raw_str[:3000],
+                    **({"createdAt": ts} if ts else {}),
+                }
+                if messages and messages[-1].get("role") == "error" and messages[-1].get("errorCode") == err_code and messages[-1].get("id", "").startswith("sys-err-"):
+                    messages[-1] = {**err_item, "id": messages[-1]["id"]}
+                else:
+                    messages.append(err_item)
                 continue
         message = row.get("payload", {}) if provider == "codex" and rtype == "response_item" else row.get("message", {}) if provider == "claude" else {}
         if not isinstance(message, dict):
@@ -1060,7 +1105,30 @@ elif config.get("operation") == "dialogue":
                     current_task = value.strip().splitlines()[0][:90]
                 messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
         elif role == "assistant":
-            if value:
+            is_claude_api_err = provider == "claude" and bool(
+                row.get("isApiErrorMessage")
+                or row.get("error")
+                or str(message.get("model") or "") == "<synthetic>"
+                or message.get("stop_reason") == "refusal"
+                or (isinstance(message.get("stop_details"), dict) and message.get("stop_details", {}).get("type") == "refusal")
+            )
+            if is_claude_api_err:
+                stop_r = str(message.get("stop_reason") or "")
+                stop_d = message.get("stop_details") if isinstance(message.get("stop_details"), dict) else None
+                api_err_val = row.get("error") if isinstance(row.get("error"), str) else (json.dumps(row.get("error"), ensure_ascii=False) if row.get("error") else "")
+                raw_detail = "\n".join(p for p in (value, api_err_val) if p).strip()
+                err_code = classify_claude_history_error(raw_detail, api_error=api_err_val, stop_reason=stop_r, stop_details=stop_d)
+                messages.append({
+                    "id": f"claude-err-{len(messages)}",
+                    "role": "error",
+                    "errorCode": err_code,
+                    "text": (value or api_err_val or "Claude 接口返回错误")[:4000],
+                    "errorDetail": raw_detail[:4000],
+                    **({"stopReason": stop_r} if stop_r else {}),
+                    **({"stopDetails": stop_d} if stop_d else {}),
+                    **({"createdAt": ts} if ts else {}),
+                })
+            elif value:
                 messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
             if provider == "claude" and isinstance(content, list):
                 spawned = []

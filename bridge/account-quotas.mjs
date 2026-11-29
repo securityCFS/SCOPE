@@ -158,6 +158,23 @@ def run_claude_usage(exe):
             break
     return proc
 
+def classify_claude_usage_error(text):
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if re.search(r"your\\s+account\\s+(?:has\\s+been\\s+)?(?:disabled|suspended|banned|restricted)|organization\\s+(?:has\\s+been\\s+)?(?:disabled|suspended)|account_on_hold|oauth_org_not_allowed|can't\\s+receive\\s+replies|verify\\s+your\\s+identity", low):
+        return f"Claude 账号或组织已被风控限制，请前往 claude.ai 查看状态（{raw[:120]}）"
+    if re.search(r'\\b403\\b|request\\s+not\\s+allowed|"type"\\s*:\\s*"forbidden"|permission_error|cf-mitigated|attention\\s+required!\\s*\\|\\s*cloudflare|unsupported\\s+(?:country|region)', low):
+        return f"查询 Claude /usage 触发风控拦截 (403)，请检查主机代理与地区配置（{raw[:120]}）"
+    if re.search(r"\\b401\\b|authentication_failed|authentication_error|invalid\\s+bearer\\s+token|token\\s+(?:has\\s+)?expired|not\\s+logged\\s+in|please\\s+run\\s+/?login", low):
+        return f"Claude 登录凭据已失效 (401)，请在主机终端重新执行 claude auth login（{raw[:120]}）"
+    if re.search(r"\\b429\\b|rate_limit|too\\s+many\\s+requests|hit\\s+your\\s+limit|extra\\s+usage", low):
+        return f"查询 Claude /usage 触发频率或额度限制 (429)（{raw[:120]}）"
+    if re.search(r"\\b529\\b|\\b503\\b|overloaded_error|experiencing\\s+high\\s+load", low):
+        return f"Anthropic 服务端过载 (529/503)，请稍后刷新（{raw[:120]}）"
+    return None
+
 def probe_claude_quota(exe, out):
     if not exe:
         return
@@ -171,16 +188,19 @@ def probe_claude_quota(exe, out):
         return
     parsed = parse_json_object((proc.stdout or "").strip())
     if not isinstance(parsed, dict) or "result" not in parsed:
-        detail = ((proc.stderr or "").strip() or (proc.stdout or "").strip())[:160]
-        out["quotaError"] = f"Claude /usage 未返回可解析结果{('：' + detail) if detail else ''}"
+        detail = ((proc.stderr or "").strip() or (proc.stdout or "").strip())[:240]
+        classified = classify_claude_usage_error(detail)
+        out["quotaError"] = classified or f"Claude /usage 未返回可解析结果{('：' + detail[:160]) if detail else ''}"
         return
     text = str(parsed.get("result") or "")
     if parsed.get("is_error"):
-        out["quotaError"] = f"Claude /usage 返回错误：{text.strip()[:160]}"
+        classified = classify_claude_usage_error(text or (proc.stderr or ""))
+        out["quotaError"] = classified or f"Claude /usage 返回错误：{text.strip()[:160]}"
         return
     primary, secondary, groups = parse_claude_usage_text(text)
     if not (primary or secondary or groups):
-        out["quotaError"] = "Claude /usage 输出中未找到订阅额度（API Key 计费或 Claude Code 版本过旧）"
+        classified = classify_claude_usage_error(text or (proc.stderr or ""))
+        out["quotaError"] = classified or "Claude /usage 输出中未找到订阅额度（API Key 计费或 Claude Code 版本过旧）"
         return
     quota = {
         "planType": out.get("planTier") or out.get("subscriptionType") or None,

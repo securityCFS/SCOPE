@@ -1,3 +1,5 @@
+import { classifyClaudeError, CLAUDE_ERROR_CODES } from "../../lib/claude-error.js";
+
 export const shellQuote = (value) =>
   `'${String(value).replaceAll("'", `'"'"'`)}'`;
 
@@ -72,7 +74,29 @@ export function parseCliResult(provider, result) {
       /* shell startup can print banners */
     }
   }
-  if (!value)
+  if (!value) {
+    if (provider === "claude") {
+      const classified = classifyClaudeError({
+        message: result.error || "",
+        stderr: result.stderr || "",
+        stdout: result.stdout || "",
+      });
+      const fallbackError =
+        classified.code !== CLAUDE_ERROR_CODES.EXECUTION_ERROR
+          ? classified.titleZh
+          : result.error ||
+            (result.status === "failed"
+              ? `远端命令退出（${result.code ?? "未知退出码"}），请查看执行日志`
+              : `${provider} 没有返回有效结果 JSON；请检查远端输出`);
+      return {
+        ...result,
+        status: "failed",
+        error: fallbackError,
+        errorCode: classified.code,
+        errorDetail: classified.rawDetail || result.stderr || result.stdout || "",
+        text: result.stdout,
+      };
+    }
     return {
       ...result,
       status: "failed",
@@ -81,6 +105,7 @@ export function parseCliResult(provider, result) {
         : `${provider} 没有返回有效结果 JSON；请检查远端输出`),
       text: result.stdout,
     };
+  }
   if (provider === "antigravity" && /auto is not available|continuing in the default mode/i.test(result.stderr || "")) return {
     ...result, status: "failed", text: value.response || "", sessionId: value.conversation_id || null,
     errorCode: "permission_mode_unavailable",
@@ -94,14 +119,52 @@ export function parseCliResult(provider, result) {
     errorCode: value.denied_actions?.length ? "permission_required" : null,
     sessionId: value.conversation_id || null,
   };
+  const claudeErrors = Array.isArray(value.errors)
+    ? value.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n")
+    : "";
+  const claudeResultText = typeof value.result === "string" ? value.result : "";
+  const claudeFailed = Boolean(
+    value.is_error ||
+      result.status === "failed" ||
+      value.permission_denials?.length ||
+      value.stop_reason === "refusal" ||
+      String(value.subtype || "").startsWith("error_"),
+  );
+  if (claudeFailed) {
+    const classified = classifyClaudeError({
+      message: claudeErrors || claudeResultText,
+      stopReason: value.stop_reason || "",
+      stopDetails: value.stop_details || null,
+      subtype: value.subtype || "",
+      permissionDenials: value.permission_denials || null,
+      stderr: result.stderr || "",
+    });
+    const errorMessage =
+      classified.code === CLAUDE_ERROR_CODES.PERMISSION_REQUIRED
+        ? "Claude 的部分操作需要权限，尚未执行；可选择工作区权限继续，或在原终端审批。"
+        : value.is_error && (claudeResultText || claudeErrors)
+          ? claudeResultText || claudeErrors
+          : classified.code !== CLAUDE_ERROR_CODES.EXECUTION_ERROR
+            ? classified.titleZh
+            : result.status === "failed"
+              ? `Claude 退出（${result.code ?? "未知"}）`
+              : classified.titleZh;
+    return {
+      ...result,
+      status: "failed",
+      error: errorMessage,
+      errorCode: classified.code,
+      errorDetail: classified.rawDetail || "",
+      text: claudeResultText,
+      sessionId: value.session_id || null,
+    };
+  }
   return {
     ...result,
-    status: value.is_error || result.status === "failed" || value.permission_denials?.length ? "failed" : "completed",
-    error: value.permission_denials?.length ? "Claude 的部分操作需要权限，尚未执行；可选择工作区权限继续，或在原终端审批。" : value.is_error
-      ? value.result || value.errors?.join("\n") || "Claude 执行失败"
-      : result.status === "failed" ? `Claude 退出（${result.code ?? "未知"}）` : null,
-    text: value.result || "",
-    errorCode: value.permission_denials?.length ? "permission_required" : null,
+    status: "completed",
+    error: null,
+    errorCode: null,
+    text: claudeResultText,
     sessionId: value.session_id || null,
   };
 }

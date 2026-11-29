@@ -2,8 +2,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import { visibleSpoolTurns } from "@/lib/native-history";
+import { isDuplicateErrorText } from "@/lib/claude-error";
 import { useNativeHistory, type NativeSubagent } from "./use-native-history";
 import { InlineTaskSubagentGroup, NativeHistoryView } from "./NativeHistoryView";
+import { NativeErrorCard } from "./NativeErrorCard";
 import { useNativeScroll } from "./use-native-scroll";
 import { NativeModelControl } from "./NativeModelControl";
 import { NativeElicitation } from "./NativeElicitation";
@@ -49,6 +51,8 @@ type Turn = {
   text: string;
   error?: string;
   errorCode?: string;
+  errorDetail?: string;
+  rateLimit?: Record<string, unknown>;
   status: string;
 };
 type Conversation = CatalogEntry & {
@@ -628,9 +632,11 @@ export function NativeConversation({
         <div ref={content}>
           {loading && <p className="native-note">正在读取会话…</p>}
           <NativeHistoryView
+            provider={entry.provider}
             host={entry.host}
             cwd={entry.cwd}
             canInspectSubagent={entry.provider === "claude"}
+            onAccounts={!isLocalReadOnly ? onAccounts : undefined}
             onInspectSubagent={(item) =>
               setOpenSubagent({
                 entryKey: entry.key,
@@ -685,7 +691,9 @@ export function NativeConversation({
                   />
                 )}
                 {turn.status === "stopped" && <p className="native-note">已停止，保留已产生的消息和操作记录。</p>}
-                {turn.text && !turn.events?.some(event => event.kind === "assistant") && (
+                {turn.text &&
+                  !turn.events?.some((event) => event.kind === "assistant") &&
+                  !isDuplicateErrorText(turn.text, turn.error, turn.errorDetail) && (
                   <div className="native-message-block is-assistant">
                     <div className="native-message assistant">
                       <MarkdownBody value={turn.text} remoteHost={entry.host} remoteCwd={entry.cwd} />
@@ -693,29 +701,17 @@ export function NativeConversation({
                     <MessageCopyButton text={turn.text} align="start" />
                   </div>
                 )}
-                {turn.error && (
-                  <div className="form-error native-error" role="alert">
-                    {turn.error}
-                    {(turn.errorCode === "permission_required" ||
-                      turn.error.includes("操作需要权限")) && (
-                      <div className="native-permission-help">
-                        <p>
-                          上轮已结束。可在下方调整下一轮权限，再发送继续请求；不会自动重跑上一轮。
-                        </p>
-                        <button
-                          type="button"
-                          disabled={working || isLocalReadOnly}
-                          onClick={() =>
-                            setDraft(
-                              "请继续上一轮未完成的工作，先确认已完成的步骤，避免重复操作。",
-                            )
-                          }
-                        >
-                          填入继续请求
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                {(turn.error || turn.errorCode) && (
+                  <NativeErrorCard
+                    provider={entry.provider}
+                    error={turn.error}
+                    errorCode={turn.errorCode}
+                    errorDetail={turn.errorDetail}
+                    rateLimit={turn.rateLimit}
+                    canContinue={!working && !isComposerReadOnly}
+                    onContinue={(promptText) => setDraft(promptText)}
+                    onAccounts={!isLocalReadOnly ? onAccounts : undefined}
+                  />
                 )}
               </div>
             ))}

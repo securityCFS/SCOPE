@@ -230,7 +230,12 @@ export class CliConversations {
       if (["completed", "failed", "stopped"].includes(result.status)) {
         session.status = result.status;
         session.sessionId = result.sessionId || session.sessionId;
-        turn.status = result.status; turn.text = (result.text || "").slice(-120_000); turn.error = result.error || null; turn.errorCode = result.errorCode || null;
+        turn.status = result.status;
+        turn.text = (result.text || "").slice(-120_000);
+        turn.error = result.error || null;
+        turn.errorCode = result.errorCode || null;
+        turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
+        if (result.rateLimit) turn.rateLimit = result.rateLimit;
         if (["stopped", "failed"].includes(result.status) && Array.isArray(session.subagents)) {
           session.subagents = session.subagents.map((item) =>
             item?.status === "working" ? { ...item, status: result.status } : item,
@@ -244,6 +249,9 @@ export class CliConversations {
         session.status = ["running", "waiting_permission", "stopping", "finishing"].includes(result.status) ? result.status : "unknown";
         turn.status = session.status;
         turn.error = result.error || null;
+        turn.errorCode = result.errorCode || null;
+        turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
+        if (result.rateLimit) turn.rateLimit = result.rateLimit;
       }
     } catch (error) { session.turns.at(-1).error = `读取进度失败：${error.message}`; }
   }

@@ -33,6 +33,21 @@ for line in sys.stdin:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             Path("ready").write_text(str(os.getpid()))
             text("waiting")
+        elif prompt == "risk-403-queue-test":
+            Path("turns.log").write_text(str(turn))
+            emit({"type": "control_request", "request_id": "perm-r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo hi"}}})
+        elif prompt == "refusal-200-test":
+            emit({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Blocked by policy"}}}})
+            emit({"type": "assistant", "message": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Blocked by policy"}, "content": [{"type": "text", "text": "Cannot assist"}]}})
+            emit({"type": "result", "session_id": "native-refusal", "is_error": False, "stop_reason": "refusal", "result": "Cannot assist"})
+        elif prompt == "rate-limit-retry-test":
+            emit({"type": "system", "subtype": "api_retry", "retryAttempt": 1, "maxRetries": 3, "retryInMs": 1000, "error": "429 Too Many Requests"})
+            emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1796000000}})
+            emit({"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit"}]}})
+            emit({"type": "result", "session_id": "native-rl", "is_error": True, "result": "You've hit your limit"})
+        elif prompt == "plain-403-exit-test":
+            print("<html><title>Attention Required! | Cloudflare</title></html>", flush=True)
+            sys.exit(1)
         elif turn == 1:
             if prompt == "question-test":
                 emit({"type":"control_request", "request_id":"question-1", "request":{"subtype":"can_use_tool", "tool_name":"AskUserQuestion", "input":{"questions":[{"question":"Colors?", "multiSelect":True, "options":[{"label":"Red"},{"label":"Green"}]}]}}})
@@ -61,6 +76,10 @@ for line in sys.stdin:
     elif value.get("type") == "control_response":
         response = value["response"]["response"]
         if response["behavior"] == "allow":
+            if value["response"]["request_id"] == "perm-r1":
+                emit({"type": "assistant", "isApiErrorMessage": True, "error": "unknown", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": 'API Error: 403 {"error":{"type":"forbidden","message":"Request not allowed"}}'}]}})
+                emit({"type": "result", "session_id": "native-403", "is_error": True, "subtype": "error_during_execution", "errors": [{"message": 'API Error: 403 {"error":{"type":"forbidden","message":"Request not allowed"}}'}], "result": None})
+                continue
             if value["response"]["request_id"] == "question-1":
                 assert response["updatedInput"]["answers"] == {"Colors?":"Red, Green"}
                 assert response["updatedInput"]["questions"][0]["multiSelect"] is True
@@ -184,5 +203,43 @@ class InteractiveTest(unittest.TestCase):
         self.wait(lambda v: v["status"] == "stopped", timeout=14)
         with self.assertRaises(ProcessLookupError): os.kill(owned_pid, 0)
         self.assertIsNone(external.poll())
+
+    def test_risk_control_403_classifies_and_cancels_queued_followups(self):
+        self.start("risk-403-queue-test")
+        self.wait(lambda v: v["status"] == "waiting_permission")
+        self.control("message", prompt="should-never-be-sent")
+        self.control("permission", requestId="perm-r1", decision="allow")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertEqual(done["errorCode"], "claude_risk_control")
+        self.assertIn("403", done["error"])
+        self.assertIn("Request not allowed", done.get("errorDetail", ""))
+        self.assertEqual(done["text"], "")
+        self.assertFalse(any(e["kind"] == "assistant" and "Request not allowed" in e.get("text", "") for e in done["events"]))
+        self.assertTrue(any(e["kind"] == "permission" and "已取消 1 条" in e.get("text", "") for e in done["events"]))
+        self.assertEqual((self.home / "turns.log").read_text(), "1")
+        self.worker.wait(timeout=3)
+
+    def test_http_200_policy_refusal_marks_failed_even_when_is_error_false(self):
+        self.start("refusal-200-test")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertEqual(done["errorCode"], "claude_policy_refusal")
+        self.assertIn("cyber", done["error"])
+        self.assertIn("Blocked by policy", done.get("errorDetail", ""))
+        self.worker.wait(timeout=3)
+
+    def test_rate_limit_event_and_api_retry_surface_structured_error(self):
+        self.start("rate-limit-retry-test")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertEqual(done["errorCode"], "claude_rate_limit")
+        self.assertEqual(done["rateLimit"]["status"], "rejected")
+        self.assertTrue(any(e["kind"] == "system_notice" for e in done["events"]))
+        self.worker.wait(timeout=3)
+
+    def test_plain_stdout_waf_403_exit_is_not_dropped(self):
+        self.start("plain-403-exit-test")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertEqual(done["errorCode"], "claude_risk_control")
+        self.assertIn("Cloudflare", done.get("errorDetail", ""))
+        self.worker.wait(timeout=3)
 
 if __name__ == "__main__": unittest.main()
