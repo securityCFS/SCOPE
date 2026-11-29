@@ -1,9 +1,9 @@
-# SCOPE 插件接入与开发指南（Protocol v1）
+# SCOPE 插件接入与开发指南（Protocol v1 / v2）
 
 [English](./plugin-protocol.md) | [简体中文](./plugin-protocol.zh-CN.md)
 
 > **SCOPE — One monitor for all agent sessions.**  
-> 无需修改核心源码，即可通过 SCOPE 插件机制接入自定义集群调度器（如 Slurm / K8s / DLC）、实验看板（WandB / MLflow）、GPU 巡检脚本或团队内部工作流。
+> 无需修改核心源码，即可通过 SCOPE 插件机制接入 Git Worktree 隔离、跨 Agent 协同、集群调度器（Slurm / K8s / DLC）、实验看板或团队内部工作流。Protocol v2 完全向下兼容 v1。
 
 > **安全边界声明**：本地导入的外部插件运行在 **Bridge 同一个 Node.js 进程** 中，拥有与 SCOPE 相同的本机文件、网络和 SSH 访问权限。清单里的 `capabilities` 与 `permissions` 仅用于在设置页向用户明示用途，**不是沙箱隔离**。请仅导入和启用经过源码审计的插件。
 
@@ -253,8 +253,35 @@ export function apply(ctx) {
      - 在 `bridge/account-quotas.mjs` 补充无密钥的登录态与剩余额度探测。
    - **带自定义页面的内置插件**：可参考 `bridge/plugins/aliyun-dlc/`（`manifest.mjs`、`index.mjs`、`monitor.mjs`、`probe.mjs`）注册到 `PluginRegistry`。
 
-### Protocol v1 边界与 v2 演进规划
-Protocol v1 优先保证轻量、可审计、零依赖安装。后续 v2 计划扩展：
-- 在 `ctx` 上注入标准 Bridge 能力（如 `ctx.ssh.run`、`ctx.snapshot.hosts`、`ctx.notify`），免去插件自行拼装 SSH 调用。
-- 支持 `plugin add` / `remove` 热加载，无需重启 Bridge。
-- 支持在 `json/v1` 之外声明式渲染表格、状态徽章与指标卡片。
+### Protocol v2 新增能力（向下兼容 v1）
+
+Protocol v2 在保持零第三方前端代码注入、默认关闭零开销的前提下，新增 4 项轻量扩展原语：
+
+1. **按 `capabilities` 门控注入 `ctx.host`**：
+   - `hosts:read`：`ctx.host.hosts.list()` / `get(alias)`
+   - `ssh:exec`：`ctx.host.ssh.run(host, cmd, opts)` 与无 Shell 注入的 `ctx.host.ssh.runGit(host, cwd, gitArgs, opts)`（同时支持 SSH 远端与本机 `@local`）
+   - `sessions:read`：`ctx.host.sessions.list(filter)` / `read(query)`
+   - `sessions:spawn`：`ctx.host.sessions.spawn(req)`（直接拉起原生 Claude Code / Codex / Antigravity 会话）
+   - `plugins:call`：`ctx.host.plugins.isEnabled(id)` / `invoke(id, action, input)`（插件间低耦合组合）
+2. **声明式 UI 插槽（`manifest.slots`）与 `panel/v1`**：
+   - `slots.newSession`：在「新建会话」弹窗挂载可选勾选项与输入字段，提交前调用指定动作准备环境（如返回新的 `cwd`）。
+   - `slots.conversationPanel`：在会话顶栏挂载轻量按钮，点击后调用动作并以声明式 `panel/v1`（摘要、徽章、分组列表、代码/Diff 块、行内按钮、提交表单）渲染。
+3. **动作级并发与更丰富的配置字段**：
+   - `actions[].concurrency` 支持 `"parallel"`（只读面板查询可并发）与 `"serial"`（默认串行写锁）。
+   - `settings[].type` 在 `"text"` / `"ssh-host"` 之外新增 `"boolean"` 与 `"select"`。
+4. **供 Agent 直接调用的 CLI（`scope plugin call`）**：
+   - 终端或已授权的 Agent 可直接运行：
+     ```sh
+     scope plugin status
+     scope plugin call git-worktree prepare-session --host=@local --cwd=. --branch=scope/exp-1
+     scope plugin call agent-collab spawn-peer --host=@local --cwd=. --provider=codex --prompt="独立审查改动" --useWorktree=true
+     scope plugin call agent-collab list-peers --host=@local
+     ```
+
+### 内置可选插件（默认关闭，在「设置 → 插件」按需启用）
+
+| 插件 ID | 协议版本 | 核心作用 |
+| :--- | :--- | :--- |
+| `git-worktree` | v2 | 新建会话可选隔离 Git Worktree + 会话顶栏工作树管理、按需 Diff 与安全移除 |
+| `agent-collab` | v2 | 跨 CC / Codex / AGY 会话谱系追踪、带摘要一键交接、多 Agent 并行派发与结论回收（自动联动 `git-worktree`） |
+| `aliyun-dlc` | v1 | 关联提交记录、实验归属与运行状态（只读） |

@@ -20,6 +20,8 @@ import {
   useComposerAttachments,
 } from "./use-composer-attachments";
 import { useLocale } from "@/lib/i18n";
+import { usePluginSlots } from "@/features/plugins/use-plugin-slots";
+import "@/features/plugins/plugin-slots.css";
 type Props = WorkspaceController & { onNativeCreated?: (entry: CatalogEntry) => void };
 
 export function NewConversationDialog(w: Props) {
@@ -41,6 +43,9 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   } | null>(null);
   const [autoSupported, setAutoSupported] = useState<boolean | null>(null);
   const [permissionMode, setPermissionMode] = useState<NativePermission>("default");
+  const { newSession: newSessionSlots } = usePluginSlots();
+  const [slotEnabled, setSlotEnabled] = useState<Record<string, boolean>>({});
+  const [slotFields, setSlotFields] = useState<Record<string, Record<string, string>>>({});
   const localCliSupported = Boolean(
     w.snapshot.hosts.find((item) => item.alias === LOCAL_HOST)?.nativeCliSupported,
   );
@@ -79,8 +84,52 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   const busy = w.busyAction === "create-task" || nativeBusy;
   async function create() {
     if (attach.hasUnready) return;
+    let effectiveCwd = w.newTaskDraft.cwd;
+    const enabledSlots = newSessionSlots.filter(
+      (slot) => slotEnabled[`${slot.pluginId}:${slot.id}`],
+    );
+    if (enabledSlots.length > 0) {
+      setNativeBusy(true);
+      w.setActionNotice(null);
+      try {
+        for (const slot of enabledSlots) {
+          const slotKey = `${slot.pluginId}:${slot.id}`;
+          const extraFields = slotFields[slotKey] || {};
+          const res = await fetch(
+            bridgeUrl(
+              `/api/plugins/${encodeURIComponent(slot.pluginId)}/actions/${encodeURIComponent(slot.action)}`,
+            ),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                host: w.newTaskDraft.host,
+                cwd: effectiveCwd,
+                provider,
+                ...extraFields,
+              }),
+            },
+          );
+          const body = await res.json();
+          if (!res.ok) {
+            throw new Error(body?.error || `${slot.pluginName} 准备失败`);
+          }
+          if (typeof body?.cwd === "string" && body.cwd.trim()) {
+            effectiveCwd = body.cwd.trim();
+          }
+        }
+      } catch (cause) {
+        w.setActionNotice({ kind: "error", text: (cause as Error).message });
+        setNativeBusy(false);
+        return;
+      }
+    }
     if (provider === "codex") {
-      const ok = await w.createTask(attach.readyTokens);
+      setNativeBusy(false);
+      const ok = await w.createTask(
+        attach.readyTokens,
+        effectiveCwd !== w.newTaskDraft.cwd ? { cwd: effectiveCwd } : undefined,
+      );
       if (ok) attach.clear();
       return;
     }
@@ -88,7 +137,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
     try {
       const entry = await conversationRequest<CatalogEntry>("/api/cli-conversations/send", {
         host: w.newTaskDraft.host,
-        cwd: w.newTaskDraft.cwd,
+        cwd: effectiveCwd,
         prompt: w.newTaskDraft.prompt,
         attachments: attach.readyTokens,
         attachmentScope: "new-session",
@@ -189,6 +238,51 @@ function Dialog({ workspace: w }: { workspace: Props }) {
             }}
           />
           <DirectoryPicker workspace={w} />
+          {newSessionSlots.map((slot) => {
+            const slotKey = `${slot.pluginId}:${slot.id}`;
+            const checked = Boolean(slotEnabled[slotKey]);
+            const fields = slotFields[slotKey] || {};
+            return (
+              <div className="new-session-plugin-slot" key={slotKey}>
+                <label className="new-session-plugin-toggle">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setSlotEnabled((prev) => ({ ...prev, [slotKey]: e.target.checked }))
+                    }
+                  />
+                  <span>{slot.label}</span>
+                </label>
+                {slot.description && (
+                  <p className="new-session-plugin-desc">{slot.description}</p>
+                )}
+                {checked && slot.fields && slot.fields.length > 0 && (
+                  <div className="new-session-plugin-fields">
+                    {slot.fields.map((field) => (
+                      <label key={field.key}>
+                        {field.label}
+                        <input
+                          type="text"
+                          placeholder={field.placeholder}
+                          value={fields[field.key] || ""}
+                          onChange={(e) =>
+                            setSlotFields((prev) => ({
+                              ...prev,
+                              [slotKey]: {
+                                ...(prev[slotKey] || {}),
+                                [field.key]: e.target.value,
+                              },
+                            }))
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
           {provider === "codex" ? (
             <NewSessionSettings workspace={w} />
           ) : (

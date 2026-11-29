@@ -229,17 +229,21 @@ export async function createTask(
     refresh: () => Promise<void>;
   },
   attachments: Array<{ token: string }> = [],
+  overrides?: { cwd?: string },
 ): Promise<boolean> {
   const action = "create-task";
   setBusyAction(action);
   setActionNotice(null);
   try {
+    const effectiveDraft = overrides?.cwd
+      ? { ...newTaskDraft, cwd: overrides.cwd }
+      : newTaskDraft;
     const result = await postJson<{
       transport: "app-server" | "tmux";
       session: { sessionId: string; cwd: string };
       tmux?: { target: string };
     }>("/api/session/create", {
-      ...newTaskDraft,
+      ...effectiveDraft,
       ...(attachments.length ? { attachments } : {}),
     });
     setNewTaskOpen(false);

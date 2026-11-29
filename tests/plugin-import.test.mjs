@@ -65,8 +65,10 @@ test("untrusted manifest paths, versions, collisions and private filenames are r
     assert.throws(() => inspectPackage(source));
   }
   manifest.files = ["index.mjs"]; manifest.entry = "index.mjs";
-  manifest.protocolVersion = 2; save(); assert.throws(() => inspectPackage(source), /协议/);
+  manifest.protocolVersion = 99; save(); assert.throws(() => inspectPackage(source), /协议/);
   manifest.protocolVersion = 1; manifest.id = "aliyun-dlc"; save(); assert.throws(() => inspectPackage(source), /冲突/);
+  manifest.id = "git-worktree"; save(); assert.throws(() => inspectPackage(source), /冲突/);
+  manifest.id = "agent-collab"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   delete manifest.id; save(); assert.throws(() => inspectPackage(source), /ID/);
 });
 test("modified packages are reported without executing or preventing other plugins from loading", t => {

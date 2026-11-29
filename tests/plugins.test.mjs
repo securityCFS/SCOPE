@@ -35,9 +35,10 @@ test("plugin migration preserves explicit disabled legacy settings and new setti
 
 test("plugin protocol rejects unsupported modules, unknown actions, unsafe hosts and stale writes", async t => {
   const { plugin, registry } = setup(t);
-  assert.equal(registry.list().protocolVersion, 1);
+  assert.equal(registry.list().protocolVersion, 2);
+  assert.deepEqual(registry.list().supportedProtocolVersions, [1, 2]);
   assert.equal(registry.describe("aliyun-dlc").enabled, false);
-  assert.throws(() => registry.register({ ...plugin, manifest: { ...plugin.manifest, protocolVersion: 2 } }), /协议版本/);
+  assert.throws(() => registry.register({ ...plugin, manifest: { ...plugin.manifest, protocolVersion: 99 } }), /协议版本/);
   assert.throws(() => registry.register(plugin), /重复/);
   const route = pluginRoutes(registry);
   async function request(method, url, body) {

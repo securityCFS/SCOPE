@@ -5,7 +5,10 @@ import { submissionSettingsRoutes } from "./submissions/settings.mjs";
 import { PluginRegistry } from "./plugins/registry.mjs";
 import { loadExternalPlugins } from "./plugins/external.mjs";
 import { pluginRoutes } from "./plugins/routes.mjs";
+import { createBridgePluginServices } from "./plugins/bridge-services.mjs";
 import { createAliyunDlcPlugin } from "./plugins/aliyun-dlc/index.mjs";
+import { createGitWorktreePlugin } from "./plugins/git-worktree/index.mjs";
+import { createAgentCollabPlugin } from "./plugins/agent-collab/index.mjs";
 const deployment = loadDeploymentProfile();
 import { SessionCatalog } from "./session-catalog/catalog.mjs";
 import { catalogRoutes } from "./session-catalog/routes.mjs";
@@ -299,7 +302,6 @@ const aliyunPlugin = createAliyunDlcPlugin({
   notify: notifyClients, onScanComplete: syncDlcAlertNotifications,
 });
 plugins.register(aliyunPlugin);
-loadExternalPlugins(plugins, STATE_DIR);
 
 let gpuUsageHistory = emptyGpuUsageHistory();
 let managementState = {
@@ -3132,6 +3134,34 @@ const handlePortForwards = portForwardRoutes({
   readJsonBody,
   jsonResponse,
 });
+const pluginHostServices = createBridgePluginServices({
+  registry: plugins,
+  getSnapshot: () => snapshot,
+  runHostCommand,
+  runSshCommand,
+  cliConversations,
+  sessionCatalog,
+  appServerManager,
+  hostCodexExecutable,
+  hostRuntimeConfig,
+  newSessionConnectionKey,
+  localDirectory,
+  persistAppServerSessions,
+  notifyClients,
+});
+plugins.register(
+  createGitWorktreePlugin({
+    stateDirectory: STATE_DIR,
+    hostServices: pluginHostServices,
+  }),
+);
+plugins.register(
+  createAgentCollabPlugin({
+    stateDirectory: STATE_DIR,
+    hostServices: pluginHostServices,
+  }),
+);
+loadExternalPlugins(plugins, STATE_DIR, pluginHostServices);
 const handlePlugins = pluginRoutes(plugins);
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({

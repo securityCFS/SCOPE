@@ -1,9 +1,9 @@
-# SCOPE Plugin Integration & Development Guide (Protocol v1)
+# SCOPE Plugin Integration & Development Guide (Protocol v1 / v2)
 
 [English](./plugin-protocol.md) | [简体中文](./plugin-protocol.zh-CN.md)
 
 > **SCOPE — One monitor for all agent sessions.**  
-> Extend SCOPE with custom cluster monitors, experiment trackers, GPU job inspectors, or team workflows without forking the core codebase.
+> Extend SCOPE with opt-in Git Worktree isolation, cross-agent collaboration, cluster monitors, experiment trackers, GPU job inspectors, or team workflows without bloating the core codebase. Protocol v2 is 100% backward-compatible with v1.
 
 > **Security & Trust Boundary**: External plugins execute **in-process** inside the Bridge Node.js runtime with the same filesystem, network, and SSH privileges as SCOPE itself. `capabilities` and `permissions` in `scope-plugin.json` are declarative UI disclosures—**not a sandbox**. Only inspect, install, and enable plugin source code you trust.
 
@@ -253,8 +253,34 @@ Because SCOPE's core positioning is **One monitor for all agent sessions**, ther
      - Add optional auth & quota probing in `bridge/account-quotas.mjs`.
    - **Built-in Plugin with Custom UI View**: See `bridge/plugins/aliyun-dlc/` (`manifest.mjs`, `index.mjs`, `monitor.mjs`, `probe.mjs`) as a reference for built-in plugins registered directly on `PluginRegistry`.
 
-### Protocol v1 Scope & v2 Roadmap
-Protocol v1 deliberately keeps the extension surface small, inspectable, and zero-dependency. Planned v2 enhancements include:
-- Injected Bridge helpers on `ctx` (`ctx.ssh.run`, `ctx.snapshot.hosts`, `ctx.notify`) so external plugins don't need to spawn `ssh` manually.
-- Hot-reload on `plugin add` / `remove` without restarting Bridge.
-- Declarative UI result views (tables, badges, status cards) alongside `json/v1`.
+### Protocol v2 Capabilities (Backward-Compatible with v1)
+
+Protocol v2 keeps zero third-party frontend JS execution and zero overhead when disabled, while adding four lightweight primitives:
+
+1. **Capability-gated `ctx.host` injection**:
+   - `hosts:read`: `ctx.host.hosts.list()` / `get(alias)`
+   - `ssh:exec`: `ctx.host.ssh.run(host, cmd, opts)` and shell-free `ctx.host.ssh.runGit(host, cwd, gitArgs, opts)` (works across remote SSH hosts and `@local`)
+   - `sessions:read`: `ctx.host.sessions.list(filter)` / `read(query)`
+   - `sessions:spawn`: `ctx.host.sessions.spawn(req)` (launches native Claude Code / Codex / Antigravity sessions)
+   - `plugins:call`: `ctx.host.plugins.isEnabled(id)` / `invoke(id, action, input)` (loose plugin-to-plugin composition)
+2. **Declarative UI Slots (`manifest.slots`) & `panel/v1`**:
+   - `slots.newSession`: opt-in toggle and input fields in the New Conversation dialog, invoking a pre-launch action (e.g., returning an isolated `cwd`).
+   - `slots.conversationPanel`: header trigger button rendering declarative `panel/v1` responses (summary, badges, grouped items, code/diff blocks, row actions, and forms).
+3. **Per-action concurrency & richer setting fields**:
+   - `actions[].concurrency`: `"parallel"` for concurrent read-only queries or `"serial"` (default).
+   - `settings[].type`: `"boolean"` and `"select"` alongside `"text"` and `"ssh-host"`.
+4. **Agent-callable CLI (`scope plugin call`)**:
+   ```sh
+   scope plugin status
+   scope plugin call git-worktree prepare-session --host=@local --cwd=. --branch=scope/exp-1
+   scope plugin call agent-collab spawn-peer --host=@local --cwd=. --provider=codex --prompt="Independent review" --useWorktree=true
+   scope plugin call agent-collab list-peers --host=@local
+   ```
+
+### Bundled Opt-In Plugins (Disabled by Default in Settings → Plugins)
+
+| Plugin ID | Protocol | Purpose |
+| :--- | :--- | :--- |
+| `git-worktree` | v2 | Opt-in isolated Git Worktree creation on new sessions, worktree manager, on-demand diff, and safe cleanup |
+| `agent-collab` | v2 | Cross-agent lineage across CC / Codex / AGY, summary handoff, parallel fanout, and peer summary retrieval (composes with `git-worktree`) |
+| `aliyun-dlc` | v1 | Read-only submission tracking and job status |

@@ -15,6 +15,7 @@ import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
+import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
 import {
   ComposerAttachmentButton,
   ComposerAttachmentInput,
@@ -582,6 +583,15 @@ export function NativeConversation({
               host={entry.host}
               cwd={entry.cwd}
               allowLocal
+            />
+            <PluginConversationSlots
+              host={entry.host}
+              cwd={entry.cwd}
+              provider={entry.provider}
+              sessionId={resolvedSessionId || ""}
+              sessionKey={entry.key}
+              title={entry.title}
+              onChanged={onChanged}
             />
             {subagentPrefs.showHeaderBadge &&
               entry.provider === "claude" &&
