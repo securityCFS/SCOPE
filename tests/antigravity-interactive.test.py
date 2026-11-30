@@ -28,7 +28,10 @@ for line in sys.stdin:
  elif method=='session/prompt':
   turn+=1;prompt_id=v['id'];text=p['prompt'][0]['text']
   if text=='stop-test':continue
-  if turn>1:answer(prompt_id,{'stopReason':'end_turn'});continue
+  if text=='steer-hold-test':continue
+  if turn>1:
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'REPLY:'+text+'|'}}}))
+   answer(prompt_id,{'stopReason':'end_turn'});continue
   if text=='permission-test':
    emit(dict(id=90,method='session/request_permission',params={'sessionId':'test-session','toolCall':{'title':'Write test','rawInput':{'path':'/tmp/test'}},'options':[{'optionId':'once','name':'Allow once','kind':'allow_once'},{'optionId':'no','name':'Reject','kind':'reject_once'}]}))
   else:
@@ -68,11 +71,41 @@ class AcpTest(unittest.TestCase):
     def test_permission_option_and_queued_followup(self):
         self.start("permission-test")
         self.wait(lambda v: v["status"] == "waiting_permission")
-        self.control("message", prompt="follow up")
+        qid = self.control("message", prompt="follow up")
+        queued = self.wait(lambda v: any(q["id"] == qid for q in v.get("queue", [])))
+        self.assertEqual(queued["queue"][0]["prompt"], "follow up")
         self.control("permission", requestId="90", decision="allow", optionId="once")
         done = self.wait(lambda v: v["status"] == "completed")
-        self.assertEqual(json.loads(done["text"])["outcome"]["optionId"], "once")
+        self.assertIn('"optionId": "once"', done["text"])
+        self.assertIn("REPLY:follow up|", done["text"])
         self.assertTrue(any(e.get("text") == "follow up" for e in done["events"]))
+        self.assertEqual(done.get("queue"), [])
+
+    def test_queue_promote_steer_and_cancel_queued(self):
+        self.start("steer-hold-test")
+        self.wait(lambda v: v["status"] == "running" and v.get("sessionId") == "test-session")
+        q1 = self.control("message", prompt="queued-first", mode="queue")
+        q2 = self.control("message", prompt="queued-second-cancel", mode="queue")
+        q3 = self.control("message", prompt="queued-third-steer", mode="queue")
+        snap = self.wait(lambda v: len(v.get("queue", [])) == 3)
+        self.assertEqual([q["id"] for q in snap["queue"]], [q1, q2, q3])
+        self.control("cancel_queued", queueId=q2)
+        self.wait(lambda v: len(v.get("queue", [])) == 2)
+        self.control("steer", queueId=q3)
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual(done["text"], "REPLY:queued-third-steer|REPLY:queued-first|")
+        user_events = [e for e in done["events"] if e["kind"] == "user"]
+        self.assertEqual([e["text"] for e in user_events], ["queued-third-steer", "queued-first"])
+        self.assertTrue(user_events[0].get("steered"))
+        self.assertEqual(done.get("queue"), [])
+
+    def test_direct_mid_turn_steer_mode(self):
+        self.start("steer-hold-test")
+        self.wait(lambda v: v["status"] == "running" and v.get("sessionId") == "test-session")
+        self.control("message", prompt="direct-steer-now", mode="steer")
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual(done["text"], "REPLY:direct-steer-now|")
+        self.assertTrue(any(e["kind"] == "user" and e.get("steered") and e["text"] == "direct-steer-now" for e in done["events"]))
 
     def test_stop_cancels_pending_form_without_touching_external_process(self):
         external = subprocess.Popen(["sleep", "30"])

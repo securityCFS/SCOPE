@@ -7,6 +7,7 @@ import {
   temporaryRemoteCwd,
 } from "@/features/workspace/shared";
 import {
+  ArrowRight,
   FileText,
   ImageIcon,
   LoaderCircle,
@@ -21,6 +22,10 @@ import type { WorkspaceController } from "./use-workspace-controller";
 import type { ComponentProps, ReactNode } from "react";
 import { useRef } from "react";
 import { useSlashCommands } from "@/features/conversation/use-slash-commands";
+import {
+  DeliveryModeToggle,
+  type DeliveryMode,
+} from "@/features/conversation/LiveMessageQueue";
 import { useLocale } from "@/lib/i18n";
 
 function ComposerFrame({
@@ -36,6 +41,10 @@ export function SessionComposer({
   conversation = false,
   controls,
   onCommand,
+  liveDelivery = false,
+  deliveryMode = "queue",
+  onDeliveryModeChange,
+  onSendWithMode,
   selectedInspectorKey,
   pendingInstruction,
   selectedAgent,
@@ -80,7 +89,15 @@ export function SessionComposer({
   | "setRecoveryYoloDrafts"
   | "connectAppServer"
   | "takeoverSession"
-> & { conversation?: boolean; controls?: ReactNode; onCommand?: (name:string)=>void }) {
+> & {
+  conversation?: boolean;
+  controls?: ReactNode;
+  onCommand?: (name: string) => void;
+  liveDelivery?: boolean;
+  deliveryMode?: DeliveryMode;
+  onDeliveryModeChange?: (mode: DeliveryMode) => void;
+  onSendWithMode?: (mode?: DeliveryMode) => void;
+}) {
   const { tr } = useLocale();
   const composer = useRef<HTMLFormElement>(null);
   const slash = useSlashCommands({provider:"codex",host:selectedAgent?.host || "",cwd:selectedAgent?.cwd || "",sessionId:selectedAgent?.rollout?.id,
@@ -89,7 +106,14 @@ export function SessionComposer({
       if (name === "compact" || name === "stop") {onCommand?.(name);return;}
       composer.current?.querySelector<HTMLButtonElement>(name === "permissions" ? '.composer-permission' : '.composer-model')?.click();
     }});
-  function submit() { if (selectedAgent && !slash.handleLocal()) sendInstruction(selectedAgent); }
+  function submit(modeOverride?: DeliveryMode) {
+    if (!selectedAgent || slash.handleLocal()) return;
+    if (onSendWithMode) {
+      onSendWithMode(modeOverride);
+      return;
+    }
+    void sendInstruction(selectedAgent, liveDelivery ? { deliveryMode: modeOverride || deliveryMode } : undefined);
+  }
   if (!selectedAgent) return null;
   const Frame = conversation ? ComposerFrame : InspectorModule;
   return (
@@ -190,9 +214,13 @@ export function SessionComposer({
             rows={3}
             value={instructionDraft}
             placeholder={
-              selectedAppServerSession
-                ? tr("继续聊聊，或者交给我一个任务…", "Continue chatting or assign a task…")
-                : tr("发送消息到当前会话…", "Send a message to this session…")
+              liveDelivery
+                ? deliveryMode === "steer"
+                  ? tr("输入实时引导消息，立即调整当前任务…", "Steer the active turn immediately…")
+                  : tr("加入消息队列（当前轮完成后自动发送，或点 → 立即引导）…", "Queue a follow-up (runs next, or tap → to steer)…")
+                : selectedAppServerSession
+                  ? tr("继续聊聊，或者交给我一个任务…", "Continue chatting or assign a task…")
+                  : tr("发送消息到当前会话…", "Send a message to this session…")
             }
             onChange={(event) => setInstructionDraft(event.target.value)}
             onPaste={(event) => {
@@ -204,21 +232,41 @@ export function SessionComposer({
             }}
             onKeyDown={(event) => {
               if (slash.onKeyDown(event)) return;
+              const canSubmit =
+                Boolean(
+                  instructionDraft.trim() || instructionAttachments.length > 0,
+                ) &&
+                instructionAttachments.every(
+                  (attachment) => attachment.status === "ready",
+                ) &&
+                busyAction !== `instruct:${managementKey(selectedAgent)}`;
+              if (
+                liveDelivery &&
+                event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                event.key.toLowerCase() === "m"
+              ) {
+                event.preventDefault();
+                if (canSubmit) {
+                  submit("steer");
+                } else {
+                  onDeliveryModeChange?.(deliveryMode === "queue" ? "steer" : "queue");
+                }
+                return;
+              }
               if (
                 event.key === "Enter" &&
                 !event.nativeEvent.isComposing &&
                 (conversation
                   ? !event.shiftKey
                   : event.ctrlKey || event.metaKey) &&
-                (instructionDraft.trim() ||
-                  instructionAttachments.length > 0) &&
-                instructionAttachments.every(
-                  (attachment) => attachment.status === "ready",
-                ) &&
-                busyAction !== `instruct:${managementKey(selectedAgent)}`
+                canSubmit
               ) {
                 event.preventDefault();
-                submit();
+                const forceSteer =
+                  liveDelivery && conversation && (event.ctrlKey || event.metaKey);
+                submit(forceSteer ? "steer" : undefined);
               }
             }}
           />
@@ -247,10 +295,27 @@ export function SessionComposer({
               }}
             />
             {controls}
+            {liveDelivery && onDeliveryModeChange && (
+              <DeliveryModeToggle
+                mode={deliveryMode}
+                onChange={onDeliveryModeChange}
+              />
+            )}
             <button
               type="submit"
-              className="primary-action"
-              aria-label={tr("发送消息", "Send message")}
+              className={`primary-action${liveDelivery && deliveryMode === "steer" ? " is-steer-submit" : ""}`}
+              aria-label={
+                liveDelivery && deliveryMode === "steer"
+                  ? tr("立即引导发送", "Steer now")
+                  : tr("发送消息", "Send message")
+              }
+              title={
+                liveDelivery
+                  ? deliveryMode === "steer"
+                    ? tr("立即引导发送 (Ctrl+Enter / Alt+M)", "Steer now (Ctrl+Enter / Alt+M)")
+                    : tr("加入队列 (Enter)，Ctrl+Enter 或 Alt+M 立即引导", "Queue (Enter), Ctrl+Enter or Alt+M to steer")
+                  : tr("发送消息 (Enter)", "Send (Enter)")
+              }
               disabled={
                 (!instructionDraft.trim() &&
                   instructionAttachments.length === 0) ||
@@ -262,10 +327,16 @@ export function SessionComposer({
             >
               {busyAction === `instruct:${managementKey(selectedAgent)}` ? (
                 <LoaderCircle size={15} className="is-spinning" />
+              ) : liveDelivery && deliveryMode === "steer" ? (
+                <ArrowRight size={15} />
               ) : (
                 <Send size={15} />
               )}
-              {tr("发送", "Send")}
+              {liveDelivery
+                ? deliveryMode === "steer"
+                  ? tr("引导", "Steer")
+                  : tr("排队", "Queue")
+                : tr("发送", "Send")}
             </button>
           </div>
         </form>

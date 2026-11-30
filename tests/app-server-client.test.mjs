@@ -1807,3 +1807,55 @@ test("command catalog uses the current session cwd and never forwards CLI slash 
     assert.equal(child.messages.length,before);
   } finally {manager.close();}
 });
+
+test("queued Codex turns expose queue state, promote to steer via queueId, cancel cleanly, and auto-run on turn completion", async () => {
+  let child;
+  const manager = new AppServerManager({
+    spawnConnection: () => (child = new FakeAppServerChild()),
+    requestTimeoutMs: 1_000,
+  });
+  try {
+    await manager.resumeSession({ host: "h", sessionId: "q-thread", cwd: "/work" });
+    await manager.startTurn("h", "q-thread", "initial work");
+    const q1 = manager.enqueueTurn("h", "q-thread", "wait next");
+    const q2 = manager.enqueueTurn("h", "q-thread", "cancel me");
+    const q3 = manager.enqueueTurn("h", "q-thread", "steer now");
+    assert.deepEqual(
+      manager.sessionRecords()[0].queuedMessages.map((m) => m.id),
+      [q1.id, q2.id, q3.id],
+    );
+
+    manager.cancelQueuedTurn("h", "q-thread", q2.id);
+    assert.deepEqual(
+      manager.sessionRecords()[0].queuedMessages.map((m) => m.id),
+      [q1.id, q3.id],
+    );
+
+    const promoted = await manager.promoteQueuedTurn("h", "q-thread", q3.id);
+    assert.equal(promoted.deliveryMode, "steer");
+    assert.ok(
+      child.messages.some(
+        (m) => m.method === "turn/steer" && m.params.input[0].text === "steer now",
+      ),
+    );
+    assert.deepEqual(
+      manager.sessionRecords()[0].queuedMessages.map((m) => m.id),
+      [q1.id],
+    );
+
+    child.send({
+      method: "turn/completed",
+      params: { threadId: "q-thread", turn: { id: "turn-1", status: "completed" } },
+    });
+    await nextTurn();
+    await nextTurn();
+    assert.equal(manager.sessionRecords()[0].queuedMessages.length, 0);
+    assert.ok(
+      child.messages.some(
+        (m) => m.method === "turn/start" && m.params.input[0].text === "wait next",
+      ),
+    );
+  } finally {
+    manager.close();
+  }
+});

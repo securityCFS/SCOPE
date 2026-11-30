@@ -8,6 +8,7 @@ import {
 } from "@/features/workspace/shared";
 import type {
   Agent,
+  PendingInstruction,
   SessionManagement,
   Snapshot,
 } from "@/features/workspace/types";
@@ -372,15 +373,7 @@ export async function closeSession(
       body: unknown,
     ) => Promise<T & { error?: string | undefined }>;
     setSelectedAgentId: Dispatch<SetStateAction<string | null>>;
-    setPendingInstruction: Dispatch<
-      SetStateAction<{
-        key: string;
-        sentAt: number;
-        baselineAssistant: string;
-        transport: "app-server" | "tmux";
-        target: string;
-      } | null>
-    >;
+    setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
   },
   agent: Agent,
 ) {

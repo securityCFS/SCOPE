@@ -317,3 +317,91 @@ test("native conversations allow @local when allowLocal is enabled and propagate
   assert.deepEqual(remoteSeen, [["gpu-1", "echo hi"]]);
   await assert.rejects(runner("@local", "echo hi"), /远端/);
 });
+
+test("native controls support steer vs queue, queue promotion/cancel, and fast default AGY sends", async (t) => {
+  const controls = [];
+  let modelProbeCalls = 0;
+  const queueId = "11111111-1111-4111-8111-111111111111";
+  let snapshot = {
+    status: "running",
+    sessionId: "agy-live-1",
+    permissions: [],
+    events: [],
+    queue: [{ id: queueId, prompt: "queued msg", createdAt: 1000 }],
+    steering: null,
+  };
+  const { client } = await service(t, {
+    poll: async () => snapshot,
+    control: async (_task, control) => controls.push(control),
+  });
+  client.models = {
+    validate: async () => { modelProbeCalls++; },
+    validateAgyOptions: async (_h, m) => { modelProbeCalls++; return m; },
+  };
+  // Default AGY send (no explicit model/effort/auto/plan) skips blocking model probe.
+  const conv = await client.send({
+    host: "test-host",
+    cwd: "/workspace",
+    provider: "antigravity",
+    prompt: "fast default start",
+  });
+  assert.equal(modelProbeCalls, 0);
+
+  const live = await client.read(conv.key);
+  assert.equal(live.queue.length, 1);
+  assert.equal(live.queue[0].id, queueId);
+
+  const qRes = await client.control({
+    key: conv.key,
+    action: "message",
+    mode: "queue",
+    prompt: "wait in queue",
+  });
+  assert.equal(qRes.status, "queued");
+  assert.equal(controls.at(-1).mode, "queue");
+  assert.equal(controls.at(-1).displayPrompt, "wait in queue");
+
+  const sRes = await client.control({
+    key: conv.key,
+    action: "message",
+    mode: "steer",
+    prompt: "steer immediately",
+  });
+  assert.equal(sRes.status, "steering");
+  assert.equal(controls.at(-1).mode, "steer");
+
+  const promoteRes = await client.control({
+    key: conv.key,
+    action: "steer",
+    queueId,
+  });
+  assert.equal(promoteRes.status, "steering");
+  assert.equal(controls.at(-1).action, "steer");
+  assert.equal(controls.at(-1).queueId, queueId);
+
+  await client.control({
+    key: conv.key,
+    action: "cancel_queued",
+    queueId,
+  });
+  assert.equal(controls.at(-1).action, "cancel_queued");
+  assert.equal(controls.at(-1).queueId, queueId);
+
+  await assert.rejects(
+    client.control({ key: conv.key, action: "message", mode: "bogus", prompt: "x" }),
+    /模式/,
+  );
+  await assert.rejects(
+    client.control({ key: conv.key, action: "steer", queueId: "../bad" }),
+    /标识无效/,
+  );
+  await assert.rejects(
+    client.control({ key: conv.key, action: "cancel_queued", queueId: "bad" }),
+    /标识无效/,
+  );
+
+  snapshot = { status: "completed", sessionId: "agy-live-1", permissions: [], events: [], text: "done" };
+  const done = await client.read(conv.key);
+  assert.deepEqual(done.queue, []);
+  assert.equal(done.steering, null);
+});

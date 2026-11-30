@@ -17,9 +17,12 @@ controls = root / "controls"
 controls.mkdir(mode=0o700, exist_ok=True)
 mutex = (root / "control.lock").open("a")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
-         "permissions": [], "controlResults": [], "text": "", "interactive": True}
+         "permissions": [], "controlResults": [], "queue": [], "steering": None, "text": "", "interactive": True}
 pending = {}
 queue = []
+steering_item = None
+cancelling_for_steer = False
+steer_cancel_at = 0.0
 seen = set()
 subagents = {}
 finished = False
@@ -151,6 +154,15 @@ def classify_claude_error(text="", api_error="", stop_reason="", stop_details=No
 def save():
     global last_snapshot
     state["permissions"] = list(pending.values())
+    state["queue"] = [
+        {"id": item["id"], "prompt": item["display"][:4000], "createdAt": item["createdAt"]}
+        for item in queue[-30:]
+    ]
+    state["steering"] = (
+        {"id": steering_item["id"], "prompt": steering_item["display"][:4000], "createdAt": steering_item["createdAt"]}
+        if steering_item is not None
+        else None
+    )
     state["events"] = state["events"][-300:]
     while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800_000:
         state["events"].pop(0)
@@ -198,6 +210,35 @@ def user(prompt):
     turn_failed = False
     send({"type": "user", "message": {"role": "user", "content": prompt},
           "parent_tool_use_id": None, "session_id": state.get("sessionId") or ""})
+
+def dispatch_queued_item(item, delivery="queued"):
+    global finished
+    event("user", text=item["display"], controlId=item["id"], delivery=delivery, queued=(delivery == "queued"), steered=(delivery == "steer"))
+    user(item["prompt"])
+    finished = False
+    state["status"] = "running"
+
+def begin_steer(item):
+    global steering_item, cancelling_for_steer, steer_cancel_at
+    if steering_item is not None:
+        queue.insert(0, steering_item)
+    steering_item = item
+    if initialized and finished and not pending:
+        target = steering_item
+        steering_item = None
+        cancelling_for_steer = False
+        steer_cancel_at = 0.0
+        dispatch_queued_item(target, delivery="steer")
+        return
+    if initialized:
+        for req in list(pending.values()):
+            respond(req["id"], {"behavior": "deny", "message": "用户发起了新引导消息，中断当前操作", "interrupt": True})
+        pending.clear()
+        if not cancelling_for_steer:
+            cancelling_for_steer = True
+            steer_cancel_at = time.monotonic()
+            send({"type": "control_request", "request_id": f"scope-steer-{item['id'][:8]}", "request": {"subtype": "interrupt"}})
+        state["status"] = "running"
 
 def respond(request_id, response):
     send({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}})
@@ -547,6 +588,13 @@ def frame(value):
                 event("tool_result", id=tid, text=text_val[-12000:])
     elif kind == "result":
         partial = ""
+        if cancelling_for_steer and steering_item is not None:
+            finished = True
+            turn_failed = False
+            state["error"] = None
+            state["errorCode"] = None
+            state["errorDetail"] = None
+            return
         result_value = value
         res_text = _stringify(value.get("result"))
         errs_text = _join_errors(value.get("errors"))
@@ -642,8 +690,41 @@ try:
                         action = command["action"]
                         if closing or stopping: raise ValueError("本轮正在结束，请等待后重新发送")
                         if action == "message":
-                            queue.append(command["prompt"])
-                            event("user", text=command["prompt"], queued=True)
+                            now_ms = int(time.time() * 1000)
+                            item = {
+                                "id": command["id"],
+                                "prompt": command["prompt"],
+                                "display": command.get("displayPrompt") or command["prompt"],
+                                "createdAt": now_ms,
+                            }
+                            if command.get("mode") == "steer":
+                                begin_steer(item)
+                            else:
+                                queue.append(item)
+                        elif action == "steer":
+                            qid = command.get("queueId")
+                            if qid:
+                                idx = next((i for i, q in enumerate(queue) if q["id"] == qid), None)
+                                if idx is None:
+                                    raise ValueError("该排队消息已发送或已取消")
+                                item = queue.pop(idx)
+                            else:
+                                raw_prompt = command.get("prompt")
+                                if not raw_prompt:
+                                    raise ValueError("缺少引导消息内容")
+                                item = {
+                                    "id": command["id"],
+                                    "prompt": raw_prompt,
+                                    "display": command.get("displayPrompt") or raw_prompt,
+                                    "createdAt": int(time.time() * 1000),
+                                }
+                            begin_steer(item)
+                        elif action == "cancel_queued":
+                            qid = command.get("queueId")
+                            idx = next((i for i, q in enumerate(queue) if q["id"] == qid), None)
+                            if idx is None:
+                                raise ValueError("该排队消息已发送或已取消")
+                            queue.pop(idx)
                         elif action == "permission":
                             request = pending.get(command["requestId"])
                             if not request: raise ValueError("权限请求已失效或已处理")
@@ -663,8 +744,11 @@ try:
                             state["status"] = "waiting_permission" if pending else "running"
                         elif action == "stop":
                             stopping = time.monotonic()
-                            if queue: event("permission", text=f"已取消 {len(queue)} 条尚未执行的追加消息")
+                            cancelled_count = len(queue) + (1 if steering_item is not None else 0)
+                            if cancelled_count: event("permission", text=f"已取消 {cancelled_count} 条尚未执行的追加消息")
                             queue.clear()
+                            steering_item = None
+                            cancelling_for_steer = False
                             for request in list(pending.values()): respond(request["id"], {"behavior": "deny", "message": "用户已停止", "interrupt": True})
                             pending.clear()
                             send({"type": "control_request", "request_id": "scope-stop", "request": {"subtype": "interrupt"}})
@@ -672,18 +756,37 @@ try:
                         state["controlResults"].append({"id": command["id"], "status": "accepted"})
                     except (KeyError, ValueError) as error:
                         state["controlResults"].append({"id": command.get("id"), "status": "rejected", "error": str(error)})
-                if finished and not stopping and not closing and not pending and not inflight and session_state in (None, "idle"):
-                    if queue and not turn_failed:
-                        user(queue.pop(0))
-                        finished = False
-                        state["status"] = "running"
-                    else:
-                        if queue and turn_failed:
-                            event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
-                            queue.clear()
-                        closing = time.monotonic()
-                        state["status"] = "finishing"
-                        child.stdin.close()
+                if initialized and steering_item is not None and not cancelling_for_steer and not finished and not stopping and not closing:
+                    for req in list(pending.values()):
+                        respond(req["id"], {"behavior": "deny", "message": "用户发起了新引导消息，中断当前操作", "interrupt": True})
+                    pending.clear()
+                    cancelling_for_steer = True
+                    steer_cancel_at = time.monotonic()
+                    send({"type": "control_request", "request_id": f"scope-steer-{steering_item['id'][:8]}", "request": {"subtype": "interrupt"}})
+                    state["status"] = "running"
+                if finished and not stopping and not closing and not pending:
+                    if steering_item is not None:
+                        target = steering_item
+                        steering_item = None
+                        cancelling_for_steer = False
+                        steer_cancel_at = 0.0
+                        dispatch_queued_item(target, delivery="steer")
+                    elif not inflight and session_state in (None, "idle"):
+                        if queue and not turn_failed:
+                            dispatch_queued_item(queue.pop(0), delivery="queued")
+                        else:
+                            if queue and turn_failed:
+                                event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
+                                queue.clear()
+                            closing = time.monotonic()
+                            state["status"] = "finishing"
+                            child.stdin.close()
+                elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
+                    target = steering_item
+                    steering_item = None
+                    cancelling_for_steer = False
+                    steer_cancel_at = 0.0
+                    dispatch_queued_item(target, delivery="steer")
                 save()
             finally: fcntl.flock(mutex, fcntl.LOCK_UN)
             now = time.monotonic()
@@ -772,4 +875,6 @@ finally:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
     pending.clear()
+    queue.clear()
+    steering_item = None
     save()

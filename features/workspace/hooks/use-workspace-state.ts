@@ -11,6 +11,7 @@ import type {
   DialogueSnapshot,
   InstructionAttachment,
   ModelOption,
+  PendingInstruction,
   RemoteDirectoryListing,
   ResearchAssistantMessage,
   SessionSummary,
@@ -215,14 +216,8 @@ export function useWorkspaceState() {
   const [instructionAttachments, setInstructionAttachments] = useState<
     InstructionAttachment[]
   >([]);
-  const [pendingInstruction, setPendingInstruction] = useState<{
-    key: string;
-    sentAt: number;
-    baselineAssistant: string;
-    baselineAssistantId?: string;
-    transport: "app-server" | "tmux";
-    target: string;
-  } | null>(null);
+  const [pendingInstruction, setPendingInstruction] =
+    useState<PendingInstruction | null>(null);
   const instructionAttemptRef = useRef<{
     key: string;
     signature: string;

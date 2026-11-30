@@ -17,9 +17,11 @@ controls = root / "controls"
 controls.mkdir(mode=0o700, exist_ok=True)
 mutex = (root / "control.lock").open("a")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
-         "permissions": [], "controlResults": [], "subagents": [], "text": "", "interactive": True, "commands": []}
+         "permissions": [], "controlResults": [], "subagents": [], "queue": [], "steering": None,
+         "text": "", "interactive": True, "commands": []}
 pending, requests, seen, queue, subagents = {}, {}, set(), [], {}
 child, stopping, finished, ready = None, None, False, False
+steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
 CREATED_SUBAGENT_RE = re.compile(r'Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"')
 SENDER_RE = re.compile(r'sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})')
@@ -156,6 +158,15 @@ def sync_brain_subagents():
 def save():
     global last_snapshot
     state["permissions"] = [{k: v for k, v in p.items() if k != "rpcId"} for p in pending.values()]
+    state["queue"] = [
+        {"id": item["id"], "prompt": item["display"][:4000], "createdAt": item["createdAt"]}
+        for item in queue[-30:]
+    ]
+    state["steering"] = (
+        {"id": steering_item["id"], "prompt": steering_item["display"][:4000], "createdAt": steering_item["createdAt"]}
+        if steering_item is not None
+        else None
+    )
     state["events"] = state["events"][-300:]
     while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800000:
         state["events"].pop(0); state["truncated"] = True
@@ -186,6 +197,33 @@ def prompt(text):
         raise ValueError("/" + name[1] + " 不在当前 AGY ACP 命令目录中；请在原终端执行")
     active_prompt = text
     call("session/prompt", {"sessionId": state["sessionId"], "prompt": [{"type": "text", "text": text}]}, "prompt")
+
+def dispatch_queued_item(item, delivery="queued"):
+    emit("user", text=item["display"], controlId=item["id"], delivery=delivery, queued=(delivery == "queued"), steered=(delivery == "steer"))
+    prompt(item["prompt"])
+
+def begin_steer(item):
+    global steering_item, cancelling_for_steer, steer_cancel_at
+    if steering_item is not None:
+        queue.insert(0, steering_item)
+    steering_item = item
+    if ready and finished and not pending:
+        target = steering_item
+        steering_item = None
+        cancelling_for_steer = False
+        steer_cancel_at = 0.0
+        dispatch_queued_item(target, delivery="steer")
+        state["status"] = "running"
+        return
+    if ready:
+        for req in list(pending.values()):
+            send({"id": req["rpcId"], "result": {"action": "cancel"} if req["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
+        pending.clear()
+        if not cancelling_for_steer:
+            cancelling_for_steer = True
+            steer_cancel_at = time.monotonic()
+            send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+        state["status"] = "running"
 
 def next_setting():
     global ready
@@ -284,10 +322,13 @@ def frame(value):
         next_setting()
     elif phase == "setting": next_setting()
     elif phase == "prompt":
-        if result.get("stopReason") in ("refusal", "max_tokens", "max_turn_requests"):
-            state["error"] = "AGY 未完成本轮: " + result["stopReason"]
-        if active_prompt.startswith("/") and result.get("stopReason") == "end_turn":
-            emit("permission", text="原生命令已完成：" + active_prompt.split()[0])
+        if cancelling_for_steer:
+            state["error"] = None
+        else:
+            if result.get("stopReason") in ("refusal", "max_tokens", "max_turn_requests"):
+                state["error"] = "AGY 未完成本轮: " + result["stopReason"]
+            if active_prompt.startswith("/") and result.get("stopReason") == "end_turn":
+                emit("permission", text="原生命令已完成：" + active_prompt.split()[0])
         finished = True
 
 args = [config["executable"], "acp"]
@@ -318,7 +359,41 @@ try:
                         if stopping: raise ValueError("本轮正在停止")
                         action = control["action"]
                         if action == "message":
-                            queue.append(control["prompt"]); emit("user", text=control["prompt"], queued=True)
+                            now_ms = int(time.time() * 1000)
+                            item = {
+                                "id": control["id"],
+                                "prompt": control["prompt"],
+                                "display": control.get("displayPrompt") or control["prompt"],
+                                "createdAt": now_ms,
+                            }
+                            if control.get("mode") == "steer":
+                                begin_steer(item)
+                            else:
+                                queue.append(item)
+                        elif action == "steer":
+                            qid = control.get("queueId")
+                            if qid:
+                                idx = next((i for i, q in enumerate(queue) if q["id"] == qid), None)
+                                if idx is None:
+                                    raise ValueError("该排队消息已发送或已取消")
+                                item = queue.pop(idx)
+                            else:
+                                raw_prompt = control.get("prompt")
+                                if not raw_prompt:
+                                    raise ValueError("缺少引导消息内容")
+                                item = {
+                                    "id": control["id"],
+                                    "prompt": raw_prompt,
+                                    "display": control.get("displayPrompt") or raw_prompt,
+                                    "createdAt": int(time.time() * 1000),
+                                }
+                            begin_steer(item)
+                        elif action == "cancel_queued":
+                            qid = control.get("queueId")
+                            idx = next((i for i, q in enumerate(queue) if q["id"] == qid), None)
+                            if idx is None:
+                                raise ValueError("该排队消息已发送或已取消")
+                            queue.pop(idx)
                         elif action == "permission":
                             request = pending.get(control["requestId"])
                             if not request: raise ValueError("请求已失效")
@@ -335,7 +410,7 @@ try:
                             emit("permission", text="回答已提交" if request["kind"] == "acp-form" else "审批已提交")
                             state["status"] = "waiting_permission" if pending else "running"
                         elif action == "stop":
-                            stopping = time.monotonic(); queue.clear()
+                            stopping = time.monotonic(); queue.clear(); steering_item = None; cancelling_for_steer = False
                             for request in pending.values():
                                 send({"id": request["rpcId"], "result": {"action": "cancel"} if request["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
                             pending.clear()
@@ -345,9 +420,33 @@ try:
                         state["controlResults"].append({"id": control["id"], "status": "accepted"})
                     except (ValueError, KeyError) as error:
                         state["controlResults"].append({"id": control.get("id"), "status": "rejected", "error": str(error)})
+                if ready and steering_item is not None and not cancelling_for_steer and not finished and not stopping:
+                    for req in list(pending.values()):
+                        send({"id": req["rpcId"], "result": {"action": "cancel"} if req["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
+                    pending.clear()
+                    cancelling_for_steer = True
+                    steer_cancel_at = time.monotonic()
+                    send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+                    state["status"] = "running"
                 if finished and not pending:
-                    if queue and not stopping: prompt(queue.pop(0))
-                    else: break
+                    if stopping:
+                        break
+                    if steering_item is not None:
+                        target = steering_item
+                        steering_item = None
+                        cancelling_for_steer = False
+                        steer_cancel_at = 0.0
+                        dispatch_queued_item(target, delivery="steer")
+                    elif queue:
+                        dispatch_queued_item(queue.pop(0), delivery="queued")
+                    else:
+                        break
+                elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
+                    target = steering_item
+                    steering_item = None
+                    cancelling_for_steer = False
+                    steer_cancel_at = 0.0
+                    dispatch_queued_item(target, delivery="steer")
                 if time.monotonic() - last_subagent_scan >= 2.0:
                     last_subagent_scan = time.monotonic()
                     sync_brain_subagents()
@@ -366,4 +465,4 @@ finally:
         os.killpg(child.pid, signal.SIGTERM)
         try: child.wait(timeout=3)
         except subprocess.TimeoutExpired: os.killpg(child.pid, signal.SIGKILL); child.wait()
-    pending.clear(); save()
+    pending.clear(); queue.clear(); steering_item = None; save()

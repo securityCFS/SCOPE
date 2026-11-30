@@ -205,6 +205,7 @@ export function ConversationFeed({
   onInspectSubagent,
   children,
   sentAt,
+  optimisticPrompt = null,
 }: {
   events: DialogueEvent[];
   host: string;
@@ -220,6 +221,7 @@ export function ConversationFeed({
   onInspectSubagent?: (id: string) => void;
   children?: React.ReactNode;
   sentAt?: number;
+  optimisticPrompt?: { text: string; sentAt: number; sending?: boolean } | null;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
@@ -269,6 +271,16 @@ export function ConversationFeed({
   }
   const entries = conversationEntries(events);
   const activeGroup = working && entries.at(-1)?.type === "activity";
+  const lastUserEntry = [...events]
+    .reverse()
+    .find((ev) => ev.kind === "user" && ev.text?.trim());
+  const showOptimisticUser = Boolean(
+    optimisticPrompt?.text &&
+      (!lastUserEntry ||
+        lastUserEntry.text.trim() !== optimisticPrompt.text.trim() ||
+        (lastUserEntry.timestamp &&
+          Date.parse(lastUserEntry.timestamp) + 2000 < optimisticPrompt.sentAt)),
+  );
   return (
     <div className="conversation-feed-wrap">
       <div
@@ -362,6 +374,24 @@ export function ConversationFeed({
               ),
             );
           })}
+          {showOptimisticUser && optimisticPrompt && (
+            <article className="conversation-message message-user is-optimistic">
+              <div className="conversation-message-body">
+                {optimisticPrompt.sending && (
+                  <small className="native-sending-badge">
+                    <LoaderCircle size={11} className="is-spinning" />
+                    发送中…
+                  </small>
+                )}
+                <CollapsibleUserMessage
+                  value={optimisticPrompt.text}
+                  remoteHost={host}
+                  remoteCwd={cwd}
+                  surface="panel-2"
+                />
+              </div>
+            </article>
+          )}
           {error && (
             <div className="conversation-error" role="alert">
               <span>{error}</span>

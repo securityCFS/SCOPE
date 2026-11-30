@@ -187,8 +187,34 @@ export function sessionDeliveryRoutes(context) {
               (session) =>
                 session.host === body.host && session.sessionId === body.sessionId,
             );
-          const deliveryMode = managedSession?.status === "working" ? "steer" : "turn";
+          const requestedMode =
+            body.deliveryMode === "queue" || body.deliveryMode === "steer"
+              ? body.deliveryMode
+              : "auto";
+          const deliveryMode =
+            managedSession?.status === "working"
+              ? requestedMode === "queue"
+                ? "queue"
+                : "steer"
+              : "turn";
           try {
+            if (deliveryMode === "queue") {
+              const queueItem = appServerManager.enqueueTurn(
+                body.host,
+                body.sessionId,
+                prompt,
+                { attachments },
+              );
+              jsonResponse(response, 202, {
+                ok: true,
+                transport: "app-server",
+                deliveryMode: "queue",
+                queueItem,
+                sessionId: body.sessionId,
+                attachments: attachments.length,
+              });
+              return true;
+            }
             if (deliveryMode === "steer") {
               await appServerManager.steerTurn(body.host, body.sessionId, prompt, {
                 attachments,
@@ -252,6 +278,43 @@ export function sessionDeliveryRoutes(context) {
       } catch (error) {
         jsonResponse(response, 502, {
           error: `发送 instruction 失败：${error.message}`,
+        });
+      }
+      return true;
+    }
+
+    if (
+      (url.pathname === "/api/session/queue/steer" ||
+        url.pathname === "/api/session/queue/cancel") &&
+      request.method === "POST"
+    ) {
+      try {
+        const body = await readJsonBody(request);
+        const host = String(body.host || "").trim();
+        const sessionId = String(body.sessionId || "").trim();
+        const queueId = String(body.queueId || "").trim();
+        if (!host || !sessionId || !queueId) {
+          jsonResponse(response, 400, { error: "缺少必要参数" });
+          return true;
+        }
+        if (url.pathname === "/api/session/queue/steer") {
+          const result = await appServerManager.promoteQueuedTurn(
+            host,
+            sessionId,
+            queueId,
+          );
+          jsonResponse(response, 202, { ok: true, ...result });
+        } else {
+          const result = appServerManager.cancelQueuedTurn(
+            host,
+            sessionId,
+            queueId,
+          );
+          jsonResponse(response, 200, { ok: true, ...result });
+        }
+      } catch (error) {
+        jsonResponse(response, 400, {
+          error: error instanceof Error ? error.message : String(error),
         });
       }
       return true;

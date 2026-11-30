@@ -73,3 +73,65 @@ test("model discovery caches, coalesces concurrent requests and rejects unsuppor
   assert.equal(calls, 2);
   await assert.rejects(models.list("offline", "antigravity"), /在线/);
 });
+
+test("AGY model discovery decouples auto probe, retries transient failures, and falls back to stale cache", async () => {
+  const markedOutput = [
+    "Fetching available models...",
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "__SCOPE_AGY_HELP__",
+    "  --effort    Reasoning effort",
+    "  --mode      Set mode (accept-edits, auto, plan)",
+    "__SCOPE_AGY_AUTO__",
+    "warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces; continuing in the default mode.",
+  ].join("\n");
+  const parsedWarn = agyModelCapabilities(markedOutput);
+  assert.equal(parsedWarn.length, 2);
+  assert.deepEqual(parsedWarn[0].efforts, ["low", "high"]);
+  assert.equal(parsedWarn[0].supportsAutoMode, false);
+  assert.equal(parsedWarn[0].supportsPlanMode, true);
+
+  const markedEmptyAuto = markedOutput.slice(0, markedOutput.indexOf("warning:"));
+  const parsedTimeout = agyModelCapabilities(markedEmptyAuto);
+  assert.equal(parsedTimeout.length, 2);
+  assert.equal(parsedTimeout[0].supportsAutoMode, false);
+
+  const markedAutoOk =
+    markedEmptyAuto + '{"status":"SUCCESS","command":{"name":"effort"}}\n';
+  assert.equal(agyModelCapabilities(markedAutoOk)[0].supportsAutoMode, true);
+
+  // 1) Transient first failure succeeds automatically via retry.
+  let attempts = 0;
+  let shouldFail = false;
+  const service = new NativeModels({
+    hosts: () => [{ alias: "beta", reachable: true }],
+    settings: () => ({ executable: "agy" }),
+    freshTtlMs: 10,
+    staleTtlMs: 30,
+    retryDelayMs: 0,
+    run: async (_host, command) => {
+      attempts++;
+      assert.match(command, /scope_models_rc=\$\?/);
+      assert.doesNotMatch(command, /models && .*--help/);
+      if (attempts === 1 || shouldFail) {
+        return { code: 1, stdout: "", stderr: "transient network timeout" };
+      }
+      return { code: 0, stdout: markedOutput, stderr: "" };
+    },
+  });
+  const initial = await service.list("beta", "antigravity");
+  assert.equal(attempts, 2);
+  assert.equal(initial.length, 2);
+
+  // 2) After cache expires beyond staleTtlMs, non-forced refresh falls back to last-known good models.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  shouldFail = true;
+  const fallback = await service.list("beta", "antigravity", false);
+  assert.equal(fallback.length, 2);
+
+  // 3) Explicit force refresh surfaces the diagnostic error instead of hiding it.
+  await assert.rejects(
+    service.list("beta", "antigravity", true),
+    /transient network timeout/,
+  );
+});

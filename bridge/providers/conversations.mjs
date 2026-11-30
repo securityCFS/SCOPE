@@ -12,9 +12,14 @@ import { normalizeAgyProfile } from "./native-models.mjs";
 
 /** Persistent CLI conversations. One durable spool job per turn; polling never launches work. */
 export class CliConversations {
-  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false }) {
-    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal });
+  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {} }) {
+    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
+  }
+  localAdapterFor(host, provider) {
+    if (host !== LOCAL_HOST || this.allowLocal) return null;
+    const candidate = this.localAdapters?.[provider];
+    return candidate?.isAvailable?.() ? candidate : null;
   }
   async load() {
     try { for (const session of JSON.parse(await readFile(this.filename, "utf8"))) this.sessions.set(session.key, session); }
@@ -48,9 +53,14 @@ export class CliConversations {
       activeSubagents: Array.isArray(subagents) ? subagents.filter((item) => item?.status === "working").length : 0,
     }));
   }
-  hostAvailable(host) {
+  hostAvailable(host, provider = "") {
     if (host === LOCAL_HOST) {
-      if (!this.allowLocal) return false;
+      if (!this.allowLocal) {
+        const hasLocalProvider = provider
+          ? Boolean(this.localAdapterFor(host, provider))
+          : Object.values(this.localAdapters || {}).some((item) => item?.isAvailable?.());
+        if (!hasLocalProvider) return false;
+      }
       return this.hosts().some((item) => item.alias === LOCAL_HOST);
     }
     return this.hosts().some((item) => item.alias === host && item.reachable);
@@ -65,7 +75,11 @@ export class CliConversations {
     if (this.refreshing) return;
     this.refreshing = true;
     try {
-      const queue = [...this.sessions.values()].filter((session) => session.job && ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(session.status) && this.hostAvailable(session.host));
+      const queue = [...this.sessions.values()].filter((session) => {
+        if (!session.job) return false;
+        if (session.job.localDesktop && session.status === "launching") return false;
+        return ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(session.status) && this.hostAvailable(session.host, session.provider);
+      });
       await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
         for (let session; (session = queue.shift());) await this.read(session.key);
       }));
@@ -82,8 +96,9 @@ export class CliConversations {
     if (!rawPrompt && !hasRawAttachments) throw new Error("请输入消息（不超过 60000 字符）");
     if (!["claude", "antigravity"].includes(provider)) throw new Error("不支持此 Agent");
     const host = session?.host || existing?.host || body.host;
-    if (host === LOCAL_HOST && !this.allowLocal) throw new Error("Claude / Antigravity 网页会话暂需选择远程设备；本机历史可浏览");
-    if (!this.hostAvailable(host)) throw new Error("设备当前离线");
+    const localAdapter = this.localAdapterFor(host, provider);
+    if (host === LOCAL_HOST && !this.allowLocal && !localAdapter) throw new Error("Claude / Antigravity 网页会话暂需选择远程设备；本机历史可浏览");
+    if (!this.hostAvailable(host, provider)) throw new Error("设备当前离线");
     const agyProfile = provider === "antigravity"
       ? normalizeAgyProfile(body.agyProfile ?? session?.agyProfile ?? existing?.profile ?? "")
       : "";
@@ -95,7 +110,6 @@ export class CliConversations {
           : normalizeTurnAttachments(body.attachments))
       : [];
     if (!rawPrompt && !attachments.length) throw new Error("请输入消息（不超过 60000 字符）");
-    if (rawPrompt) await this.commands?.validate(host, provider, cwd, rawPrompt);
     if (session && ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(session.status)) throw new Error("上一轮尚未结束或状态待确认，请稍后重试");
     if (session?.turns.length && !session.sessionId) throw new Error("上一轮未返回可续接的会话标识，请新建会话；不会悄悄丢失上下文继续");
     let model = String(body.model ?? session?.model ?? "").trim();
@@ -105,20 +119,50 @@ export class CliConversations {
     if (!["auto", "default", "workspace", "plan", ...(provider === "antigravity" ? ["full"] : [])].includes(permissionMode)) throw new Error("不支持此权限设置");
     const effort = String(body.effort ?? session?.effort ?? "");
     if (effort && !["low", "medium", "high", "xhigh", "max"].includes(effort)) throw new Error("不支持此推理强度");
-    await this.models?.validate(host, provider, model, agyProfile ? { agyProfile } : undefined);
-    if (provider === "claude") await this.models?.validateClaudeOptions?.(host, model, effort, permissionMode);
-    if (provider === "antigravity" && this.models?.validateAgyOptions) {
-      model = await this.models.validateAgyOptions(host, model, effort, permissionMode, agyProfile ? { agyProfile } : undefined);
-      config.model = model;
-    }
     const resumeId = session?.sessionId || existing?.sessionId;
-    if (resumeId) await this.lifecycle?.(host, resumeId, "check", provider, agyProfile ? { agyProfile } : undefined);
+    if (resumeId && localAdapter && localAdapter.supportsResume === false) {
+      throw new Error("本机 Antigravity Desktop 的 ConversationService 暂只支持新建会话派发、状态监控与归档/删除，不支持对已有桌面会话追加多轮续聊；请在 SCOPE 中新建本机 Antigravity 会话，或在 Antigravity 桌面端继续此对话。");
+    }
+    const agyNeedsProbe =
+      provider === "antigravity" &&
+      (Boolean(model) || Boolean(effort) || permissionMode === "auto" || permissionMode === "plan");
+    const agyModelOpts = agyProfile ? { agyProfile } : undefined;
+    const preflightTasks = [];
+    if (rawPrompt && this.commands?.validate) {
+      preflightTasks.push(this.commands.validate(host, provider, cwd, rawPrompt));
+    }
+    let agyResolveTask = null;
+    if (provider === "claude") {
+      if (this.models?.validateClaudeOptions) {
+        preflightTasks.push(this.models.validateClaudeOptions(host, model, effort, permissionMode));
+      }
+    } else if (provider === "antigravity" && agyNeedsProbe) {
+      agyResolveTask = (async () => {
+        await this.models?.validate?.(host, provider, model, agyModelOpts);
+        if (this.models?.validateAgyOptions) {
+          return this.models.validateAgyOptions(host, model, effort, permissionMode, agyModelOpts);
+        }
+        return model;
+      })();
+      preflightTasks.push(agyResolveTask);
+    }
+    if (resumeId && this.lifecycle) {
+      preflightTasks.push(this.lifecycle(host, resumeId, "check", provider, agyModelOpts));
+    }
+    if (preflightTasks.length) {
+      await Promise.all(preflightTasks);
+      if (agyResolveTask) {
+        model = await agyResolveTask;
+        config.model = model;
+      }
+    }
     // Model discovery is asynchronous. Recheck the session after it so two
     // sends cannot claim the same native conversation while discovery runs.
     session = body.key ? this.sessions.get(body.key) || session : session;
     if (session && ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(session.status)) throw new Error("上一轮尚未结束或状态待确认，请稍后重试");
     const displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
     const effectivePrompt = renderInstructionWithAttachments(rawPrompt, attachments);
+    const createdFresh = !session;
     if (!session) {
       const key = existing?.key || `cli:${randomUUID()}`;
       session = { key, host, cwd, provider, sessionId: existing?.sessionId || null, ...(agyProfile ? { agyProfile } : {}), title: (rawPrompt || attachments.map((a) => a.name).join(", ")).slice(0, 120), turns: [] };
@@ -126,18 +170,50 @@ export class CliConversations {
     } else if (agyProfile && !session.agyProfile) {
       session.agyProfile = agyProfile;
     }
-    const task = { id: randomUUID(), host, cwd, provider, interactive: true, prompt: effectivePrompt, permissionMode, effort, resumeSessionId: session.sessionId || null, ...(agyProfile ? { agyProfile } : {}) };
+    const activeAdapter = localAdapter || this.adapter;
+    const task = {
+      id: randomUUID(),
+      host,
+      cwd,
+      provider,
+      interactive: true,
+      supportsControl: activeAdapter.supportsControl !== false,
+      localDesktop: activeAdapter.localDesktop === true,
+      prompt: effectivePrompt,
+      permissionMode,
+      effort,
+      resumeSessionId: session.sessionId || null,
+      ...(agyProfile ? { agyProfile } : {}),
+    };
     session.effort = effort;
     session.permissionMode = permissionMode;
     session.model = model; session.status = "launching"; session.updatedAt = Date.now();
+    session.queue = [];
+    session.steering = null;
     session.turns.push({ id: task.id, prompt: displayPrompt, text: "", status: "launching", createdAt: session.updatedAt });
     session.job = task;
     try {
       await this.save();
-      await this.adapter.launch(task, { providers: { [provider]: config } });
+      const launched = await activeAdapter.launch(task, { providers: { [provider]: config } });
+      if (launched?.sessionId) {
+        session.sessionId = launched.sessionId;
+        task.conversationId = launched.conversationId || launched.sessionId;
+        task.launchedAt = launched.launchedAt || Date.now();
+      }
       session.status = "running";
       session.turns.at(-1).status = "running";
+      session.turns.at(-1).error = null;
     } catch (error) {
+      if (error?.beforeLaunch === true) {
+        session.turns.pop();
+        if (createdFresh && session.turns.length === 0) {
+          this.sessions.delete(session.key);
+        } else {
+          session.status = session.turns.at(-1)?.status || "completed";
+        }
+        await this.save();
+        throw error;
+      }
       // A lost launch response may still mean the remote job started. Never retry automatically.
       session.status = "unknown";
       session.turns.at(-1).error = error.message;
@@ -147,16 +223,22 @@ export class CliConversations {
   }
   view(session) {
     const { job, ...value } = session;
-    return { ...value, interactive: job?.interactive === true };
+    return {
+      ...value,
+      interactive: job?.interactive === true && job?.supportsControl !== false,
+      ...(job?.localDesktop ? { localDesktop: true } : {}),
+    };
   }
   async control(body) {
     const session = this.sessions.get(body.key);
-    if (!session?.job?.interactive) throw new Error("此会话没有可用交互通道");
+    if (!session?.job?.interactive || session.job.supportsControl === false) throw new Error("此会话没有可用交互通道");
     if (!["running", "waiting_permission"].includes(session.status)) throw new Error("会话未在运行或正在结束，请刷新后重试");
-    if (!this.hostAvailable(session.host)) throw new Error("设备当前离线，未发送控制请求");
+    if (!this.hostAvailable(session.host, session.provider)) throw new Error("设备当前离线，未发送控制请求");
     const control = { id: String(body.id || randomUUID()), action: body.action };
     if (!/^[a-f0-9-]{36}$/.test(control.id)) throw new Error("请求标识无效");
     if (body.action === "message") {
+      const mode = body.mode === undefined ? "queue" : String(body.mode);
+      if (!["queue", "steer"].includes(mode)) throw new Error("不支持的消息发送模式");
       const rawPrompt = String(body.prompt || "").trim();
       const hasRawAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
       const attachments = hasRawAttachments
@@ -166,7 +248,31 @@ export class CliConversations {
         : [];
       if ((!rawPrompt && !attachments.length) || rawPrompt.length > 60000) throw new Error("请输入消息（不超过 60000 字符）");
       if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, session.commands);
+      control.mode = mode;
       control.prompt = renderInstructionWithAttachments(rawPrompt, attachments);
+      control.displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
+    } else if (body.action === "steer") {
+      const queueId = body.queueId ? String(body.queueId).trim() : "";
+      if (queueId) {
+        if (!/^[a-f0-9-]{36}$/.test(queueId)) throw new Error("排队消息标识无效");
+        control.queueId = queueId;
+      } else {
+        const rawPrompt = String(body.prompt || "").trim();
+        const hasRawAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+        const attachments = hasRawAttachments
+          ? (this.resolveAttachments
+              ? this.resolveAttachments(body.attachments, session.host, { scope: session.key })
+              : normalizeTurnAttachments(body.attachments))
+          : [];
+        if ((!rawPrompt && !attachments.length) || rawPrompt.length > 60000) throw new Error("请输入消息（不超过 60000 字符）");
+        if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, session.commands);
+        control.prompt = renderInstructionWithAttachments(rawPrompt, attachments);
+        control.displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
+      }
+    } else if (body.action === "cancel_queued") {
+      const queueId = String(body.queueId || "").trim();
+      if (!/^[a-f0-9-]{36}$/.test(queueId)) throw new Error("排队消息标识无效");
+      control.queueId = queueId;
     } else if (body.action === "permission") {
       if (!["allow", "deny", ...(session.provider === "antigravity" ? ["cancel"] : [])].includes(body.decision)) throw new Error("无效审批结果");
       control.requestId = String(body.requestId || ""); control.decision = body.decision;
@@ -180,15 +286,17 @@ export class CliConversations {
         control.answers = body.answers;
       }
     } else if (body.action !== "stop") throw new Error("不支持的控制操作");
-    await this.adapter.control(session.job, control);
-    return { controlId: control.id, status: "queued" };
+    const activeAdapter = this.localAdapterFor(session.host, session.provider) || this.adapter;
+    await activeAdapter.control(session.job, control);
+    const isSteer = body.action === "steer" || (body.action === "message" && control.mode === "steer");
+    return { controlId: control.id, status: isSteer ? "steering" : "queued" };
   }
   async changeState({ key, action }) {
     if (!["archive", "delete", "restore"].includes(action)) throw new Error("无效操作");
     const entry = this.sessions.get(key) || this.catalog.get(key);
     if (!entry || !["claude", "antigravity"].includes(entry.provider) || !entry.sessionId) throw new Error("仅支持已有 Claude / Antigravity 会话");
     if (["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(entry.status)) throw new Error("会话仍在运行或状态待确认");
-    if (!this.hostAvailable(entry.host)) throw new Error("主机离线，未修改归档状态");
+    if (!this.hostAvailable(entry.host, entry.provider)) throw new Error("主机离线，未修改归档状态");
     if (!this.lifecycle) throw new Error("远端归档服务不可用");
     const agyProfile = entry.provider === "antigravity" ? (entry.agyProfile || entry.profile || "") : "";
     const result = await this.lifecycle(entry.host, entry.sessionId, action, entry.provider, agyProfile ? { agyProfile } : undefined);
@@ -212,7 +320,8 @@ export class CliConversations {
   }
   async poll(session) {
     try {
-      const result = await this.adapter.poll(session.job);
+      const activeAdapter = this.localAdapterFor(session.host, session.provider) || this.adapter;
+      const result = await activeAdapter.poll(session.job);
       const turn = session.turns.at(-1);
       if (session.job.interactive) {
         session.sessionId = result.sessionId || session.sessionId;
@@ -221,6 +330,9 @@ export class CliConversations {
         turn.truncated = Boolean(result.truncated);
         session.permissions = result.permissions || [];
         session.controlResults = result.controlResults || [];
+        session.queue = Array.isArray(result.queue) ? result.queue : [];
+        session.steering = result.steering || null;
+        turn.queue = session.queue;
         if (Array.isArray(result.commands)) session.commands = result.commands;
         if (Array.isArray(result.subagents)) {
           session.subagents = result.subagents;
@@ -230,6 +342,9 @@ export class CliConversations {
       if (["completed", "failed", "stopped"].includes(result.status)) {
         session.status = result.status;
         session.sessionId = result.sessionId || session.sessionId;
+        session.queue = [];
+        session.steering = null;
+        turn.queue = [];
         turn.status = result.status;
         turn.text = (result.text || "").slice(-120_000);
         turn.error = result.error || null;

@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
 import { shellQuote } from "./cli-command.mjs";
-const source = readFile(new URL("./native-session-state.py", import.meta.url), "utf8");
+const source = readFile(new URL("./native-session-state.py", import.meta.url));
 export async function nativeGuardCommand(payload) {
-  const code = Buffer.from(await source).toString("base64");
-  return `python3 -c ${shellQuote(`import base64;exec(base64.b64decode('${code}'))`)} ${shellQuote(Buffer.from(JSON.stringify(payload)).toString("base64url"))}`;
+  const code = deflateSync(await source, { level: 9 }).toString("base64");
+  return `python3 -c ${shellQuote(`import base64,zlib;exec(zlib.decompress(base64.b64decode('${code}')))`)} ${shellQuote(Buffer.from(JSON.stringify(payload)).toString("base64url"))}`;
 }
 export function nativeSessionState(run) {
   return async (host, sessionId, action, provider = "claude", { agyProfile = "" } = {}) => {

@@ -5,6 +5,16 @@ import { ChoiceMenu } from "@/components/choice-menu";
 import { useLocale } from "@/lib/i18n";
 import { conversationRequest } from "./use-session-catalog";
 import { NativeModelMenu } from "./NativeModelMenu";
+type NativeModelItem = {
+  id: string;
+  label: string;
+  resolvedModel?: string;
+  efforts?: string[];
+  effortModels?: Record<string, string>;
+  currentEffort?: string;
+  supportsAutoMode?: boolean;
+};
+
 export function NativeModelControl({
   host,
   provider,
@@ -31,8 +41,9 @@ export function NativeModelControl({
   onAutoSupportChange?: (value: boolean | null) => void;
 }) {
   const [result, setResult] = useState<{
-    key: string;
-    models: { id: string; label: string; resolvedModel?: string; efforts?: string[]; effortModels?: Record<string, string>; currentEffort?: string; supportsAutoMode?: boolean }[];
+    scopeKey: string;
+    requestKey: string;
+    models: NativeModelItem[];
     error: string;
   } | null>(null);
   const [revision, setRevision] = useState(0);
@@ -40,33 +51,56 @@ export function NativeModelControl({
     ["antigravity", "claude"].includes(provider) &&
     Boolean(host) &&
     (host !== "@local" || allowLocal);
+  const scopeKey = JSON.stringify([host, provider, agyProfile]);
   const requestKey = JSON.stringify([host, provider, agyProfile, revision]);
-  const current = result?.key === requestKey ? result : null;
+  const sameScope = result?.scopeKey === scopeKey ? result : null;
+  const current = result?.requestKey === requestKey ? result : null;
   const loading = canRead && !current;
-  const models = current?.models || [];
+  const models = sameScope?.models || [];
   const error = current?.error || "";
+  const hasLoadedModels = models.length > 0;
   useEffect(() => {
     if (!canRead) return;
     let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const profileQuery =
       provider === "antigravity" && agyProfile
         ? `&agyProfile=${encodeURIComponent(agyProfile)}`
         : "";
-    conversationRequest<{ models: { id: string; label: string; resolvedModel?: string; efforts?: string[]; effortModels?: Record<string, string>; currentEffort?: string; supportsAutoMode?: boolean }[] }>(
-      `/api/cli-conversations/models?host=${encodeURIComponent(host)}&provider=${provider}${profileQuery}${revision ? "&refresh=1" : ""}`,
-    )
-      .then((value) => {
-        if (active)
-          setResult({ key: requestKey, models: value.models, error: "" });
-      })
-      .catch((cause) => {
-        if (active)
-          setResult({ key: requestKey, models: [], error: cause.message });
-      });
+    const url = `/api/cli-conversations/models?host=${encodeURIComponent(host)}&provider=${provider}${profileQuery}${revision ? "&refresh=1" : ""}`;
+    const load = (attempt: number) => {
+      conversationRequest<{ models: NativeModelItem[] }>(url)
+        .then((payload) => {
+          if (active) {
+            setResult({
+              scopeKey,
+              requestKey,
+              models: payload.models,
+              error: "",
+            });
+          }
+        })
+        .catch((cause) => {
+          if (!active) return;
+          if (attempt === 0 && revision === 0) {
+            retryTimer = setTimeout(() => load(1), 800);
+            return;
+          }
+          setResult((prev) => ({
+            scopeKey,
+            requestKey,
+            // Preserve previously loaded models for this scope instead of wiping the picker.
+            models: prev?.scopeKey === scopeKey ? prev.models : [],
+            error: (cause as Error).message,
+          }));
+        });
+    };
+    load(0);
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [host, provider, agyProfile, canRead, revision, requestKey]);
+  }, [host, provider, agyProfile, canRead, revision, scopeKey, requestKey]);
   const { tr } = useLocale();
   const selected = models.find(m => m.id === (value || "default") || m.resolvedModel === value);
   const autoSupport = provider === "antigravity" ? models[0]?.supportsAutoMode : selected?.supportsAutoMode;
@@ -87,10 +121,10 @@ export function NativeModelControl({
           fieldLabel={tr("模型", "Model")}
           value={value}
           onChange={(next) => { onChange(next); onEffortChange?.(""); }}
-          disabled={disabled || loading}
+          disabled={disabled || (loading && !hasLoadedModels)}
           searchable
           options={[
-            { value: "", label: loading ? tr("读取模型…", "Loading models…") : tr("主机默认", "Host default") },
+            { value: "", label: loading && !hasLoadedModels ? tr("读取模型…", "Loading models…") : tr("主机默认", "Host default") },
             ...(value && !models.some((model) => model.id === value)
               ? [{ value, label: tr(`${value}（待核验）`, `${value} (unverified)`) }]
               : []),
@@ -111,7 +145,7 @@ export function NativeModelControl({
       )}
       {["claude", "antigravity"].includes(provider) && onEffortChange && (
         <ChoiceMenu label={tr("推理强度", "Reasoning effort")} fieldLabel={tr("推理强度", "Effort")} value={provider === "antigravity" ? effort || selected?.currentEffort || "" : effort}
-          onChange={(level) => { onEffortChange(level); if (provider === "antigravity" && selected?.effortModels?.[level]) onChange(selected.effortModels[level]); }} disabled={disabled || loading || !efforts.length}
+          onChange={(level) => { onEffortChange(level); if (provider === "antigravity" && selected?.effortModels?.[level]) onChange(selected.effortModels[level]); }} disabled={disabled || (loading && !hasLoadedModels) || !efforts.length}
           options={[{ value: "", label: !loading && selected && !efforts.length ? tr("不支持强度", "Not supported") : provider === "antigravity" && !value ? tr("先选择模型", "Select model first") : tr("默认强度", "Default effort") },
             ...efforts.map(level => ({ value: level, label: effortLabels[level] || level }))]} />
       )}
@@ -123,7 +157,7 @@ export function NativeModelControl({
           disabled={loading || disabled || !host || (host === "@local" && !allowLocal)}
           onClick={() => setRevision((value) => value + 1)}
         >
-          <RefreshCw size={12} />
+          <RefreshCw size={12} className={loading ? "is-spinning" : undefined} />
         </button>
       )}
       {error && (
@@ -133,5 +167,5 @@ export function NativeModelControl({
       )}
     </div>
   );
-  return compact ? <NativeModelMenu label={loading ? tr("读取模型…", "Loading…") : selected?.label || value || tr("主机默认", "Host default")} effort={effortLabels[effort || selected?.currentEffort || ""] || tr("默认", "Default")} disabled={disabled}>{controls}</NativeModelMenu> : controls;
+  return compact ? <NativeModelMenu label={loading && !hasLoadedModels ? tr("读取模型…", "Loading…") : selected?.label || value || tr("主机默认", "Host default")} effort={effortLabels[effort || selected?.currentEffort || ""] || tr("默认", "Default")} disabled={disabled}>{controls}</NativeModelMenu> : controls;
 }

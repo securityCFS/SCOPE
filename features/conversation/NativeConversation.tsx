@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import { visibleSpoolTurns } from "@/lib/native-history";
 import { isDuplicateErrorText } from "@/lib/claude-error";
 import { useNativeHistory, type NativeSubagent } from "./use-native-history";
@@ -9,6 +9,12 @@ import { NativeErrorCard } from "./NativeErrorCard";
 import { useNativeScroll } from "./use-native-scroll";
 import { NativeModelControl } from "./NativeModelControl";
 import { NativeElicitation } from "./NativeElicitation";
+import {
+  DeliveryModeToggle,
+  LiveMessageQueue,
+  type DeliveryMode,
+  type QueuedMessageItem,
+} from "./LiveMessageQueue";
 import { useSlashCommands } from "./use-slash-commands";
 import { useClaudeSubagentWorkflow } from "./use-claude-subagent-workflow";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
@@ -44,6 +50,7 @@ const ACTIVE = ["launching", "running", "unknown", "waiting_permission", "stoppi
 type Turn = {
   events?: LiveEvent[];
   subagents?: NativeSubagent[];
+  queue?: QueuedMessageItem[];
   partial?: string;
   truncated?: boolean;
   createdAt?: number;
@@ -60,6 +67,8 @@ type Conversation = CatalogEntry & {
   commands?: {name:string;description?:string}[];
   turns: Turn[];
   subagents?: NativeSubagent[];
+  queue?: QueuedMessageItem[];
+  steering?: { id: string; prompt: string; createdAt?: number } | null;
   interactive?: boolean;
   permissions?: PermissionRequest[];
   controlResults?: { id: string; status: string; error?: string }[];
@@ -67,6 +76,16 @@ type Conversation = CatalogEntry & {
   permissionMode?: NativePermission;
   effort?: string;
   agyProfile?: string;
+};
+type OptimisticControl = {
+  id: string;
+  action: "message" | "steer" | "cancel_queued";
+  mode?: DeliveryMode;
+  queueId?: string;
+  prompt?: string;
+  rawDraft?: string;
+  createdAt: number;
+  inFlight: boolean;
 };
 
 function mergeNativeSubagents(
@@ -252,11 +271,13 @@ function NativeSubagentsPanel({
 export function NativeConversation({
   entry,
   localCliSupported = false,
+  localDesktopAgySupported = false,
   onChanged,
   onAccounts,
 }: {
   entry: CatalogEntry;
   localCliSupported?: boolean;
+  localDesktopAgySupported?: boolean;
   onChanged: () => void;
   onAccounts?: () => void;
 }) {
@@ -264,6 +285,11 @@ export function NativeConversation({
 
   const [pendingControl, setPendingControl] = useState<{ id: string; prompt?: string } | null>(null);
   const pendingControlRef = useRef<{ id: string; prompt?: string } | null>(null);
+  const [optimisticTurn, setOptimisticTurn] = useState<{ id: string; prompt: string; createdAt: number } | null>(null);
+  const [optimisticControls, setOptimisticControls] = useState<OptimisticControl[]>([]);
+  const optimisticControlsRef = useRef<OptimisticControl[]>([]);
+  const triggerPollRef = useRef<((delayMs?: number) => void) | null>(null);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("queue");
   const [readError, setReadError] = useState("");
   const [controlBusy, setControlBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -288,6 +314,10 @@ export function NativeConversation({
     onError: setError,
   });
   const isLocalReadOnly = entry.host === LOCAL_HOST && !localCliSupported;
+  const isLocalDesktopAgy =
+    isLocalReadOnly &&
+    entry.provider === "antigravity" &&
+    localDesktopAgySupported;
   const activeAgyProfile =
     entry.provider === "antigravity"
       ? conversation?.agyProfile || entry.profile || ""
@@ -303,22 +333,75 @@ export function NativeConversation({
   const working =
     sending ||
     ACTIVE.includes(conversation?.status || "");
+  function updateOptimisticControls(updater: (prev: OptimisticControl[]) => OptimisticControl[]) {
+    const next = updater(optimisticControlsRef.current);
+    optimisticControlsRef.current = next;
+    setOptimisticControls(next);
+  }
   function reconcileControl(value: Conversation) {
     const pendingControl = pendingControlRef.current;
-    if (!pendingControl) return;
-    const receipt = value.controlResults?.find(item => item.id === pendingControl.id);
-    if (receipt) {
-      if (receipt.status === "rejected") { setError(receipt.error || "操作未接收"); if (pendingControl.prompt) setDraft(pendingControl.prompt); }
-      pendingControlRef.current = null; setPendingControl(null);
-    } else if (!ACTIVE.includes(value.status)) {
-      setError("本轮已结束，控制请求未确认，请核对后重试");
-      if (pendingControl.prompt) setDraft(pendingControl.prompt);
-      pendingControlRef.current = null; setPendingControl(null);
+    if (pendingControl) {
+      const receipt = value.controlResults?.find(item => item.id === pendingControl.id);
+      if (receipt) {
+        if (receipt.status === "rejected") { setError(receipt.error || "操作未接收"); if (pendingControl.prompt) setDraft(pendingControl.prompt); }
+        pendingControlRef.current = null; setPendingControl(null);
+      } else if (!ACTIVE.includes(value.status)) {
+        setError("本轮已结束，控制请求未确认，请核对后重试");
+        if (pendingControl.prompt) setDraft(pendingControl.prompt);
+        pendingControlRef.current = null; setPendingControl(null);
+      }
+    }
+    const pendingList = optimisticControlsRef.current;
+    if (!pendingList.length) return;
+    const isActive = ACTIVE.includes(value.status);
+    const results = value.controlResults || [];
+    const serverQueueIds = new Set((value.queue || []).map((item) => item.id));
+    const latestEvents = value.turns.at(-1)?.events || [];
+    const eventControlIds = new Set(latestEvents.map((ev) => ev.controlId).filter(Boolean));
+    const remaining: OptimisticControl[] = [];
+    for (const item of pendingList) {
+      const receipt = results.find((r) => r.id === item.id);
+      if (receipt) {
+        if (receipt.status === "rejected") {
+          setError(receipt.error || "操作未接收");
+          if (item.rawDraft) setDraft((cur) => (cur ? cur : item.rawDraft!));
+        }
+        continue;
+      }
+      if (!item.inFlight && item.action === "message" && item.mode !== "steer" && (serverQueueIds.has(item.id) || eventControlIds.has(item.id))) {
+        continue;
+      }
+      if (!item.inFlight && (item.action === "steer" || item.mode === "steer") && (value.steering?.id === item.id || (item.queueId && value.steering?.id === item.queueId) || eventControlIds.has(item.id) || (item.queueId && eventControlIds.has(item.queueId)))) {
+        continue;
+      }
+      if (!item.inFlight && item.action === "cancel_queued" && item.queueId && !serverQueueIds.has(item.queueId)) {
+        continue;
+      }
+      if (!isActive && !item.inFlight) {
+        if (item.rawDraft) {
+          setError("本轮已结束，消息未确认，已恢复到输入框");
+          setDraft((cur) => (cur ? cur : item.rawDraft!));
+        }
+        continue;
+      }
+      remaining.push(item);
+    }
+    if (remaining.length !== pendingList.length) {
+      optimisticControlsRef.current = remaining;
+      setOptimisticControls(remaining);
     }
   }
   useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (delayMs: number) => {
+      if (!active) return;
+      clearTimeout(timer);
+      timer = setTimeout(read, delayMs);
+    };
+    triggerPollRef.current = (delayMs = 150) => {
+      schedule(delayMs);
+    };
     async function read() {
       try {
         const value = await conversationRequest<Conversation>(
@@ -333,14 +416,26 @@ export function NativeConversation({
           }
           setReadError("");
           reconcileControl(value);
-          if (ACTIVE.includes(value.status))
-            timer = setTimeout(read, 3000);
-          else onChanged();
+          if (ACTIVE.includes(value.status)) {
+            const hasFastActivity =
+              Boolean(pendingControlRef.current) ||
+              optimisticControlsRef.current.length > 0 ||
+              Boolean(value.steering);
+            const interval =
+              typeof document !== "undefined" && document.hidden
+                ? 2500
+                : value.status === "waiting_permission" && !hasFastActivity
+                  ? 2000
+                  : 800;
+            schedule(interval);
+          } else {
+            onChanged();
+          }
         }
       } catch (cause) {
         if (active && (entry.managed || conversation)) {
           setReadError((cause as Error).message);
-          timer = setTimeout(read, 5000);
+          schedule(3500);
         }
       } finally {
         if (active) setLoading(false);
@@ -350,6 +445,7 @@ export function NativeConversation({
     return () => {
       active = false;
       clearTimeout(timer);
+      triggerPollRef.current = null;
     };
     // A new submitted turn starts polling. Parent refresh callbacks need not restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -438,9 +534,13 @@ export function NativeConversation({
     nativeHistory.available,
     refreshNativeHistory,
   ]);
+  const scrollTurns = useMemo(
+    () => (optimisticTurn ? [...(conversation?.turns || []), optimisticTurn] : conversation?.turns),
+    [conversation?.turns, optimisticTurn],
+  );
   const { scroll, content, onScroll, toBottom, older, atBottom } = useNativeScroll({
     history: nativeHistory.history,
-    turns: conversation?.turns,
+    turns: scrollTurns,
     ready:
       !loading &&
       (!nativeHistory.available ||
@@ -455,32 +555,134 @@ export function NativeConversation({
       await conversationRequest("/api/cli-conversations/control", { key: entry.key, id, action, ...values });
       pendingControlRef.current = { id, prompt: action === "message" ? String(values.prompt) : undefined };
       setPendingControl(pendingControlRef.current);
+      triggerPollRef.current?.(160);
       return true;
     } catch (cause) { setError((cause as Error).message); return false; }
     finally { setControlBusy(false); }
   }
-  const canControl = conversation?.interactive && ["running", "waiting_permission"].includes(conversation.status);
-  async function send() {
+  const canControl = Boolean(conversation?.interactive && ["running", "waiting_permission"].includes(conversation.status));
+  function formatOptimisticPreview(rawText: string) {
+    const trimmed = rawText.trim();
+    const names = attach.attachments.map((item) => item.name).filter(Boolean);
+    if (!names.length) return trimmed;
+    const badge = `[附件: ${names.join(", ")}]`;
+    return trimmed ? `${trimmed}\n${badge}` : badge;
+  }
+  async function sendLiveControl(mode: DeliveryMode) {
+    const rawDraft = draft;
+    const preview = formatOptimisticPreview(rawDraft);
+    const tokens = attach.readyTokens;
+    const id = crypto.randomUUID();
+    setError("");
+    // Instant mobile-first feedback: clear composer and surface the item immediately.
+    setDraft("");
+    attach.clear();
+    const optimistic: OptimisticControl = {
+      id,
+      action: mode === "steer" ? "steer" : "message",
+      mode,
+      prompt: preview,
+      rawDraft,
+      createdAt: Date.now(),
+      inFlight: true,
+    };
+    updateOptimisticControls((prev) => [...prev, optimistic]);
+    toBottom();
+    try {
+      await conversationRequest("/api/cli-conversations/control", {
+        key: entry.key,
+        id,
+        action: "message",
+        mode,
+        prompt: rawDraft,
+        attachments: tokens,
+      });
+      updateOptimisticControls((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, inFlight: false } : item)),
+      );
+      triggerPollRef.current?.(150);
+    } catch (cause) {
+      updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
+      setError((cause as Error).message);
+      if (rawDraft) setDraft((cur) => (cur ? cur : rawDraft));
+    }
+  }
+  async function steerQueued(queueId: string) {
+    if (!canControl) return;
+    const id = crypto.randomUUID();
+    setError("");
+    updateOptimisticControls((prev) => [
+      ...prev,
+      { id, action: "steer", queueId, createdAt: Date.now(), inFlight: true },
+    ]);
+    try {
+      await conversationRequest("/api/cli-conversations/control", {
+        key: entry.key,
+        id,
+        action: "steer",
+        queueId,
+      });
+      updateOptimisticControls((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, inFlight: false } : item)),
+      );
+      triggerPollRef.current?.(150);
+    } catch (cause) {
+      updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
+      setError((cause as Error).message);
+    }
+  }
+  async function cancelQueued(queueId: string) {
+    if (!canControl) return;
+    const id = crypto.randomUUID();
+    setError("");
+    updateOptimisticControls((prev) => [
+      ...prev,
+      { id, action: "cancel_queued", queueId, createdAt: Date.now(), inFlight: true },
+    ]);
+    try {
+      await conversationRequest("/api/cli-conversations/control", {
+        key: entry.key,
+        id,
+        action: "cancel_queued",
+        queueId,
+      });
+      updateOptimisticControls((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, inFlight: false } : item)),
+      );
+      triggerPollRef.current?.(150);
+    } catch (cause) {
+      updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
+      setError((cause as Error).message);
+    }
+  }
+  async function send(modeOverride?: DeliveryMode) {
     if (slash.handleLocal()) return;
     const hasContent = Boolean(draft.trim() || attach.readyTokens.length > 0);
-    if (!hasContent || attach.hasUnready || controlBusy || pendingControl || (working && !canControl) || isComposerReadOnly || !entry.cwd)
+    if (!hasContent || attach.hasUnready || (working && !canControl) || isComposerReadOnly || !entry.cwd)
       return;
     if (working && canControl) {
-      if (await control("message", { prompt: draft, attachments: attach.readyTokens })) {
-        setDraft("");
-        attach.clear();
-      }
+      void sendLiveControl(modeOverride || deliveryMode);
       return;
     }
+    if (controlBusy || pendingControl) return;
+    const prevDraft = draft;
+    const preview = formatOptimisticPreview(prevDraft);
+    const tokens = attach.readyTokens;
+    const optId = `opt-${crypto.randomUUID()}`;
     setSending(true);
     setError("");
+    // Instant mobile feedback: clear input and display user bubble before network roundtrip.
+    setDraft("");
+    attach.clear();
+    setOptimisticTurn({ id: optId, prompt: preview, createdAt: Date.now() });
+    toBottom();
     try {
       const result = await conversationRequest<Conversation>(
         "/api/cli-conversations/send",
         {
           key: entry.key,
-          prompt: draft,
-          attachments: attach.readyTokens,
+          prompt: prevDraft,
+          attachments: tokens,
           model,
           effort,
           permissionMode,
@@ -488,16 +690,56 @@ export function NativeConversation({
         },
       );
       setConversation(result);
+      setOptimisticTurn(null);
       toBottom();
-      setDraft("");
-      attach.clear();
       onChanged();
     } catch (cause) {
+      setOptimisticTurn(null);
+      if (prevDraft) setDraft((cur) => (cur ? cur : prevDraft));
       setError((cause as Error).message);
     } finally {
       setSending(false);
     }
   }
+  const mergedQueue = useMemo(() => {
+    const cancelledIds = new Set(
+      optimisticControls
+        .filter((c) => c.action === "cancel_queued" && c.queueId)
+        .map((c) => c.queueId!),
+    );
+    const steeringQueueIds = new Set(
+      optimisticControls
+        .filter((c) => c.action === "steer" && c.queueId)
+        .map((c) => c.queueId!),
+    );
+    const serverItems = (conversation?.queue || [])
+      .filter((item) => !cancelledIds.has(item.id))
+      .map((item) => ({
+        ...item,
+        steering: steeringQueueIds.has(item.id),
+      }));
+    const seenIds = new Set(serverItems.map((item) => item.id));
+    const optimisticQueued = optimisticControls
+      .filter((c) => c.action === "message" && c.mode !== "steer" && !seenIds.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        prompt: c.prompt || "",
+        createdAt: c.createdAt,
+        pending: c.inFlight,
+      }));
+    return [...serverItems, ...optimisticQueued];
+  }, [conversation?.queue, optimisticControls]);
+  const serverSteering = conversation?.steering || null;
+  const activeSteeringItem = useMemo(() => {
+    if (serverSteering) return serverSteering;
+    const directSteer = optimisticControls.find(
+      (c) => (c.action === "steer" || c.mode === "steer") && c.prompt,
+    );
+    if (directSteer?.prompt) {
+      return { id: directSteer.id, prompt: directSteer.prompt };
+    }
+    return null;
+  }, [serverSteering, optimisticControls]);
   const [providerQuotaState, setProviderQuotaState] = useState<{
     key: string;
     quota: AccountQuota | null;
@@ -549,14 +791,16 @@ export function NativeConversation({
             {activeAgyProfile ? ` (${activeAgyProfile})` : ""}
             {" · "}
             {entry.cwd || "未记录工作目录"}
-            {isLocalReadOnly
-              ? " · 本机只读"
-              : isExternalLocked
-                ? tr(
-                    ` · 外部终端 (${externalLock?.tty || (externalLock?.pid ? `PID ${externalLock.pid}` : "只读")}) · 持续监控`,
-                    ` · External terminal (${externalLock?.tty || (externalLock?.pid ? `PID ${externalLock.pid}` : "read-only")}) · Watching`,
-                  )
-                : ""}
+            {isLocalDesktopAgy
+              ? " · 本机桌面端"
+              : isLocalReadOnly
+                ? " · 本机只读"
+                : isExternalLocked
+                  ? tr(
+                      ` · 外部终端 (${externalLock?.tty || (externalLock?.pid ? `PID ${externalLock.pid}` : "只读")}) · 持续监控`,
+                      ` · External terminal (${externalLock?.tty || (externalLock?.pid ? `PID ${externalLock.pid}` : "read-only")}) · Watching`,
+                    )
+                  : ""}
           </small>
         </div>
         <div className="conversation-header-actions">
@@ -725,6 +969,24 @@ export function NativeConversation({
                 )}
               </div>
             ))}
+          {optimisticTurn && (
+            <div className="native-turn is-optimistic" key={optimisticTurn.id}>
+              <div className="native-message-block is-user">
+                <div className="native-message user is-optimistic">
+                  <small className="native-sending-badge">
+                    <LoaderCircle size={11} className="is-spinning" />
+                    {tr("发送中…", "Sending…")}
+                  </small>
+                  <CollapsibleUserMessage
+                    value={optimisticTurn.prompt}
+                    remoteHost={entry.host}
+                    remoteCwd={entry.cwd}
+                    surface="hover"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
           {conversation?.permissions?.map(request => request.kind === "acp-form"
             ? <NativeElicitation key={request.id} fields={request.fields || []} message={request.description} disabled={controlBusy || Boolean(pendingControl) || !canControl}
               respond={(decision, content) => void control("permission", { requestId: request.id, decision, content })} />
@@ -819,6 +1081,15 @@ export function NativeConversation({
             </button>
           </div>
         )}
+        {canControl && (
+          <LiveMessageQueue
+            items={mergedQueue}
+            steeringItem={activeSteeringItem}
+            onSteer={(queueId) => void steerQueued(queueId)}
+            onCancel={(queueId) => void cancelQueued(queueId)}
+            disabled={isComposerReadOnly}
+          />
+        )}
         <form
           ref={composer}
           className="native-composer"
@@ -842,16 +1113,25 @@ export function NativeConversation({
             {...slash.inputProps}
             aria-label={tr("发送消息", "Send message")}
             placeholder={
-              isLocalReadOnly
-                ? tr("本机历史记录仅支持只读查看", "Local history is read-only")
-                : isExternalLocked
-                  ? tr(
-                      "原外部终端占用中（只读锁定）· 请在原终端继续或退出后接管",
-                      "Locked by external terminal (read-only) · Reply in original terminal or exit it to take over",
-                    )
-                  : !entry.cwd
-                    ? tr("缺少工作目录，暂无法继续发送", "Working directory is required")
-                    : tr("继续对话…（支持拖拽或粘贴附件）", "Continue conversation… (drop or paste files)")
+              isLocalDesktopAgy
+                ? tr(
+                    "本机 Antigravity Desktop 支持新建派发、进度监控与归档；多轮续聊请在 Antigravity 客户端中继续",
+                    "Local Antigravity Desktop supports dispatching new sessions, live monitoring & archiving; continue multi-turn replies in the Antigravity app",
+                  )
+                : isLocalReadOnly
+                  ? tr("本机历史记录仅支持只读查看", "Local history is read-only")
+                  : isExternalLocked
+                    ? tr(
+                        "原外部终端占用中（只读锁定）· 请在原终端继续或退出后接管",
+                        "Locked by external terminal (read-only) · Reply in original terminal or exit it to take over",
+                      )
+                    : !entry.cwd
+                      ? tr("缺少工作目录，暂无法继续发送", "Working directory is required")
+                      : working && canControl
+                        ? deliveryMode === "steer"
+                          ? tr("输入实时引导消息，立即调整当前任务…", "Steer the active turn immediately…")
+                          : tr("加入消息队列（当前轮完成后自动发送，或点 → 立即引导）…", "Queue a follow-up (runs next, or tap → to steer)…")
+                        : tr("继续对话…（支持拖拽或粘贴附件）", "Continue conversation… (drop or paste files)")
             }
             rows={2}
             disabled={isComposerReadOnly || !entry.cwd}
@@ -861,12 +1141,30 @@ export function NativeConversation({
             onKeyDown={(event) => {
               if (slash.onKeyDown(event)) return;
               if (
+                working &&
+                canControl &&
+                event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                event.key.toLowerCase() === "m"
+              ) {
+                event.preventDefault();
+                if (draft.trim() || attach.readyTokens.length > 0) {
+                  void send("steer");
+                } else {
+                  setDeliveryMode((mode) => (mode === "queue" ? "steer" : "queue"));
+                }
+                return;
+              }
+              if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
-                void send();
+                const forceSteer =
+                  working && canControl && (event.ctrlKey || event.metaKey);
+                void send(forceSteer ? "steer" : undefined);
               }
             }}
           />
@@ -900,41 +1198,78 @@ export function NativeConversation({
               onChange={setModel}
               disabled={working || isComposerReadOnly}
             />
+            {working && canControl && (
+              <DeliveryModeToggle
+                mode={deliveryMode}
+                onChange={setDeliveryMode}
+                disabled={isComposerReadOnly}
+              />
+            )}
             {canControl && <button className="native-stop" type="button" aria-label={`停止 ${providerName}`} title="停止当前 SCOPE 任务" disabled={controlBusy || Boolean(pendingControl)} onClick={() => void control("stop")}><Square size={14} /></button>}
             <button
               type="submit"
-              aria-label={tr("发送消息", "Send message")}
+              className={working && canControl && deliveryMode === "steer" ? "is-steer-submit" : undefined}
+              aria-label={
+                working && canControl && deliveryMode === "steer"
+                  ? tr("立即引导发送", "Steer now")
+                  : tr("发送消息", "Send message")
+              }
+              title={
+                working && canControl
+                  ? deliveryMode === "steer"
+                    ? tr("立即引导发送 (Ctrl+Enter / Alt+M)", "Steer now (Ctrl+Enter / Alt+M)")
+                    : tr("加入队列 (Enter)，Ctrl+Enter 或 Alt+M 立即引导", "Queue (Enter), Ctrl+Enter or Alt+M to steer")
+                  : tr("发送消息 (Enter)", "Send (Enter)")
+              }
               disabled={
                 (working && !canControl) ||
-                controlBusy ||
-                Boolean(pendingControl) ||
+                (!working && (controlBusy || Boolean(pendingControl))) ||
                 (!draft.trim() && attach.attachments.length === 0) ||
                 attach.hasUnready ||
                 isComposerReadOnly ||
                 !entry.cwd
               }
             >
-              <ArrowUp size={16} />
+              {working && canControl && deliveryMode === "steer" ? (
+                <ArrowRight size={16} />
+              ) : (
+                <ArrowUp size={16} />
+              )}
             </button>
           </footer>
         </form>
         <p
           className={`native-note${!isLocalReadOnly && !isExternalLocked ? " native-compose-hint" : ""}`}
         >
-          {isLocalReadOnly
+          {isLocalDesktopAgy
             ? tr(
-                "本机历史只读 · 新建 Claude / Antigravity 会话请选择远程设备",
-                "Local history is read-only · Choose a remote host for new Claude / Antigravity sessions",
+                "本机 Antigravity Desktop 实时同步 / 新建本机 AGY 会话请点「新建会话」或在工作台派发",
+                "Local Antigravity Desktop live sync / Use New Conversation or Workbench to dispatch a new local AGY session",
               )
+            : isLocalReadOnly
+              ? tr(
+                  "本机历史只读 / 新建 Claude / Antigravity 会话请选择远程设备",
+                  "Local history is read-only / Choose a remote host for new Claude / Antigravity sessions",
+                )
             : isExternalLocked
               ? tr(
-                  "正在只读监控外部终端会话 · 原终端退出后自动解锁发送",
-                  "Watching external terminal session (read-only) · Unlocks automatically after terminal exits",
+                  "正在只读监控外部终端会话 / 原终端退出后自动解锁发送",
+                  "Watching external terminal session (read-only) / Unlocks automatically after terminal exits",
                 )
-              : tr(
-                  `${permissionMode === "full" ? "完全访问 · 跳过权限审批 · " : ""}Enter 发送 · Shift + Enter 换行${working && !conversation?.interactive ? " · 回复在本轮结束后显示" : ""}`,
-                  `${permissionMode === "full" ? "Full access · Skipping approvals · " : ""}Enter to send · Shift + Enter for newline${working && !conversation?.interactive ? " · Reply displays after turn finishes" : ""}`,
-                )}
+              : working && canControl
+                ? deliveryMode === "steer"
+                  ? tr(
+                      "Enter 立即引导 / Alt+M 切换模式 / Shift + Enter 换行",
+                      "Enter to steer now / Alt+M to toggle mode / Shift + Enter for newline",
+                    )
+                  : tr(
+                      "Enter 加入队列 / Ctrl+Enter 或 Alt+M 立即引导 / Shift + Enter 换行",
+                      "Enter to queue / Ctrl+Enter or Alt+M to steer now / Shift + Enter for newline",
+                    )
+                : tr(
+                    `${permissionMode === "full" ? "完全访问 / 跳过权限审批 / " : ""}Enter 发送 / Shift + Enter 换行${working && !conversation?.interactive ? " / 回复在本轮结束后显示" : ""}`,
+                    `${permissionMode === "full" ? "Full access / Skipping approvals / " : ""}Enter to send / Shift + Enter for newline${working && !conversation?.interactive ? " / Reply displays after turn finishes" : ""}`,
+                  )}
         </p>
       </div>
       <SubagentWorkflowDrawer

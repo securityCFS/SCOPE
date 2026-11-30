@@ -313,6 +313,11 @@ export type Host = {
   alias: string;
   reachable: boolean;
   nativeCliSupported?: boolean;
+  localProviders?: {
+    codex?: boolean;
+    claude?: boolean;
+    antigravity?: boolean;
+  };
   latencyMs: number;
   error: string | null;
   inventoryError?: string | null;
@@ -577,6 +582,11 @@ export type AppServerState = {
     connectedAt: string;
     lastEventAt: string;
     capacityRecovery?: CapacityRecovery | null;
+    queuedMessages?: Array<{
+      id: string;
+      prompt: string;
+      createdAt: number;
+    }>;
     profileAssignment?: ProfileAssignment | null;
     rateLimits?: AccountQuota | null;
   }>;
@@ -603,6 +613,17 @@ export type InstructionAttachment = {
   remotePath: string;
   previewUrl: string;
   error: string;
+};
+
+export type PendingInstruction = {
+  key: string;
+  sentAt: number;
+  prompt?: string;
+  sending?: boolean;
+  baselineAssistant: string;
+  baselineAssistantId?: string;
+  transport: "app-server" | "tmux";
+  target: string;
 };
 
 export type ModelOption = {

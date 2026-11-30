@@ -20,6 +20,10 @@ export type LiveEvent = {
   subtype?: string;
   code?: string;
   detail?: string;
+  controlId?: string;
+  delivery?: string;
+  queued?: boolean;
+  steered?: boolean;
 };
 
 function extractAgentIdFromResult(text?: string): string {
@@ -268,7 +272,13 @@ export function NativeLiveEvents({
             <div
               className={`native-message ${event.kind === "user" ? "user" : "assistant"}`}
             >
-              {event.kind === "user" && <small>追加消息 · 已接收</small>}
+              {event.kind === "user" && (
+                <small>
+                  {event.steered || event.delivery === "steer"
+                    ? tr("实时引导 / 已发送", "Steered / Sent")
+                    : tr("追加消息 / 已接收", "Follow-up / Received")}
+                </small>
+              )}
               {event.kind === "user" ? (
                 <CollapsibleUserMessage
                   value={event.text || ""}

@@ -14,6 +14,7 @@ import type {
   AuthRestartJob,
   DialogueSnapshot,
   InstructionAttachment,
+  PendingInstruction,
 } from "../types";
 
 import {
@@ -165,30 +166,14 @@ export function useDialogueBatchProgress({
   canonicalDialogueMessages,
   setPendingInstruction,
 }: {
-  pendingInstruction: {
-    key: string;
-    sentAt: number;
-    baselineAssistant: string;
-    baselineAssistantId?: string;
-    transport: "app-server" | "tmux";
-    target: string;
-  } | null;
+  pendingInstruction: PendingInstruction | null;
   selectedAgent: Agent | null;
   canonicalDialogueMessages: {
     latestUser: string;
     latestAssistant: string;
     latestAssistantId: string;
   };
-  setPendingInstruction: Dispatch<
-    SetStateAction<{
-      key: string;
-      sentAt: number;
-      baselineAssistant: string;
-      baselineAssistantId?: string;
-      transport: "app-server" | "tmux";
-      target: string;
-    } | null>
-  >;
+  setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
   setActionNotice: Dispatch<
     SetStateAction<{ kind: "error" | "success"; text: string } | null>
   >;

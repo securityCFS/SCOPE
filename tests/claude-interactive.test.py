@@ -26,10 +26,17 @@ for line in sys.stdin:
     value = json.loads(line)
     if value.get("request", {}).get("subtype") == "initialize":
         emit({"type":"control_response", "response":{"request_id":"scope-init", "subtype":"success", "response":{}}})
+    elif value.get("request", {}).get("subtype") == "interrupt":
+        rid = value.get("request_id", "")
+        emit({"type":"control_response", "response":{"request_id": rid, "subtype":"success", "response":{}}})
+        if rid.startswith("scope-steer-"):
+            emit({"type":"result", "session_id":"native-id", "subtype":"error_during_execution", "is_error":True, "result":""})
     elif value.get("type") == "user":
         turn += 1
         prompt = value["message"]["content"]
-        if prompt == "stop-test":
+        if prompt == "steer-hold-test":
+            text("working on initial")
+        elif prompt == "stop-test":
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             Path("ready").write_text(str(os.getpid()))
             text("waiting")
@@ -240,6 +247,36 @@ class InteractiveTest(unittest.TestCase):
         done = self.wait(lambda v: v["status"] == "failed")
         self.assertEqual(done["errorCode"], "claude_risk_control")
         self.assertIn("Cloudflare", done.get("errorDetail", ""))
+        self.worker.wait(timeout=3)
+
+    def test_steer_queue_promotion_and_cancel_swallow_interrupt_error(self):
+        self.start("steer-hold-test")
+        self.wait(lambda v: any(e.get("text") == "working on initial" for e in v.get("events", [])))
+        q1 = self.control("message", prompt="q-first", mode="queue")
+        q2 = self.control("message", prompt="q-cancel", mode="queue")
+        q3 = self.control("message", prompt="q-promote-steer", mode="queue")
+        snap = self.wait(lambda v: len(v.get("queue", [])) == 3)
+        self.assertEqual([q["id"] for q in snap["queue"]], [q1, q2, q3])
+        self.control("cancel_queued", queueId=q2)
+        self.wait(lambda v: len(v.get("queue", [])) == 2)
+        self.control("steer", queueId=q3)
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual(done.get("error"), None)
+        texts = [e["text"] for e in done["events"] if e["kind"] == "assistant"]
+        self.assertEqual(texts[-2:], ["q-promote-steer", "q-first"])
+        user_events = [e for e in done["events"] if e["kind"] == "user"]
+        self.assertEqual([e["text"] for e in user_events], ["q-promote-steer", "q-first"])
+        self.assertTrue(user_events[0].get("steered"))
+        self.assertEqual(done.get("queue"), [])
+        self.worker.wait(timeout=3)
+
+    def test_direct_mid_turn_steer_mode(self):
+        self.start("steer-hold-test")
+        self.wait(lambda v: any(e.get("text") == "working on initial" for e in v.get("events", [])))
+        self.control("message", prompt="steer-direct", mode="steer")
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual(done["text"], "steer-direct")
+        self.assertEqual(done.get("error"), None)
         self.worker.wait(timeout=3)
 
 if __name__ == "__main__": unittest.main()

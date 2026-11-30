@@ -85,7 +85,7 @@ elif request["operation"] == "control":
         control = request["control"]
         if not re.fullmatch(r"[a-f0-9-]{36}", control["id"]):
             raise ValueError("invalid control id")
-        if control["action"] not in ("message", "permission", "stop"):
+        if control["action"] not in ("message", "steer", "cancel_queued", "permission", "stop"):
             raise ValueError("unsupported control")
         if control["action"] == "permission" and not any(p["id"] == control.get("requestId") for p in snapshot.get("permissions", [])):
             raise ValueError("权限请求已失效或已处理")

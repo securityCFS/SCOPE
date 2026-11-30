@@ -1,5 +1,6 @@
 import { archiveThread, isArchiving } from "./archive/thread-lifecycle.mjs";
 import { LOCAL_HOST, workingDirectory } from "../lib/execution-host.js";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import readline from "node:readline";
 import {
@@ -11,7 +12,10 @@ import {
 } from "./capacity-recovery.mjs";
 import { runtimePolicy } from "../lib/runtime-config.js";
 import { normalizeAccountQuota } from "../lib/account-quota.js";
-import { appServerTurnInput } from "./session-attachments.mjs";
+import {
+  appServerTurnInput,
+  formatUserPromptPreview,
+} from "./session-attachments.mjs";
 
 const USER_INPUT_METHOD = "item/tool/requestUserInput";
 const HUMAN_REQUEST_METHODS = new Map([
@@ -991,6 +995,7 @@ export class AppServerManager extends EventEmitter {
     this.items = new Map();
     this.requests = new Map();
     this.capacityRecoveries = new Map();
+    this.queuedTurns = new Map();
     // Compatibility alias for callers that still inspect the original Plan-only map.
     this.inputs = this.requests;
   }
@@ -1402,6 +1407,99 @@ export class AppServerManager extends EventEmitter {
     return result;
   }
 
+  enqueueTurn(host, sessionId, prompt, { attachments = [] } = {}) {
+    if (/^\/[\w:-]+(?:\s|$)/.test(String(prompt).trim())) {
+      throw new Error("Codex app-server 不执行 CLI 斜杠命令；请使用命令菜单或 $技能名");
+    }
+    if (isArchiving(this, host, sessionId)) throw new Error("会话正在归档，请稍后重试");
+    const key = `${host}:${sessionId}`;
+    const session = this.sessions.get(key);
+    const connection = session
+      ? this.connections.get(connectionMapKey(host, session.connectionKey))
+      : null;
+    if (!connection || connection.status !== "connected" || !session) {
+      throw new Error("该 Session 尚未连接 app-server");
+    }
+    const cleanPrompt = cleanString(prompt, 20_000);
+    const input = appServerTurnInput(cleanPrompt, attachments);
+    if (!input.length) throw new Error("instruction 和附件不能同时为空");
+    const item = {
+      id: randomUUID(),
+      prompt: cleanPrompt,
+      display: formatUserPromptPreview(cleanPrompt, attachments),
+      attachments: Array.isArray(attachments) ? attachments : [],
+      createdAt: this.now(),
+    };
+    const list = this.queuedTurns.get(key) || [];
+    list.push(item);
+    if (list.length > 30) list.shift();
+    this.queuedTurns.set(key, list);
+    this.emit("change");
+    return { id: item.id, prompt: item.display, createdAt: item.createdAt };
+  }
+
+  async promoteQueuedTurn(host, sessionId, queueId) {
+    const key = `${host}:${sessionId}`;
+    const list = this.queuedTurns.get(key);
+    const idx = Array.isArray(list) ? list.findIndex((item) => item.id === queueId) : -1;
+    if (idx < 0) throw new Error("该排队消息已发送或已取消");
+    const [item] = list.splice(idx, 1);
+    if (!list.length) this.queuedTurns.delete(key);
+    this.emit("change");
+    const session = this.sessions.get(key);
+    try {
+      if (session?.status === "working") {
+        await this.steerTurn(host, sessionId, item.prompt, { attachments: item.attachments });
+        return { deliveryMode: "steer", queueId, sessionId };
+      }
+      await this.startTurn(host, sessionId, item.prompt, { attachments: item.attachments });
+      return { deliveryMode: "turn", queueId, sessionId };
+    } catch (error) {
+      // Restore item to front if steering failed cleanly before acceptance.
+      const restored = this.queuedTurns.get(key) || [];
+      restored.unshift(item);
+      this.queuedTurns.set(key, restored);
+      this.emit("change");
+      throw error;
+    }
+  }
+
+  cancelQueuedTurn(host, sessionId, queueId) {
+    const key = `${host}:${sessionId}`;
+    const list = this.queuedTurns.get(key);
+    const idx = Array.isArray(list) ? list.findIndex((item) => item.id === queueId) : -1;
+    if (idx < 0) throw new Error("该排队消息已发送或已取消");
+    list.splice(idx, 1);
+    if (!list.length) this.queuedTurns.delete(key);
+    this.emit("change");
+    return { cancelled: true, queueId, sessionId };
+  }
+
+  #clearQueuedTurns(host, sessionId) {
+    const key = `${host}:${sessionId}`;
+    if (this.queuedTurns.has(key)) {
+      this.queuedTurns.delete(key);
+    }
+  }
+
+  #dispatchNextQueuedTurn(host, sessionId) {
+    const key = `${host}:${sessionId}`;
+    const list = this.queuedTurns.get(key);
+    if (!Array.isArray(list) || !list.length) return;
+    const session = this.sessions.get(key);
+    if (!session || session.status !== "idle" || session.turnStarting || session.profileSwitching) return;
+    const next = list.shift();
+    if (!list.length) this.queuedTurns.delete(key);
+    this.emit("change");
+    void this.startTurn(host, sessionId, next.prompt, { attachments: next.attachments }).catch((error) => {
+      const current = this.sessions.get(key);
+      if (current) {
+        current.lastProtocolError = errorText(error);
+        this.emit("change");
+      }
+    });
+  }
+
   async listModels(host, executable = "codex", connectionKey = "active") {
     const connection = await this.prepareHost(host, executable, connectionKey);
     const models = [];
@@ -1547,6 +1645,7 @@ export class AppServerManager extends EventEmitter {
     if (!connection || connection.status !== "connected" || connection.closed || session.status === "offline")
       throw new Error("主机离线，无法确认生成已停止");
     this.#cancelCapacityRecovery(host, sessionId);
+    this.#clearQueuedTurns(host, sessionId);
     let turnId = cleanString(session.activeTurnId, 200);
     if (!turnId && session.status === "working") {
       const current = await connection.request("thread/read", { threadId: sessionId, includeTurns: true });
@@ -2058,12 +2157,22 @@ export class AppServerManager extends EventEmitter {
       const recovery = this.capacityRecoveries.get(
         `${session.host}:${session.sessionId}`,
       );
+      const queued = this.queuedTurns.get(
+        `${session.host}:${session.sessionId}`,
+      );
       const connection = this.connections.get(
         connectionMapKey(session.host, session.connectionKey),
       );
       return {
         ...session,
         capacityRecovery: recovery ? this.#publicCapacityRecovery(recovery) : null,
+        queuedMessages: Array.isArray(queued)
+          ? queued.map((item) => ({
+              id: item.id,
+              prompt: item.display,
+              createdAt: item.createdAt,
+            }))
+          : [],
         rateLimits: connection?.rateLimits || null,
       };
     });
@@ -2301,6 +2410,11 @@ export class AppServerManager extends EventEmitter {
             session.resumeOnRecovery = false;
             session.lastProtocolError = null;
             this.#cancelCapacityRecovery(host, threadId);
+            if (turnStatus === "completed" || !turnStatus) {
+              queueMicrotask(() => this.#dispatchNextQueuedTurn(host, threadId));
+            } else {
+              this.#clearQueuedTurns(host, threadId);
+            }
           }
           session.activeTurnId = null;
         }

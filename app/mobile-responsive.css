@@ -417,6 +417,41 @@
     height: 34px;
   }
 
+  .monitor-shell[data-ui-theme] .live-queue-panel {
+    margin-bottom: 6px;
+    padding: 7px 8px;
+    border-radius: 12px;
+  }
+
+  .monitor-shell[data-ui-theme] .live-queue-head span {
+    display: none;
+  }
+
+  .monitor-shell[data-ui-theme] .live-queue-item {
+    padding: 6px 6px 6px 8px;
+  }
+
+  .monitor-shell[data-ui-theme] .live-queue-steer-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .monitor-shell[data-ui-theme] .live-queue-cancel-btn {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+  }
+
+  .monitor-shell[data-ui-theme] .compose-delivery-toggle button {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
   .monitor-shell[data-ui-theme] .native-composer .native-model-menu {
     margin-left: 0;
   }

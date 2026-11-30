@@ -13,6 +13,11 @@ import { HumanRequests } from "@/features/workspace/HumanRequests";
 import { SessionComposer } from "@/features/workspace/SessionComposer";
 import { useCodexSubagentWorkflow } from "@/features/workspace/use-codex-subagent-workflow";
 import { ComposerControls } from "./ComposerControls";
+import {
+  LiveMessageQueue,
+  type DeliveryMode,
+  type QueuedMessageItem,
+} from "./LiveMessageQueue";
 import { bridgeUrl, managementKey } from "@/features/workspace/shared";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { useLocale } from "@/lib/i18n";
@@ -33,6 +38,10 @@ export function SessionConversation({
   const { tr } = useLocale();
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
   const [stopping, setStopping] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("queue");
+  const [steeringQueueIds, setSteeringQueueIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [localSubagent, setLocalSubagent] = useState<{
     open: boolean;
     id: string | null;
@@ -65,6 +74,53 @@ export function SessionConversation({
     Boolean(
       agent && workspace.pendingInstruction?.key === managementKey(agent),
     );
+  const liveDelivery = Boolean(working && session);
+  const queuedMessages: QueuedMessageItem[] = useMemo(
+    () =>
+      (session?.queuedMessages || []).map((item) => ({
+        ...item,
+        steering: steeringQueueIds.has(item.id),
+      })),
+    [session?.queuedMessages, steeringQueueIds],
+  );
+  async function steerQueuedCodex(queueId: string) {
+    if (!agent?.rollout) return;
+    setSteeringQueueIds((prev) => new Set(prev).add(queueId));
+    try {
+      await workspace.postJson("/api/session/queue/steer", {
+        host: agent.host,
+        sessionId: agent.rollout.id,
+        queueId,
+      });
+      workspace.setDialogueRefresh((value) => value + 1);
+    } catch (error) {
+      workspace.setActionNotice({
+        kind: "error",
+        text: (error as Error).message,
+      });
+    } finally {
+      setSteeringQueueIds((prev) => {
+        const next = new Set(prev);
+        next.delete(queueId);
+        return next;
+      });
+    }
+  }
+  async function cancelQueuedCodex(queueId: string) {
+    if (!agent?.rollout) return;
+    try {
+      await workspace.postJson("/api/session/queue/cancel", {
+        host: agent.host,
+        sessionId: agent.rollout.id,
+        queueId,
+      });
+    } catch (error) {
+      workspace.setActionNotice({
+        kind: "error",
+        text: (error as Error).message,
+      });
+    }
+  }
   async function stop() {
     if (!agent?.rollout || stopping) return;
     setStopping(true);
@@ -204,6 +260,16 @@ export function SessionConversation({
             ? workspace.pendingInstruction.sentAt
             : undefined
         }
+        optimisticPrompt={
+          workspace.pendingInstruction?.key === managementKey(agent) &&
+          workspace.pendingInstruction.prompt
+            ? {
+                text: workspace.pendingInstruction.prompt,
+                sentAt: workspace.pendingInstruction.sentAt,
+                sending: workspace.pendingInstruction.sending,
+              }
+            : null
+        }
         key={managementKey(agent)}
         events={dialogue?.events || []}
         host={agent.host}
@@ -237,20 +303,34 @@ export function SessionConversation({
             {stopping ? "正在停止…" : "停止生成"}
           </button>
         )}
+        {session && queuedMessages.length > 0 && (
+          <LiveMessageQueue
+            items={queuedMessages}
+            onSteer={(queueId) => void steerQueuedCodex(queueId)}
+            onCancel={(queueId) => void cancelQueuedCodex(queueId)}
+          />
+        )}
         <SessionComposer
           {...workspace}
           conversation
+          liveDelivery={liveDelivery}
+          deliveryMode={deliveryMode}
+          onDeliveryModeChange={setDeliveryMode}
           onCommand={name => { if (name === "stop") void stop(); else if (name === "compact") void workspace.compactSession(agent); }}
           controls={<ComposerControls workspace={workspace} />}
         />
         <p className="conversation-caption">
-          {session
-            ? tr("Enter 发送 · Shift + Enter 换行", "Enter to send · Shift + Enter for newline")
-            : agent.pane
-              ? tr("消息发送到当前终端 · Enter 发送", "Send to active terminal · Enter to send")
-              : workspace.selectedAgentIsExternalTerminal
-                ? tr("正在监控原终端会话 · 请在原终端输入", "Watching external terminal · Reply in original terminal")
-                : tr("恢复会话后即可继续对话", "Resume session to continue chatting")}
+          {liveDelivery
+            ? deliveryMode === "steer"
+              ? tr("Enter 立即引导 / Alt+M 切换模式 / Shift + Enter 换行", "Enter to steer now / Alt+M to toggle mode / Shift + Enter for newline")
+              : tr("Enter 加入队列 / Ctrl+Enter 或 Alt+M 立即引导 / Shift + Enter 换行", "Enter to queue / Ctrl+Enter or Alt+M to steer now / Shift + Enter for newline")
+            : session
+              ? tr("Enter 发送 / Shift + Enter 换行", "Enter to send / Shift + Enter for newline")
+              : agent.pane
+                ? tr("消息发送到当前终端 / Enter 发送", "Send to active terminal / Enter to send")
+                : workspace.selectedAgentIsExternalTerminal
+                  ? tr("正在监控原终端会话 / 请在原终端输入", "Watching external terminal / Reply in original terminal")
+                  : tr("恢复会话后即可继续对话", "Resume session to continue chatting")}
         </p>
       </div>
       <SubagentWorkflowDrawer

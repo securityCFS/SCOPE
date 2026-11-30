@@ -11,6 +11,7 @@ import type {
   Agent,
   InstructionAttachment,
   DialogueSnapshot,
+  PendingInstruction,
   RemoteDirectoryListing,
   Snapshot,
 } from "@/features/workspace/types";
@@ -532,21 +533,14 @@ export async function sendInstruction(
     ) => Promise<T & { error?: string | undefined }>;
     setInstructionDraft: Dispatch<SetStateAction<string>>;
     clearInstructionAttachments: () => void;
-    setPendingInstruction: Dispatch<
-      SetStateAction<{
-        key: string;
-        sentAt: number;
-        baselineAssistant: string;
-        baselineAssistantId?: string;
-        transport: "app-server" | "tmux";
-        target: string;
-      } | null>
-    >;
+    setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
   },
   agent: Agent,
+  options?: { deliveryMode?: "queue" | "steer" },
 ) {
   if (!agent.rollout) return;
   const key = managementKey(agent);
+  const prevDraft = instructionDraft;
   const text = instructionDraft.trim();
   if (!agent.pane && /^\/[\w:-]+(?:\s|$)/.test(text)) {
     setActionNotice({kind:"error",text:"请从 / 菜单选择网页命令；项目技能使用 $技能名，终端专用命令请在原终端执行。"});
@@ -566,10 +560,19 @@ export async function sendInstruction(
     return;
   }
   if (!text && !instructionAttachments.length) return;
+  const attachmentNames = instructionAttachments.map((item) => item.name).filter(Boolean);
+  const displayPreview = attachmentNames.length
+    ? text
+      ? `${text}\n[附件: ${attachmentNames.join(", ")}]`
+      : `[附件: ${attachmentNames.join(", ")}]`
+    : text;
+  const attachmentTokens = instructionAttachments.map((attachment) => ({
+    token: attachment.token,
+  }));
   const action = `instruct:${key}`;
   const signature = JSON.stringify({
     text,
-    attachments: instructionAttachments.map((attachment) => attachment.token),
+    attachments: attachmentTokens.map((attachment) => attachment.token),
   });
   const previousAttempt = instructionAttemptRef.current;
   const deliveryId =
@@ -578,11 +581,31 @@ export async function sendInstruction(
       : globalThis.crypto?.randomUUID?.() ||
         `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   instructionAttemptRef.current = { key, signature, deliveryId };
+  const isQueueMode = options?.deliveryMode === "queue";
+  const sentAt = Date.now();
   setBusyAction(action);
   setActionNotice(null);
+  // Instant mobile feedback: clear input and display user bubble before network roundtrip.
+  setInstructionDraft("");
+  clearInstructionAttachments();
+  if (!isQueueMode) {
+    setPendingInstruction({
+      key,
+      sentAt,
+      prompt: displayPreview,
+      sending: true,
+      baselineAssistant: agent.rollout.lastAssistant || "",
+      baselineAssistantId:
+        selectedDialogue?.events.findLast((event) => event.kind === "assistant")
+          ?.id || "",
+      transport: agent.pane ? "tmux" : "app-server",
+      target: agent.pane ? agent.pane.pane : "app-server",
+    });
+  }
   try {
     const result = await postJson<{
       transport: "app-server" | "tmux";
+      deliveryMode?: string;
       target?: string;
       acknowledged?: boolean;
       deduplicated?: boolean;
@@ -593,25 +616,34 @@ export async function sendInstruction(
       host: agent.host,
       sessionId: agent.rollout.id,
       prompt: text,
-      attachments: instructionAttachments.map((attachment) => ({
-        token: attachment.token,
-      })),
+      attachments: attachmentTokens,
       deliveryId,
+      ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
     });
     instructionAttemptRef.current = null;
-    setInstructionDraft((current) => (current.trim() === text ? "" : current));
-    clearInstructionAttachments();
-    setPendingInstruction({
-      key: managementKey(agent),
-      sentAt: Date.now(),
-      baselineAssistant: agent.rollout.lastAssistant || "",
-      baselineAssistantId:
-        selectedDialogue?.events.findLast((event) => event.kind === "assistant")
-          ?.id || "",
-      transport: result.transport,
-      target: result.target || result.transport,
-    });
+    if (result.deliveryMode !== "queue") {
+      setPendingInstruction({
+        key,
+        sentAt,
+        prompt: displayPreview,
+        sending: false,
+        baselineAssistant: agent.rollout.lastAssistant || "",
+        baselineAssistantId:
+          selectedDialogue?.events.findLast((event) => event.kind === "assistant")
+            ?.id || "",
+        transport: result.transport,
+        target: result.target || result.transport,
+      });
+    }
   } catch (error) {
+    if (!isQueueMode) {
+      setPendingInstruction((current) =>
+        current?.key === key && current.sentAt === sentAt ? null : current,
+      );
+    }
+    if (prevDraft) {
+      setInstructionDraft((current) => (current ? current : prevDraft));
+    }
     setActionNotice({ kind: "error", text: (error as Error).message });
   } finally {
     setBusyAction("");
