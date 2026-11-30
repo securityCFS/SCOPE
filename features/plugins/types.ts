@@ -36,12 +36,25 @@ export type PluginConversationPanelSlot = {
   icon?: string;
   action: string;
   description?: string;
+  live?: boolean;
+};
+
+export type PluginTopbarPanelSlot = {
+  pluginId: string;
+  pluginName: string;
+  id: string;
+  label: string;
+  icon?: string;
+  action: string;
+  description?: string;
+  live?: boolean;
 };
 
 export type PluginSlotsResponse = {
   protocolVersion: number;
   newSession: PluginNewSessionSlot[];
   conversationPanels: PluginConversationPanelSlot[];
+  topbarPanels: PluginTopbarPanelSlot[];
 };
 
 export type PluginPanelAction = {
@@ -56,6 +69,7 @@ export type PluginPanelItem = {
   id: string;
   title: string;
   subtitle?: string;
+  body?: string;
   badge?: string;
   badgeTone?: "neutral" | "accent" | "success" | "warning" | "danger";
   meta?: string;
@@ -103,10 +117,12 @@ export type PluginDescriptor = {
     slots?: {
       newSession?: Omit<PluginNewSessionSlot, "pluginId" | "pluginName">;
       conversationPanel?: Omit<PluginConversationPanelSlot, "pluginId" | "pluginName">;
+      topbarPanel?: Omit<PluginTopbarPanelSlot, "pluginId" | "pluginName">;
     };
   };
   enabled: boolean;
   revision: number;
   config: Record<string, string>;
+  configuredSecrets?: string[];
   status: { state: string; scannedAt: string | null; error: string | null };
 };

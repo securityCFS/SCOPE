@@ -1,11 +1,13 @@
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { createPluginEventsApi } from "./event-hub.mjs";
 
 /**
- * Capability-gated Bridge host services exposed to Protocol v2 plugins.
+ * Capability-gated Bridge host services exposed to Protocol v2 / v3 plugins.
  * Only capabilities explicitly declared in `manifest.capabilities` are mounted.
  */
-export function createPluginHostContext(manifest, services = {}) {
+export function createPluginHostContext(manifest, services = {}, options = {}) {
   const caps = new Set(Array.isArray(manifest?.capabilities) ? manifest.capabilities : []);
+  const protocolVersion = Number(manifest?.protocolVersion || 1);
   const host = {};
 
   if (caps.has("hosts:read") && typeof services.listHosts === "function") {
@@ -54,8 +56,41 @@ export function createPluginHostContext(manifest, services = {}) {
     };
   }
 
+  if (
+    protocolVersion >= 3 &&
+    caps.has("sessions:send") &&
+    typeof services.sendSession === "function"
+  ) {
+    host.sessions = {
+      ...(host.sessions || {}),
+      send: (request) => services.sendSession(request),
+    };
+  }
+
   if (host.sessions) {
     Object.freeze(host.sessions);
+  }
+
+  if (
+    protocolVersion >= 3 &&
+    caps.has("coordinator:read") &&
+    typeof services.readCoordinatorSnapshot === "function"
+  ) {
+    host.coordinator = Object.freeze({
+      snapshot: () => services.readCoordinatorSnapshot(),
+    });
+  }
+
+  if (
+    protocolVersion >= 3 &&
+    caps.has("events:publish") &&
+    services.registry?.eventHub
+  ) {
+    host.events = createPluginEventsApi(
+      services.registry.eventHub,
+      manifest.id,
+      options.isAlive,
+    );
   }
 
   if (caps.has("plugins:call") && services.registry) {

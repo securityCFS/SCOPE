@@ -3,8 +3,27 @@ import { jsonResponse, readJsonBody } from "../http.mjs";
 export function pluginRoutes(registry) {
   return async (request, response, url) => {
     if (url.pathname !== "/api/plugins" && !url.pathname.startsWith("/api/plugins/")) return false;
-    response.setHeader?.("Cache-Control", "no-store");
     try {
+      const eventMatch = /^\/api\/plugins\/([a-z0-9-]+)\/events$/.exec(url.pathname);
+      if (eventMatch) {
+        if (request.method !== "GET") {
+          response.setHeader?.("Cache-Control", "no-store");
+          jsonResponse(response, 405, { error: "不支持此操作" });
+          return true;
+        }
+        const [, id] = eventMatch;
+        const since =
+          url.searchParams.get("since") ??
+          request.headers?.["last-event-id"] ??
+          null;
+        const replay =
+          url.searchParams.get("replay") === "1" ||
+          url.searchParams.get("replay") === "true";
+        registry.subscribeEvents(id, request, response, { since, replay });
+        return true;
+      }
+
+      response.setHeader?.("Cache-Control", "no-store");
       if (url.pathname === "/api/plugins" && request.method === "GET") {
         jsonResponse(response, 200, registry.list());
         return true;
@@ -37,6 +56,7 @@ export function pluginRoutes(registry) {
         jsonResponse(response, 405, { error: "不支持此操作" });
       }
     } catch (error) {
+      response.setHeader?.("Cache-Control", "no-store");
       jsonResponse(response, error.statusCode || 400, { error: error.message });
     }
     return true;

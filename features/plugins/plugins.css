@@ -14,4 +14,10 @@
 .scope-plugin-import pre, .scope-plugin-result { padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); overflow: auto; font-size: 12px; max-height: 280px; }
 .scope-plugin-import [role="status"] { margin-left: 10px; font-size: 12px; }
 .scope-plugin-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.scope-plugin-secret-label { display: flex; align-items: center; gap: 8px; }
+.scope-plugin-secret-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--success, #2a8f6c); background: color-mix(in srgb, var(--success, #2a8f6c) 10%, transparent); }
+.scope-plugin-secret-badge.is-clearing { color: var(--amber, #d97706); background: color-mix(in srgb, var(--amber, #d97706) 10%, transparent); }
+.scope-plugin-secret-row { display: flex; align-items: center; gap: 8px; }
+.scope-plugin-secret-row input { flex: 1; min-width: 0; }
+.scope-plugin-secret-clear { flex-shrink: 0; white-space: nowrap; }
 @media (max-width: 600px) { .scope-plugin-card { padding: 14px; } .scope-plugin-card > header { gap: 8px; } }

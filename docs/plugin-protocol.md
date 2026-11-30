@@ -1,9 +1,9 @@
-# SCOPE Plugin Integration & Development Guide (Protocol v1 / v2)
+# SCOPE Plugin Integration & Development Guide (Protocol v1 / v2 / v3)
 
 [English](./plugin-protocol.md) | [简体中文](./plugin-protocol.zh-CN.md)
 
 > **SCOPE — One monitor for all agent sessions.**  
-> Extend SCOPE with opt-in Git Worktree isolation, cross-agent collaboration, cluster monitors, experiment trackers, GPU job inspectors, or team workflows without bloating the core codebase. Protocol v2 is 100% backward-compatible with v1.
+> Extend SCOPE with opt-in Git Worktree isolation, cross-agent collaboration, real-time meeting copilots (e.g., Feishu), cluster monitors, experiment trackers, GPU job inspectors, or team workflows without bloating the core codebase. Protocol v3 is 100% backward-compatible with v1 and v2.
 
 > **Security & Trust Boundary**: External plugins execute **in-process** inside the Bridge Node.js runtime with the same filesystem, network, and SSH privileges as SCOPE itself. `capabilities` and `permissions` in `scope-plugin.json` are declarative UI disclosures—**not a sandbox**. Only inspect, install, and enable plugin source code you trust.
 
@@ -119,15 +119,15 @@ Every external plugin directory must contain `scope-plugin.json` at its root plu
 
 | Field | Required | Validation Rule |
 | --- | --- | --- |
-| `protocolVersion` | Yes | Must be integer `1` |
-| `id` | Yes | Matches `/^[a-z][a-z0-9-]{1,63}$/` (2–64 chars). Cannot collide with built-in IDs (`aliyun-dlc`) |
+| `protocolVersion` | Yes | Integer `1`, `2`, or `3` |
+| `id` | Yes | Matches `/^[a-z][a-z0-9-]{1,63}$/` (2–64 chars). Cannot collide with built-in IDs (`aliyun-dlc`, `git-worktree`, `agent-collab`) |
 | `name`, `version`, `description` | Yes | Non-empty strings, max `1000` chars each |
 | `entry` | Yes | Must end with `.mjs` and appear in `files` |
 | `files` | Yes | Explicit list of `1–100` relative POSIX paths (`/`). Allowed extensions: `.mjs`, `.js`, `.json`, `.md`, `.css`, `.svg`. Must **not** include `scope-plugin.json` or `receipt.json` |
 | `capabilities` | Yes | Array of strings (each `<= 500` chars); may be `[]` |
 | `permissions` | Yes | Array of human-readable permission disclosure strings (each `<= 500` chars) shown in the UI card |
 | `settings` | Yes | Array of field descriptors (may be `[]`); unique `key` matching `/^[a-z][a-zA-Z0-9-]{0,63}$/` |
-| `settings[].type` | Yes | `"text"` or `"ssh-host"` (`ssh-host` adds host autocomplete from `~/.ssh/config` and validates `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`) |
+| `settings[].type` | Yes | v1: `"text"`, `"ssh-host"`; v2 adds `"boolean"`, `"select"`; v3 adds `"secret"` (write-only masked credential; hardcoded non-empty `default` is rejected) |
 | `settings[].label` | Yes | String label displayed in the UI form |
 | `settings[].default` | No | Optional default string value (max runtime value length: `4096`) |
 | `settings[].placeholder` | No | Optional input placeholder string |
@@ -204,7 +204,9 @@ export function apply(ctx) {
 
 | Member | Behavior |
 | --- | --- |
-| `ctx.config` | Validated settings object (`Record<string, string>`) matching `manifest.settings`. Re-created whenever the user saves new settings. |
+| `ctx.config` | Validated settings object (`Record<string, string>`) matching `manifest.settings` (includes stored plaintext values for `"secret"` fields at runtime while API responses stay redacted). Re-created whenever the user saves new settings. |
+| `ctx.dataDir` | Protocol v3+: plugin-scoped persistent state directory (`.scope/plugin-data/<id>/`) for storing local state such as meeting logs or bindings. |
+| `ctx.host` | Protocol v2+: capability-gated Bridge services mounted strictly according to `manifest.capabilities`. |
 | `ctx.action(id, handler)` | Registers `async (input) => jsonValue` for a declared `manifest.actions[].id`. **All** declared actions must be registered before `apply(ctx)` resolves, otherwise the plugin enters `error` state. |
 | `ctx.onDispose(fn)` | Registers a cleanup function (sync or async) called in reverse order on disable, settings reload, or Bridge shutdown. |
 
@@ -233,11 +235,13 @@ All plugin endpoints return `Cache-Control: no-store`.
 
 | Endpoint | Request Body | Success | Common Error Codes |
 | --- | --- | --- | --- |
-| `GET /api/plugins` | — | `200 { protocolVersion: 1, plugins: [...], loadErrors: [...] }` | — |
-| `GET /api/plugins/:id/config` | — | `200 { manifest, source, enabled, config, revision, status }` | `404` unknown plugin |
-| `POST /api/plugins/:id/config` | `{ enabled: boolean, config: {...}, revision: number }` | `200` updated descriptor with incremented `revision` | `400` validation error; `409` stale `revision` or action running |
+| `GET /api/plugins` | — | `200 { protocolVersion: 3, supportedProtocolVersions: [1, 2, 3], plugins: [...], loadErrors: [...] }` | — |
+| `GET /api/plugins/slots` | — | `200 { protocolVersion: 3, newSession: [...], conversationPanels: [...], topbarPanels: [...] }` | — |
+| `GET /api/plugins/:id/config` | — | `200 { manifest, source, enabled, config, configuredSecrets?, revision, status }` (`secret` fields redacted to `""`) | `404` unknown plugin |
+| `POST /api/plugins/:id/config` | `{ enabled: boolean, config: {...}, revision: number, clearSecrets?: string[] }` | `200` updated redacted descriptor with incremented `revision` | `400` validation error; `409` stale `revision` or action running |
 | `GET /api/plugins/:id/status` | — | `200 { state, result }` | `404` unknown plugin |
-| `POST /api/plugins/:id/actions/:action` | JSON object (`{}` default) | `200` (external plugin return value) / `202` (built-in async scan) | `404` unknown plugin/action; `409` plugin disabled, loading, or busy |
+| `GET /api/plugins/:id/events` | Query: `?since=<seq>&replay=1`; Header: `Last-Event-ID` | `200 text/event-stream` (SSE live events + 25s heartbeat) | `403` missing `events:publish`; `404` unknown plugin; `409` disabled/not ready; `429` too many subscribers |
+| `POST /api/plugins/:id/actions/:action` | JSON object (`{}` default) | `200` (external or Protocol v2+ plugin) / `202` (v1 built-in async scan) | `404` unknown plugin/action; `409` plugin disabled, loading, or busy |
 
 ---
 
@@ -276,6 +280,31 @@ Protocol v2 keeps zero third-party frontend JS execution and zero overhead when 
    scope plugin call agent-collab spawn-peer --host=@local --cwd=. --provider=codex --prompt="Independent review" --useWorktree=true
    scope plugin call agent-collab list-peers --host=@local
    ```
+
+### Protocol v3 Capabilities (Backward-Compatible with v1 / v2)
+
+Protocol v3 extends v2 for real-time streaming, credentialed integrations (such as Feishu Meeting Bots over WebSocket long connections), and continuous multi-turn agent orchestration while preserving zero third-party frontend JS execution and zero idle overhead:
+
+1. **Write-only secret settings (`settings[].type = "secret"`)**:
+   - Stored locally with `0600` permissions in `.scope/plugin-data/<id>/settings.json` (or `.scope/plugins/<id>.json`), exposed to plugin code via `ctx.config`, and **always redacted to `""`** in `GET /api/plugins` and `GET / POST /api/plugins/:id/config` responses (with `configuredSecrets: string[]` indicating which keys are set).
+   - Saving other fields with blank secret inputs preserves existing stored secrets; explicit removal uses `clearSecrets: string[]`.
+   - Manifests are forbidden from hardcoding non-empty `default` values on `secret` fields.
+2. **Real-time plugin event hub & SSE (`events:publish` + `GET /api/plugins/:id/events`)**:
+   - Declaring `"events:publish"` mounts `ctx.host.events`:
+     - `publish(eventName, data)` (bounded 100-event ring buffer, max 64 KB per event)
+     - `publishPanel(panelPayload)` (pushes a live `panel/v1` snapshot directly to open UI panels)
+     - `invalidate(detail)` (notifies open `live: true` UI panels to refresh via their declared `action`)
+     - `clear()` (clears buffered events)
+   - Subscribers connect to `GET /api/plugins/:id/events` with automatic `Last-Event-ID` / `?since=<seq>` replay and 25s heartbeats (zero timers when idle). Disabling, reconfiguring, or stopping a plugin resets its event buffer, closes active SSE streams, and blocks stale mount generations from publishing.
+3. **Continuous session delivery & cross-project context**:
+   - `sessions:send`: `ctx.host.sessions.send({ key?, host?, provider?, sessionId?, prompt, deliveryMode? })` sends follow-up turns (`turn`, `steer`, or `queue`) to existing Claude Code, Codex (`app-server`), or Antigravity sessions instead of spawning a fresh conversation each time.
+   - `sessions:read` also includes `lastAssistantText` alongside `summary` for clean reply extraction.
+   - `coordinator:read`: `ctx.host.coordinator.snapshot()` returns a bounded read-only cross-host snapshot (`generatedAt`, `projects`, `hosts`, GPUs, active sessions, and recent workbench tasks).
+4. **Global topbar slot (`slots.topbarPanel`), live declarative panels, and `ctx.dataDir`**:
+   - `slots.topbarPanel`: mounts a topbar trigger button visible workspace-wide (passing the active project's `host` and `cwd`), ideal for meeting copilots or global monitors not tied to a single conversation.
+   - Setting `live: true` on `slots.conversationPanel` or `slots.topbarPanel` (requires `protocolVersion: 3` and `"events:publish"`) automatically subscribes the declarative `panel/v1` modal to `/api/plugins/:id/events` and renders a live status indicator.
+   - `panel/v1` items now accept an optional `body` field for wrapped multi-line prose (transcripts, decision rationale) alongside monospace `code`.
+   - External v3 plugins receive `ctx.dataDir` pointing to `.scope/plugin-data/<id>/`.
 
 ### Bundled Opt-In Plugins (Disabled by Default in Settings → Plugins)
 

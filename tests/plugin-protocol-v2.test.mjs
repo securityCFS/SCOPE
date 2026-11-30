@@ -143,7 +143,7 @@ test("Protocol v2 external plugin gets capability-gated host context, parallel r
     new URL("http://localhost/api/plugins/slots"),
   );
   assert.equal(statusCode, 200);
-  assert.equal(body.protocolVersion, 2);
+  assert.equal(body.protocolVersion, 3);
   assert.equal(body.conversationPanels[0].pluginId, "v2-inspector");
 });
 

@@ -4,9 +4,10 @@ import { bridgeUrl } from "@/features/workspace/shared";
 import type { PluginSlotsResponse } from "./types";
 
 const EMPTY_SLOTS: PluginSlotsResponse = {
-  protocolVersion: 2,
+  protocolVersion: 3,
   newSession: [],
   conversationPanels: [],
+  topbarPanels: [],
 };
 
 export const PLUGINS_CHANGED_EVENT = "scope:plugins-changed";
@@ -38,10 +39,13 @@ export function usePluginSlots(): PluginSlotsResponse {
         const data = (await res.json()) as PluginSlotsResponse;
         if (!abort.signal.aborted && data && typeof data === "object") {
           setSlots({
-            protocolVersion: data.protocolVersion || 2,
+            protocolVersion: data.protocolVersion || 3,
             newSession: Array.isArray(data.newSession) ? data.newSession : [],
             conversationPanels: Array.isArray(data.conversationPanels)
               ? data.conversationPanels
+              : [],
+            topbarPanels: Array.isArray(data.topbarPanels)
+              ? data.topbarPanels
               : [],
           });
         }

@@ -53,6 +53,39 @@
   gap: 6px;
   flex-shrink: 0;
 }
+.plugin-panel-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.plugin-panel-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.plugin-panel-live.is-live {
+  color: var(--success, #2a8f6c);
+  border-color: color-mix(in srgb, var(--success, #2a8f6c) 40%, var(--line));
+  background: color-mix(in srgb, var(--success, #2a8f6c) 10%, transparent);
+}
+.plugin-panel-live.is-live .plugin-panel-live-dot {
+  background: var(--success, #2a8f6c);
+}
+.plugin-panel-live.is-offline {
+  color: var(--amber, #d97706);
+  border-color: color-mix(in srgb, var(--amber, #d97706) 40%, var(--line));
+}
+.plugin-panel-live.is-offline .plugin-panel-live-dot {
+  background: var(--amber, #d97706);
+}
 .monitor-shell[data-ui-theme] .plugin-panel-icon-btn,
 .plugin-panel-icon-btn {
   display: inline-grid;
@@ -215,6 +248,14 @@
 .plugin-item-btn.is-danger {
   color: var(--red, #e5484d);
   border-color: color-mix(in srgb, var(--red, #e5484d) 40%, var(--line));
+}
+.plugin-panel-body-text {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .plugin-panel-code-wrap {
   position: relative;
