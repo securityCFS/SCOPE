@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { PluginConfigStore } from "../config-store.mjs";
 import { createPluginHostContext } from "../host-services.mjs";
@@ -8,7 +9,17 @@ const REF_RE = /^[a-zA-Z0-9._/^~-]{1,120}$/;
 const MAX_DIFF_CHARS = 48_000;
 
 function normalizeSlashPath(value) {
-  return String(value || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  let resolved = raw;
+  if (process.platform === "win32" && /^[a-zA-Z]:[\\/]/.test(raw)) {
+    try {
+      resolved = realpathSync.native(raw);
+    } catch {
+      resolved = raw;
+    }
+  }
+  return resolved.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 function samePath(a, b) {
