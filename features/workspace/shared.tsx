@@ -125,6 +125,7 @@ export const emptySnapshot: Snapshot = {
     sessions: {},
     hostRuntimeConfigs: {},
     resourcePolicy: { prompt: "", updatedAt: null, version: 0 },
+    taskGroups: {},
   },
   appServer: {
     experimental: true,
@@ -226,6 +227,7 @@ export function hostRuntimeConfig(management: ManagementState, host: string) {
       updatePreCommand: "",
       yolo: true,
       residentSessionLimit: null,
+      defaultAgyProfile: "",
       updatedAt: null,
     }
   );

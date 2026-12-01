@@ -10,6 +10,7 @@ import {
   normalizeGpuUsageHistory,
 } from "./gpu-usage-history.mjs";
 import { archiveSessionCache } from "./session-cache-archive.mjs";
+import { normalizeTaskGroups } from "./session-handoff.mjs";
 
 export function normalizeHistoryIndex(parsed) {
   const normalized = {
@@ -97,6 +98,7 @@ export function createStatePersistence({
           updatedAt: parsed?.resourcePolicy?.updatedAt || null,
           version: Number(parsed?.resourcePolicy?.version) || 0,
         },
+        taskGroups: normalizeTaskGroups(parsed?.taskGroups),
       });
     } catch (error) {
       if (error?.code !== "ENOENT") {

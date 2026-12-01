@@ -12,8 +12,8 @@ import { normalizeAgyProfile } from "./native-models.mjs";
 
 /** Persistent CLI conversations. One durable spool job per turn; polling never launches work. */
 export class CliConversations {
-  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {} }) {
-    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters });
+  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null }) {
+    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
     this.sendRequests = new Map();
     this.controlRequests = new Map();
@@ -148,8 +148,12 @@ export class CliConversations {
     const localAdapter = this.localAdapterFor(host, provider);
     if (host === LOCAL_HOST && !this.allowLocal && !localAdapter) throw new Error("Claude / Antigravity 网页会话暂需选择远程设备；本机历史可浏览");
     if (!this.hostAvailable(host, provider)) throw new Error("设备当前离线");
+    const defaultProfile =
+      provider === "antigravity" && !session && !existing && typeof this.defaultAgyProfile === "function"
+        ? this.defaultAgyProfile(host)
+        : "";
     const agyProfile = provider === "antigravity"
-      ? normalizeAgyProfile(body.agyProfile ?? session?.agyProfile ?? existing?.profile ?? "")
+      ? normalizeAgyProfile(body.agyProfile ?? session?.agyProfile ?? existing?.profile ?? defaultProfile ?? "")
       : "";
     const cwd = workingDirectory(host, session?.cwd || existing?.cwd || body.cwd);
     const scopeKey = String(body.attachmentScope || body.key || "new-session");

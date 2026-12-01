@@ -151,6 +151,28 @@ export type SessionManagement = {
   };
 };
 
+export type TaskGroupSession = {
+  provider: "codex" | "claude" | "antigravity";
+  host: string;
+  sessionId: string;
+  key: string;
+  profile?: string;
+  title?: string;
+  roleLabel?: string;
+  addedAt: string;
+};
+
+export type TaskGroup = {
+  id: string;
+  title: string;
+  host: string;
+  cwd: string;
+  handoffPath?: string;
+  createdAt: string;
+  updatedAt: string;
+  sessions: TaskGroupSession[];
+};
+
 export type ManagementState = {
   operatorName: string;
   sessions: Record<string, SessionManagement>;
@@ -162,6 +184,7 @@ export type ManagementState = {
       updatePreCommand?: string;
       yolo: boolean;
       residentSessionLimit?: number | null;
+      defaultAgyProfile?: string;
       updatedAt: string | null;
     }
   >;
@@ -170,6 +193,7 @@ export type ManagementState = {
     updatedAt: string | null;
     version: number;
   };
+  taskGroups?: Record<string, TaskGroup>;
 };
 
 export type Pane = {
@@ -691,6 +715,7 @@ export type AntigravityAuthStatus = {
   defaultModel: string;
   useG1Credits: boolean;
   profile?: string;
+  activeProfile?: string;
   profiles?: AntigravityAuthStatus[];
   quota?: AccountQuota | null;
   quotaError?: string | null;

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import {
   historyContainsUserPrompt,
   historyContainsUserTurn,
@@ -44,8 +44,14 @@ import { QuotaInlineBadge } from "@/components/quota-meter";
 import { bridgeUrl, MarkdownBody } from "@/features/workspace/shared";
 import type {
   AccountQuota,
+  ManagementState,
   ProviderAuthStatusesResponse,
 } from "@/features/workspace/types";
+import {
+  TaskHandoffModal,
+  findTaskGroupForSession,
+  type HandoffTargetResult,
+} from "./TaskHandoffModal";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
 import { conversationRequest, type CatalogEntry } from "./use-session-catalog";
 
@@ -292,16 +298,28 @@ function NativeSubagentsPanel({
 
 export function NativeConversation({
   entry,
+  management,
   localCliSupported = false,
   localDesktopAgySupported = false,
+  candidateSessions = [],
   onChanged,
   onAccounts,
+  onSwitchSession,
 }: {
   entry: CatalogEntry;
+  management?: ManagementState;
   localCliSupported?: boolean;
   localDesktopAgySupported?: boolean;
+  candidateSessions?: Array<{
+    key: string;
+    sessionId: string;
+    provider: "codex" | "claude" | "antigravity";
+    title: string;
+    profile?: string;
+  }>;
   onChanged: () => void;
   onAccounts?: () => void;
+  onSwitchSession?: (target: HandoffTargetResult, isNew?: boolean) => void;
 }) {
   const [conversation, setConversation] = useState<Conversation | null>(null);
 
@@ -333,6 +351,7 @@ export function NativeConversation({
     entryKey: string;
     id: string | null;
   } | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const composer = useRef<HTMLFormElement>(null);
   const { tr } = useLocale();
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
@@ -837,6 +856,16 @@ export function NativeConversation({
   const providerQuota =
     providerQuotaState?.key === quotaScopeKey ? providerQuotaState.quota : null;
   const providerName = entry.provider === "claude" ? "Claude" : "Antigravity";
+  const taskGroup = useMemo(
+    () =>
+      findTaskGroupForSession(management, {
+        host: entry.host,
+        provider: entry.provider,
+        sessionId: resolvedSessionId || "",
+        key: entry.key,
+      }),
+    [management, entry.host, entry.provider, resolvedSessionId, entry.key],
+  );
   return (
     <section className="session-conversation native-conversation">
       <header className="conversation-header">
@@ -898,6 +927,24 @@ export function NativeConversation({
               title={entry.title}
               onChanged={onChanged}
             />
+            {entry.cwd && (
+              <button
+                type="button"
+                className="session-info-trigger"
+                onClick={() => setHandoffOpen(true)}
+                title={tr(
+                  "同任务换 Session 切上下文（Skill）或调度关联 Agent",
+                  "Switch session with context handoff or dispatch sibling task agents",
+                )}
+              >
+                <ArrowLeftRight size={14} />
+                <span>
+                  {taskGroup && taskGroup.sessions.length > 1
+                    ? tr(`任务协作 · ${taskGroup.sessions.length}`, `Task · ${taskGroup.sessions.length}`)
+                    : tr("换 Session / 协作", "Handoff / Agents")}
+                </span>
+              </button>
+            )}
             {subagentPrefs.showHeaderBadge &&
               canInspectSubagents &&
               totalSubagentsCount > 0 && (
@@ -1089,9 +1136,16 @@ export function NativeConversation({
           {subagentPrefs.showInlineCards &&
             (workingSubagentsCount > 0 ||
             (subagents.length > 0 &&
-              !nativeHistory.history?.messages?.some(
-                (m) => m.role === "subagent_group",
-              ))) && (
+              (() => {
+                const inlineIds = new Set(
+                  (nativeHistory.history?.messages || [])
+                    .filter((m) => m.role === "subagent_group")
+                    .flatMap((m) =>
+                      (m.subagents || []).map((s) => s.childId || s.agentId || s.id),
+                    ),
+                );
+                return inlineIds.size === 0 || subagents.length > inlineIds.size;
+              })())) && (
             <NativeSubagentsPanel
               subagents={
                 workingSubagentsCount > 0
@@ -1390,6 +1444,24 @@ export function NativeConversation({
         activeTypeName={claudeWorkflow.typeName}
         activeSpawnDepth={claudeWorkflow.spawnDepth}
         activeRole={claudeWorkflow.role}
+      />
+      <TaskHandoffModal
+        open={handoffOpen}
+        onClose={() => setHandoffOpen(false)}
+        source={{
+          host: entry.host,
+          cwd: entry.cwd,
+          provider: entry.provider,
+          sessionId: resolvedSessionId || "",
+          key: entry.key,
+          profile: activeAgyProfile,
+          title: entry.title,
+        }}
+        management={management}
+        localCliSupported={localCliSupported}
+        localDesktopAgySupported={localDesktopAgySupported}
+        candidateSessions={candidateSessions}
+        onSwitchSession={onSwitchSession}
       />
     </section>
   );

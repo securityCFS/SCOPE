@@ -22,6 +22,7 @@ export function authRoutes(context) {
       readJsonBody,
       readLocalAuthProfiles,
       runProfileWrite,
+      saveHostRuntimeConfig,
       snapshot,
       startAuthRestart,
     } = context();
@@ -233,6 +234,69 @@ export function authRoutes(context) {
       } catch (error) {
         jsonResponse(response, 502, {
           error: `切换账号失败：${error.message}`,
+        });
+      }
+      return true;
+    }
+
+    if (
+      url.pathname === "/api/auth/agy-profiles/activate" &&
+      request.method === "POST"
+    ) {
+      try {
+        const body = await readJsonBody(request);
+        const host = snapshot.hosts.find(
+          (candidate) => candidate.alias === body.host,
+        );
+        if (!host?.reachable) {
+          jsonResponse(response, 404, { error: "所选主机当前不可连接" });
+          return true;
+        }
+        const rawProfile =
+          body.profile === undefined || body.profile === null
+            ? ""
+            : String(body.profile).trim();
+        if (
+          rawProfile &&
+          (rawProfile === "." ||
+            rawProfile === ".." ||
+            !/^[a-zA-Z0-9._-]{1,64}$/.test(rawProfile))
+        ) {
+          jsonResponse(response, 400, { error: "Antigravity 账号配置名称无效" });
+          return true;
+        }
+        if (rawProfile) {
+          const statuses = await accountQuotas.readProviderAuthStatuses(host.alias);
+          const matched = (statuses?.antigravity?.profiles || []).find(
+            (item) => item?.profile === rawProfile,
+          );
+          if (!matched) {
+            jsonResponse(response, 404, {
+              error: `未在主机上检测到 Antigravity 独立账号配置：${rawProfile}`,
+            });
+            return true;
+          }
+        }
+        if (typeof saveHostRuntimeConfig !== "function") {
+          throw new Error("未配置主机运行时状态保存通道");
+        }
+        await saveHostRuntimeConfig(host.alias, {
+          defaultAgyProfile: rawProfile,
+        });
+        await auditLifecycle?.("host-default-agy-profile-selected", {
+          host: host.alias,
+          profile: rawProfile || "default",
+          existingSessionsUnchanged: true,
+        });
+        jsonResponse(response, 200, {
+          ok: true,
+          host: host.alias,
+          activeProfile: rawProfile,
+          restartRequired: false,
+        });
+      } catch (error) {
+        jsonResponse(response, 502, {
+          error: `切换 Antigravity 账号失败：${error.message}`,
         });
       }
       return true;

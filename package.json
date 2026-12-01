@@ -25,6 +25,7 @@
     "examples/",
     "lib/",
     "scripts/",
+    "skills/",
     "!**/__pycache__/**",
     "!**/*.pyc",
     "CHANGELOG.md",

@@ -5,7 +5,7 @@ import { nativeGuardCommand } from "./native-session-state.mjs";
 import { claudeInteractiveCommand } from "./claude-interactive.mjs";
 import { antigravityInteractiveCommand } from "./antigravity-interactive.mjs";
 
-export function remoteCliAdapter(runSsh, { hostPreLaunch } = {}) {
+export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = {}) {
   const script = readFile(new URL("./remote-job.py", import.meta.url), "utf8");
   async function call(host, payload) {
     const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -33,13 +33,25 @@ export function remoteCliAdapter(runSsh, { hostPreLaunch } = {}) {
         baseProvider.preLaunchCommand || hostPreLaunch?.(task.host) || "",
       ).trim();
       const effectiveProvider = { ...baseProvider, preLaunchCommand };
-      const effectiveTask =
-        Array.isArray(task.attachments) && task.attachments.length
-          ? {
-              ...task,
-              prompt: renderInstructionWithAttachments(task.prompt, task.attachments),
-            }
+      const resolvedAgyProfile =
+        task.provider === "antigravity"
+          ? task.agyProfile !== undefined
+            ? String(task.agyProfile || "").trim()
+            : !task.resumeSessionId
+              ? String(defaultAgyProfile?.(task.host) || "").trim()
+              : ""
+          : "";
+      const baseTask =
+        resolvedAgyProfile && task.agyProfile === undefined
+          ? { ...task, agyProfile: resolvedAgyProfile }
           : task;
+      const effectiveTask =
+        Array.isArray(baseTask.attachments) && baseTask.attachments.length
+          ? {
+              ...baseTask,
+              prompt: renderInstructionWithAttachments(baseTask.prompt, baseTask.attachments),
+            }
+          : baseTask;
       let command = effectiveTask.interactive
         ? await (effectiveTask.provider === "antigravity"
             ? antigravityInteractiveCommand(effectiveTask, effectiveProvider)

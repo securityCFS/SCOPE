@@ -852,7 +852,7 @@ export function createAccountQuotaService({
   }
 
   async function readProviderAuthStatuses(hostAlias, { force = false } = {}) {
-    return runCoalesced(`${hostAlias}:providers`, force, async () => {
+    const result = await runCoalesced(`${hostAlias}:providers`, force, async () => {
       const claudeCfg = providerSettings?.("claude", hostAlias) || {};
       const agyCfg = providerSettings?.("antigravity", hostAlias) || {};
       const claudeExe = claudeCfg.executable || "claude";
@@ -951,6 +951,19 @@ export function createAccountQuotaService({
         antigravity: normalizeProviderEntry(agyRaw),
       };
     });
+    const activeProfile = String(
+      hostRuntimeConfig?.(hostAlias)?.defaultAgyProfile || "",
+    ).trim();
+    if (result?.antigravity) {
+      return {
+        ...result,
+        antigravity: {
+          ...result.antigravity,
+          activeProfile,
+        },
+      };
+    }
+    return result;
   }
 
   return {

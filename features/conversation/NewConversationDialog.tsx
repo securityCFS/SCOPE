@@ -37,7 +37,9 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   const [nativeBusy, setNativeBusy] = useState(false);
   const [nativeModel, setNativeModel] = useState("");
   const [nativeEffort, setNativeEffort] = useState("");
-  const [agyProfile, setAgyProfile] = useState("");
+  const defaultHostAgyProfile =
+    hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "";
+  const [agyProfile, setAgyProfile] = useState(defaultHostAgyProfile);
   const [agyAuthCache, setAgyAuthCache] = useState<{
     host: string;
     auth: AntigravityAuthStatus | null;
@@ -222,7 +224,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
           </button>
         </header>
         <fieldset disabled={busy} className="new-conversation-fields">
-          <NewAgentChoice value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
+          <NewAgentChoice value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(next === "antigravity" ? (hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "") : ""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
           <ChoiceMenu
             label={tr("设备", "Device")}
             fieldLabel={tr("设备", "Device")}
@@ -250,7 +252,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
             onChange={(nextHost) => {
               const host = w.snapshot.hosts.find((item) => item.alias === nextHost);
               const runtime = hostRuntimeConfig(w.snapshot.management, nextHost);
-              setAgyProfile("");
+              setAgyProfile(runtime.defaultAgyProfile || "");
               setNativeModel("");
               setNativeEffort("");
               w.setNewTaskDraft((value) => ({
@@ -334,12 +336,15 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                   options={[
                     {
                       value: "",
-                      label: tr("默认账号 (agy)", "Default (agy)"),
+                      label: tr(
+                        `默认账号 (agy)${!defaultHostAgyProfile ? " · 当前启用" : ""}`,
+                        `Default (agy)${!defaultHostAgyProfile ? " · Active" : ""}`,
+                      ),
                       description: activeAgyAuth?.email || undefined,
                     },
                     ...extraAgyProfiles.map((p) => ({
                       value: p.profile || "",
-                      label: p.profile === "acc2" ? "acc2 (agy2)" : (p.profile || ""),
+                      label: `${p.profile === "acc2" ? "acc2 (agy2)" : (p.profile || "")}${defaultHostAgyProfile === p.profile ? tr(" · 当前启用", " · Active") : ""}`,
                       description: p.email || (p.loggedIn ? tr("已登录", "Signed in") : tr("未登录", "Signed out")),
                     })),
                   ]}

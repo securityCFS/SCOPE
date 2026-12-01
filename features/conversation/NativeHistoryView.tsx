@@ -406,22 +406,44 @@ export function NativeHistoryView({
                 <span>{message.title || tr("工具调用", "Tool calls")}</span>
               </summary>
               <div className="native-history-tool-list">
-                {message.toolCalls.map((call, callIdx) => (
-                  <div className="native-history-tool-item" key={`${call.name}:${callIdx}`}>
-                    <div className="native-history-tool-head">
-                      <strong>{call.name}</strong>
-                      {call.summary && <span>{call.summary}</span>}
+                {message.toolCalls.map((call, callIdx) => {
+                  const matchedSub =
+                    canInspectSubagent &&
+                    onInspectSubagent &&
+                    (call.name === "invoke_subagent" || call.name === "swarm")
+                      ? (history?.subagents || []).find((sub) => {
+                          const sum = (call.summary || "").toLowerCase();
+                          const role = (sub.role || "").toLowerCase();
+                          return Boolean(role && sum && (sum.includes(role) || role.includes(sum)));
+                        }) || null
+                      : null;
+                  return (
+                    <div className="native-history-tool-item" key={`${call.name}:${callIdx}`}>
+                      <div className="native-history-tool-head">
+                        <strong>{call.name}</strong>
+                        {call.summary && <span>{call.summary}</span>}
+                        {matchedSub && (
+                          <button
+                            type="button"
+                            className="agent-interaction-jump"
+                            onClick={() => onInspectSubagent?.(matchedSub)}
+                          >
+                            {tr("查看工作流", "Workflow")}
+                            <ChevronRight size={11} />
+                          </button>
+                        )}
+                      </div>
+                      {call.command && (
+                        <pre>
+                          <code>{call.command}</code>
+                        </pre>
+                      )}
+                      {call.argsText && call.argsText !== "{}" && (
+                        <pre>{call.argsText}</pre>
+                      )}
                     </div>
-                    {call.command && (
-                      <pre>
-                        <code>{call.command}</code>
-                      </pre>
-                    )}
-                    {call.argsText && call.argsText !== "{}" && (
-                      <pre>{call.argsText}</pre>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </details>
           ) : (

@@ -12,6 +12,7 @@ import { ResearchAssistant } from "@/features/workspace/ResearchAssistant";
 import { useSessionCatalog } from "@/features/conversation/use-session-catalog";
 import { useConversationLocation } from "@/features/conversation/use-conversation-location";
 import { NativeConversation } from "@/features/conversation/NativeConversation";
+import type { HandoffTargetResult } from "@/features/conversation/TaskHandoffModal";
 import { SessionConversation } from "@/features/conversation/SessionConversation";
 import { WorkspaceTools } from "@/features/conversation/WorkspaceTools";
 import { SubmissionDialog } from "@/features/workspace/SubmissionDialog";
@@ -190,6 +191,7 @@ function HomeShell() {
           <NativeConversation
             key={catalog.selected.key}
             entry={catalog.selected}
+            management={workspace.snapshot.management}
             localCliSupported={Boolean(
               workspace.snapshot.hosts.find((item) => item.alias === "@local")
                 ?.nativeCliSupported,
@@ -198,11 +200,59 @@ function HomeShell() {
               workspace.snapshot.hosts.find((item) => item.alias === "@local")
                 ?.localProviders?.antigravity,
             )}
+            candidateSessions={catalog.projects
+              .filter(
+                (p) =>
+                  p.host === catalog.selected?.host &&
+                  p.cwd === catalog.selected?.cwd,
+              )
+              .flatMap((p) =>
+                p.sessions.map((s) => ({
+                  key: s.id,
+                  sessionId: s.sessionId || "",
+                  provider: (s.provider || "codex") as "codex" | "claude" | "antigravity",
+                  title: s.title,
+                })),
+              )}
             onChanged={() => {
               void catalog.refresh();
             }}
             onAccounts={() => {
               workspace.openAccountProfiles(catalog.selected?.host);
+            }}
+            onSwitchSession={(target: HandoffTargetResult, isNew = false) => {
+              if (target.provider === "codex") {
+                catalog.clear();
+                workspace.setHostFilter(target.host);
+                workspace.setCwdFilter(target.cwd || "all");
+                if (isNew && target.sessionId) {
+                  workspace.setViewMode("agents");
+                  workspace.setSelectedAgentId(
+                    `app-server:${target.host}:${target.sessionId}`,
+                  );
+                  window.setTimeout(() => void workspace.refresh(), 800);
+                } else if (target.key) {
+                  void catalog.select(target.key);
+                }
+                return;
+              }
+              if (isNew) {
+                catalog.created({
+                  key: target.key,
+                  host: target.host,
+                  provider: target.provider,
+                  sessionId: target.sessionId || null,
+                  cwd: target.cwd,
+                  title: target.title || `${target.provider} 会话`,
+                  model: "",
+                  status: "running",
+                  updatedAt: Date.now(),
+                  managed: true,
+                  ...(target.profile ? { profile: target.profile } : {}),
+                });
+              } else {
+                void catalog.select(target.key);
+              }
             }}
           />
         ) : (
@@ -210,6 +260,62 @@ function HomeShell() {
             key={workspace.selectedAgentId || "empty"}
             workspace={navigationWorkspace}
             onTools={() => setToolsOpen(true)}
+            localCliSupported={Boolean(
+              workspace.snapshot.hosts.find((item) => item.alias === "@local")
+                ?.nativeCliSupported,
+            )}
+            localDesktopAgySupported={Boolean(
+              workspace.snapshot.hosts.find((item) => item.alias === "@local")
+                ?.localProviders?.antigravity,
+            )}
+            candidateSessions={catalog.projects
+              .filter(
+                (p) =>
+                  p.host === workspace.selectedAgent?.host &&
+                  p.cwd === workspace.selectedAgent?.cwd,
+              )
+              .flatMap((p) =>
+                p.sessions.map((s) => ({
+                  key: s.id,
+                  sessionId: s.sessionId || "",
+                  provider: (s.provider || "codex") as "codex" | "claude" | "antigravity",
+                  title: s.title,
+                })),
+              )}
+            onSwitchSession={(target: HandoffTargetResult, isNew = false) => {
+              if (target.provider === "codex") {
+                catalog.clear();
+                workspace.setHostFilter(target.host);
+                workspace.setCwdFilter(target.cwd || "all");
+                if (isNew && target.sessionId) {
+                  workspace.setViewMode("agents");
+                  workspace.setSelectedAgentId(
+                    `app-server:${target.host}:${target.sessionId}`,
+                  );
+                  window.setTimeout(() => void workspace.refresh(), 800);
+                } else if (target.key) {
+                  void catalog.select(target.key);
+                }
+                return;
+              }
+              if (isNew) {
+                catalog.created({
+                  key: target.key,
+                  host: target.host,
+                  provider: target.provider,
+                  sessionId: target.sessionId || null,
+                  cwd: target.cwd,
+                  title: target.title || `${target.provider} 会话`,
+                  model: "",
+                  status: "running",
+                  updatedAt: Date.now(),
+                  managed: true,
+                  ...(target.profile ? { profile: target.profile } : {}),
+                });
+              } else {
+                void catalog.select(target.key);
+              }
+            }}
             openSubagent={
               openCodexSubagent?.agentId === (workspace.selectedAgentId || "")
                 ? { open: true, id: openCodexSubagent.id }

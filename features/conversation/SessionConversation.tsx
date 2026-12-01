@@ -2,7 +2,7 @@
 import { hostLabel } from "@/lib/execution-host";
 import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
-import { Bot, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
+import { ArrowLeftRight, Bot, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
 import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
@@ -24,17 +24,36 @@ import type { WorkspaceController } from "@/features/workspace/use-workspace-con
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
 import { ConversationFeed } from "./ConversationFeed";
+import {
+  TaskHandoffModal,
+  findTaskGroupForSession,
+  type HandoffTargetResult,
+} from "./TaskHandoffModal";
 
 export function SessionConversation({
   workspace,
   onTools,
   openSubagent,
   onOpenSubagent,
+  localCliSupported = false,
+  localDesktopAgySupported = false,
+  candidateSessions = [],
+  onSwitchSession,
 }: {
   workspace: WorkspaceController;
   onTools: () => void;
   openSubagent?: { open: boolean; id: string | null };
   onOpenSubagent?: (next: { open: boolean; id: string | null } | null) => void;
+  localCliSupported?: boolean;
+  localDesktopAgySupported?: boolean;
+  candidateSessions?: Array<{
+    key: string;
+    sessionId: string;
+    provider: "codex" | "claude" | "antigravity";
+    title: string;
+    profile?: string;
+  }>;
+  onSwitchSession?: (target: HandoffTargetResult, isNew?: boolean) => void;
 }) {
   const { tr } = useLocale();
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
@@ -47,6 +66,7 @@ export function SessionConversation({
     open: boolean;
     id: string | null;
   } | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const {
     selectedAgent: agent,
     selectedDialogue: dialogue,
@@ -68,6 +88,21 @@ export function SessionConversation({
   const codexDrawerItems = useMemo(
     () => toCodexDrawerItems(subagents),
     [subagents],
+  );
+  const codexSessionKey = agent?.rollout?.id
+    ? JSON.stringify([agent.host, "codex", agent.rollout.id])
+    : "";
+  const taskGroup = useMemo(
+    () =>
+      agent
+        ? findTaskGroupForSession(workspace.snapshot.management, {
+            host: agent.host,
+            provider: "codex",
+            sessionId: agent.rollout?.id || "",
+            key: codexSessionKey,
+          })
+        : null,
+    [workspace.snapshot.management, agent, codexSessionKey],
   );
   const working =
     agent?.status === "working" ||
@@ -236,14 +271,28 @@ export function SessionConversation({
             cwd={agent.cwd}
             provider="codex"
             sessionId={agent.rollout?.id || ""}
-            sessionKey={
-              agent.rollout?.id
-                ? JSON.stringify([agent.host, "codex", agent.rollout.id])
-                : ""
-            }
+            sessionKey={codexSessionKey}
             title={agent.rollout?.firstUser || ""}
             onChanged={() => void workspace.refresh()}
           />
+          {agent.cwd && (
+            <button
+              type="button"
+              className="session-info-trigger"
+              onClick={() => setHandoffOpen(true)}
+              title={tr(
+                "同任务换 Session 切上下文（Skill）或调度关联 Agent",
+                "Switch session with context handoff or dispatch sibling task agents",
+              )}
+            >
+              <ArrowLeftRight size={14} />
+              <span>
+                {taskGroup && taskGroup.sessions.length > 1
+                  ? tr(`任务协作 · ${taskGroup.sessions.length}`, `Task · ${taskGroup.sessions.length}`)
+                  : tr("换 Session / 协作", "Handoff / Agents")}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             className="session-info-trigger"
@@ -358,6 +407,23 @@ export function SessionConversation({
           codexWorkflow.selected?.agentPath ||
           ""
         }
+      />
+      <TaskHandoffModal
+        open={handoffOpen}
+        onClose={() => setHandoffOpen(false)}
+        source={{
+          host: agent.host,
+          cwd: agent.cwd,
+          provider: "codex",
+          sessionId: agent.rollout?.id || "",
+          key: codexSessionKey,
+          title: workspace.selectedSummary?.theme || agent.title || agent.rollout?.firstUser || "",
+        }}
+        management={workspace.snapshot.management}
+        localCliSupported={localCliSupported}
+        localDesktopAgySupported={localDesktopAgySupported}
+        candidateSessions={candidateSessions}
+        onSwitchSession={onSwitchSession}
       />
     </section>
   );
