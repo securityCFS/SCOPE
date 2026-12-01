@@ -132,7 +132,7 @@ export function parseCliResult(provider, result) {
   );
   if (claudeFailed) {
     const classified = classifyClaudeError({
-      message: claudeErrors || claudeResultText,
+      message: claudeErrors || (value.is_error ? claudeResultText : ""),
       stopReason: value.stop_reason || "",
       stopDetails: value.stop_details || null,
       subtype: value.subtype || "",

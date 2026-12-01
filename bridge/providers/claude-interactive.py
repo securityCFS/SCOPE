@@ -36,6 +36,7 @@ result_value = None
 last_snapshot = None
 signal_stage = 0
 inflight = set()
+agent_task_ids = set()
 session_state = None
 last_assistant_error = None
 last_stream_error = None
@@ -118,7 +119,7 @@ def classify_claude_error(text="", api_error="", stop_reason="", stop_details=No
         code, summary = "claude_billing_error", "Claude 订阅权限不足或余额耗尽，请检查订阅计划与账单状态。"
     elif api_err == "authentication_failed" or http_status == 401 or re.search(r"authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|invalid\s+x-api-key|not\s+logged\s+in|please\s+run\s+(?:`?/login`?|`?claude\s+auth\s+login`?)|token\s+expired|unauthorized|failed\s+to\s+refresh\s+(?:oauth\s+)?token", combined, re.I):
         code, summary = "claude_auth_error", "Claude 登录凭据已失效或认证被拒 (401)，请在主机终端重新执行 claude auth login，或检查是否残留无效 ANTHROPIC_API_KEY。"
-    elif api_err == "rate_limit" or http_status == 429 or rl.get("status") == "rejected" or rl.get("overageStatus") == "rejected" or re.search(r"rate_limit_error|rate[_\s]+limit(?:ed)?|too\s+many\s+requests|you'?ve\s+hit\s+your\s+limit|usage\s+limit\s+reached|extra\s+usage\s+(?:is\s+)?(?:required|not\s+enabled|disabled|limit)|overage\s+disabled|session\s+limit\s+reached|weekly\s+limit\s+reached", combined, re.I):
+    elif api_err == "rate_limit" or http_status == 429 or (rl.get("status") == "rejected" and not rl.get("isUsingOverage")) or re.search(r"rate_limit_error|rate[_\s]+limit(?:ed)?|too\s+many\s+requests|you'?ve\s+hit\s+your\s+limit|usage\s+limit\s+reached|extra\s+usage\s+(?:is\s+)?(?:required|not\s+enabled|disabled|limit)|overage\s+disabled|session\s+limit\s+reached|weekly\s+limit\s+reached", combined, re.I):
         reset_hint = f"（预计重置：{reset_label}）" if reset_label else ""
         code, summary = "claude_rate_limit", f"触发 Claude 额度上限或频率限制{reset_hint}，请在「账号管理」查看 /usage 重置时间后重试。"
     elif http_status == 403 or re.search(r"request\s+not\s+allowed|\"type\"\s*:\s*\"forbidden\"|permission_error|cf-mitigated|attention\s+required!\s*\|\s*cloudflare|just\s+a\s+moment\.\.\.|verify\s+you\s+are\s+human|unsupported\s+(?:country|region|location)|not\s+available\s+in\s+your\s+(?:country|region)|third[- ]party\s+(?:client|app|harness).*?(?:blocked|not\s+allowed)|security\s+verification|access\s+denied\s+by\s+(?:waf|policy|risk)|failed\s+to\s+fetch\s+user\s+roles.*403", combined, re.I):
@@ -193,10 +194,23 @@ def event(kind, **data):
     state["events"].append({"kind": kind, "at": int(time.time() * 1000), **data})
 
 def upsert_notice(subtype, text, **extra):
-    if state["events"] and state["events"][-1].get("kind") == "system_notice" and state["events"][-1].get("subtype") == subtype:
-        state["events"][-1].update({"at": int(time.time() * 1000), "text": text, **extra})
-    else:
-        event("system_notice", subtype=subtype, text=text, **extra)
+    now_ms = int(time.time() * 1000)
+    # Deduplicate by subtype within the current turn (since the last user message) so notices never spam between tool calls.
+    for ev in reversed(state["events"]):
+        if ev.get("kind") == "user":
+            break
+        if ev.get("kind") == "system_notice" and ev.get("subtype") == subtype:
+            ev.update({"at": now_ms, "text": text, **extra})
+            return
+    event("system_notice", subtype=subtype, text=text, **extra)
+
+def clear_transient_notices(subtypes):
+    for i in range(len(state["events"]) - 1, -1, -1):
+        ev = state["events"][i]
+        if ev.get("kind") == "user":
+            break
+        if ev.get("kind") == "system_notice" and ev.get("subtype") in subtypes:
+            state["events"].pop(i)
 
 def send(value):
     child.stdin.write((json.dumps(value) + "\n").encode())
@@ -313,19 +327,21 @@ def frame(value):
             notice_text = f"Claude 接口异常自动重试（{prefix}）：{err_txt[:220]}" if prefix else f"Claude 接口异常：{err_txt[:260]}"
             upsert_notice("api_retry", notice_text, detail=err_txt[:1000])
         elif subtype == "task_started" and value.get("task_type") in ("local_agent", "local_workflow"):
-            inflight.add(task_id)
+            if task_id:
+                inflight.add(task_id)
+                agent_task_ids.add(task_id)
             tool_id = value.get("tool_use_id")
             entry = find_subagent(task_id=task_id, tool_id=tool_id, promote=True)
             if entry is None:
                 entry = {
                     "id": str(tool_id or task_id),
                     "toolUseId": str(tool_id) if tool_id else "",
-                    "taskId": str(task_id),
+                    "taskId": str(task_id or ""),
                     "role": str(value.get("description") or "后台子代理")[:120],
                     "typeName": str(value.get("task_type") or "agent")[:60],
                     "background": True,
                     "status": "working",
-                    "lastAction": "后台运行中",
+                    "lastAction": "运行中",
                     "updatedAt": now_ms,
                     "hasWorkflow": True,
                     "steps": [],
@@ -333,27 +349,29 @@ def frame(value):
                 }
                 subagents[entry["id"]] = entry
             else:
-                entry["taskId"] = str(task_id)
+                if task_id:
+                    entry["taskId"] = str(task_id)
                 if tool_id and not entry.get("toolUseId"):
                     entry["toolUseId"] = str(tool_id)
-                entry["background"] = True
                 entry["status"] = "working"
                 entry["updatedAt"] = now_ms
         elif subtype in ("task_progress", "task_updated"):
             patch_status = value.get("patch", {}).get("status") if isinstance(value.get("patch"), dict) else None
-            if subtype == "task_updated" and patch_status in ("completed", "failed", "stopped"):
-                inflight.discard(task_id)
+            if subtype == "task_updated" and patch_status in ("completed", "failed", "stopped", "killed"):
+                if task_id:
+                    inflight.discard(task_id)
             entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
             if entry is not None:
                 action = value.get("last_tool_name") or value.get("description") or patch_status
                 if action: entry["lastAction"] = str(action)[:120]
-                if patch_status in ("completed", "failed", "stopped"):
-                    entry["status"] = patch_status
+                if patch_status in ("completed", "failed", "stopped", "killed"):
+                    entry["status"] = "stopped" if patch_status == "killed" else patch_status
                 entry["updatedAt"] = now_ms
         elif subtype == "task_notification":
-            inflight.discard(task_id)
+            if task_id:
+                inflight.discard(task_id)
             entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
-            if entry is None and task_id:
+            if entry is None and task_id and task_id in agent_task_ids:
                 entry = {
                     "id": str(task_id),
                     "taskId": str(task_id),
@@ -367,7 +385,7 @@ def frame(value):
                 subagents[entry["id"]] = entry
             if entry is not None:
                 done_status = value.get("status")
-                entry["status"] = done_status if done_status in ("completed", "failed", "stopped") else "completed"
+                entry["status"] = "stopped" if done_status == "killed" else (done_status if done_status in ("completed", "failed", "stopped") else "completed")
                 entry["lastAction"] = str(value.get("summary") or "已完成")[:120]
                 entry["updatedAt"] = now_ms
     elif kind == "rate_limit_event":
@@ -376,16 +394,29 @@ def frame(value):
         rl_status = str(info.get("status") or "").lower()
         ov_status = str(info.get("overageStatus") or "").lower()
         rl_type = str(info.get("rateLimitType") or "")
+        using_overage = bool(info.get("isUsingOverage")) or ov_status in ("allowed", "allowed_warning")
         reset_label = _format_reset_ts(info.get("resetsAt") or info.get("resets_at"))
-        if rl_status == "rejected" or ov_status == "rejected":
+        # Only the primary window `status == "rejected"` (without active overage) means the request is rate-limited.
+        # `overageStatus == "rejected"` (e.g. org_level_disabled) is normal on every request while `status == "allowed"`.
+        if rl_status == "rejected" and not using_overage:
             last_rate_limit_rejection = info
-            reason = str(info.get("overageDisabledReason") or rl_type or "rate_limit")
+            reason = rl_type or "rate_limit"
+            ov_reason = str(info.get("overageDisabledReason") or "").strip()
+            ov_note = f"，Extra Usage 未启用：{ov_reason}" if ov_reason else ""
             hint = f"（预计重置：{reset_label}）" if reset_label else ""
-            upsert_notice("rate_limit", f"Claude 配额或频率已触顶（{reason}）{hint}", code="claude_rate_limit")
+            upsert_notice("rate_limit", f"Claude 配额或频率已触顶（{reason}{ov_note}）{hint}", code="claude_rate_limit")
+        elif rl_status == "rejected" and using_overage:
+            upsert_notice("rate_limit_overage", "当前订阅窗口已用尽，正在使用 Extra Usage 计费继续执行。")
         elif rl_status == "allowed_warning":
             util = info.get("utilization")
+            if not isinstance(util, (int, float)) and isinstance(info.get("unifiedWindows"), dict):
+                vals = [w.get("utilization") for w in info["unifiedWindows"].values() if isinstance(w, dict) and isinstance(w.get("utilization"), (int, float))]
+                util = max(vals) if vals else None
             pct = f"（已用 {round(float(util) * 100)}%）" if isinstance(util, (int, float)) else ""
             upsert_notice("rate_limit_warning", f"Claude 配额预警{pct}，请注意控制并发与上下文体积。")
+        elif rl_status == "allowed":
+            last_rate_limit_rejection = None
+            clear_transient_notices({"rate_limit"})
     if kind in ("assistant", "stream_event") and value.get("parent_tool_use_id") is None:
         finished = False
     if kind == "control_response" and value.get("response", {}).get("request_id") == "scope-init":
@@ -422,7 +453,9 @@ def frame(value):
                 entry["hasWorkflow"] = True
             return
         etype = data.get("type")
-        if etype == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
+        if etype == "message_start":
+            last_system_error = ""
+        elif etype == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
             partial += data["delta"].get("text", "")
         elif etype == "error":
             err_txt = _stringify(data.get("error") or data)
@@ -430,8 +463,9 @@ def frame(value):
             upsert_notice("stream_error", f"Claude 流式接口返回错误：{err_txt[:240]}", detail=err_txt[:1000])
         elif etype == "message_delta":
             delta = data.get("delta") if isinstance(data.get("delta"), dict) else {}
-            if delta.get("stop_reason") == "refusal" or delta.get("stop_details"):
-                last_stream_error = {"stop_reason": delta.get("stop_reason"), "stop_details": delta.get("stop_details")}
+            sd = delta.get("stop_details")
+            if delta.get("stop_reason") == "refusal" or (isinstance(sd, dict) and sd.get("type") == "refusal"):
+                last_stream_error = {"stop_reason": delta.get("stop_reason"), "stop_details": sd}
     elif kind == "assistant":
         parent_id = value.get("parent_tool_use_id")
         msg = value.get("message") if isinstance(value.get("message"), dict) else {}
@@ -481,10 +515,7 @@ def frame(value):
                     elif btype == "text":
                         tval = str(block.get("text") or "").strip()
                         if tval:
-                            if sub_is_err:
-                                entry["status"] = "failed"
-                                entry["lastAction"] = "触发风控或 API 错误"
-                            elif not entry.get("lastAction"):
+                            if not sub_is_err and not entry.get("lastAction"):
                                 entry["lastAction"] = "生成回复中"
                             append_subagent_step(entry, {
                                 "id": f"live-asst-{now_ms}-{len(entry.get('steps', []))}",
@@ -504,16 +535,16 @@ def frame(value):
         content_blocks = msg.get("content", []) if isinstance(msg.get("content"), list) else []
         text_chunks = [str(b.get("text") or "") for b in content_blocks if isinstance(b, dict) and b.get("type") == "text"]
         joined_text = "\n".join(c for c in text_chunks if c.strip()).strip()
-        is_error_frame = bool(api_err or is_api_err or is_synthetic or stop_reason == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal"))
+        is_error_frame = bool(api_err or is_api_err or stop_reason == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal"))
         if is_error_frame:
             last_assistant_error = {
                 "api_error": api_err,
-                "is_api_error": is_api_err or is_synthetic,
+                "is_api_error": is_api_err,
                 "stop_reason": stop_reason,
                 "stop_details": stop_details,
                 "text": joined_text,
             }
-            if api_err or is_api_err or is_synthetic:
+            if api_err or is_api_err:
                 # Synthetic API error frames are surfaced via structured turn error instead of normal assistant prose.
                 for block in content_blocks:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -522,6 +553,15 @@ def frame(value):
                             tool_input = {"preview": json.dumps(tool_input, ensure_ascii=False)[:60000], "truncated": True}
                         event("tool", id=block.get("id"), name=block.get("name"), input=tool_input)
                 return
+        else:
+            if is_synthetic and not any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content_blocks):
+                # Non-error <synthetic> placeholders (e.g. "No response requested.") should not be treated as errors or prose.
+                return
+            # A healthy assistant frame means any prior transient retry/error recovered.
+            last_assistant_error = None
+            last_stream_error = None
+            last_system_error = ""
+            clear_transient_notices({"api_retry", "stream_error"})
         for block in content_blocks:
             if not isinstance(block, dict):
                 continue
@@ -588,7 +628,7 @@ def frame(value):
                         subagents[tid] = pending_subagents.pop(tid)
                 if tid and tid in subagents:
                     entry = subagents[tid]
-                    if "Async agent launched" in text_val or (entry.get("taskId") and entry["taskId"] in inflight):
+                    if "Async agent launched" in text_val or (entry.get("background") and entry.get("taskId") and entry["taskId"] in inflight):
                         entry["background"] = True
                         entry["lastAction"] = "后台运行中"
                         entry["updatedAt"] = now_ms
@@ -613,21 +653,29 @@ def frame(value):
         denials = value.get("permission_denials") if isinstance(value.get("permission_denials"), list) else []
         aerr = last_assistant_error or {}
         serr = last_stream_error or {}
-        stop_reason = _stringify(value.get("stop_reason") or aerr.get("stop_reason") or serr.get("stop_reason"))
-        stop_details = value.get("stop_details") or aerr.get("stop_details") or serr.get("stop_details")
+        result_stop_reason = _stringify(value.get("stop_reason"))
+        result_stop_details = value.get("stop_details")
+        stop_reason = result_stop_reason or _stringify(aerr.get("stop_reason") or serr.get("stop_reason"))
+        stop_details = result_stop_details or aerr.get("stop_details") or serr.get("stop_details")
         api_error = _stringify(aerr.get("api_error"))
-        has_api_or_refusal = bool(
+        # The `result` frame is authoritative: transient mid-turn retries/rate_limit_events never fail a succeeded turn.
+        is_result_failure = bool(
             value.get("is_error")
             or subtype.startswith("error_")
-            or stop_reason.lower() == "refusal"
-            or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal")
-            or bool(denials)
-            or bool(api_error)
-            or bool(aerr.get("is_api_error"))
-            or bool(last_rate_limit_rejection)
+            or result_stop_reason.lower() == "refusal"
+            or (isinstance(result_stop_details, dict) and result_stop_details.get("type") == "refusal")
         )
-        if has_api_or_refusal:
-            raw_text = "\n".join(p for p in (errs_text, res_text, aerr.get("text") or "", serr.get("text") or "", last_system_error) if p)
+        if is_result_failure:
+            # Only feed `res_text` to error regex classification when `is_error` is true and no structured errors exist,
+            # so normal answer prose on `error_max_turns` never false-matches auth/risk/rate-limit patterns.
+            structured_text_parts = [
+                errs_text,
+                aerr.get("text") or "",
+                serr.get("text") or "",
+                (res_text if value.get("is_error") else ""),
+                (last_system_error if not (errs_text or aerr.get("text")) else ""),
+            ]
+            raw_text = "\n".join(p for p in structured_text_parts if p)
             code, summary, detail = classify_claude_error(
                 text=raw_text,
                 api_error=api_error,
@@ -640,8 +688,6 @@ def frame(value):
             state["errorCode"] = code
             state["error"] = summary
             state["errorDetail"] = detail
-            # Keep assistant prose when Claude produced real content before refusal/permission denial/max turns;
-            # drop pure API error strings so they are not duplicated above the error card.
             if code in ("permission_required", "claude_classifier_blocked", "claude_policy_refusal", "claude_execution_error") and res_text and not re.match(r"^(?:API\s+Error:|\[ede_diagnostic\])", res_text, re.I):
                 state["text"] = res_text[-120000:]
             else:
@@ -653,6 +699,9 @@ def frame(value):
             state["errorCode"] = None
             state["errorDetail"] = None
             turn_failed = False
+            if denials:
+                code, summary, detail = classify_claude_error(denials=denials)
+                upsert_notice("permission_denial", summary, code=code, detail=detail[:1000])
         finished = True
 
 args = [config["executable"], "-p", "--input-format", "stream-json", "--output-format", "stream-json",

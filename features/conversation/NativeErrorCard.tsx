@@ -107,13 +107,20 @@ export function NativeErrorCard({
     );
   }
 
+  const effectiveRateLimit =
+    rateLimit &&
+    rateLimit.status === "rejected" &&
+    !rateLimit.isUsingOverage
+      ? rateLimit
+      : null;
+
   const info = classifyClaudeError({
     message: error || "",
     rawError: errorDetail || "",
     errorCode: errorCode || "",
     stopReason: stopReason || "",
     stopDetails: stopDetails || null,
-    rateLimitInfo: rateLimit || null,
+    rateLimitInfo: effectiveRateLimit,
   });
 
   const isEn = locale.startsWith("en");
