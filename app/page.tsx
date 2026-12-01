@@ -194,6 +194,10 @@ function HomeShell() {
               workspace.snapshot.hosts.find((item) => item.alias === "@local")
                 ?.nativeCliSupported,
             )}
+            localDesktopAgySupported={Boolean(
+              workspace.snapshot.hosts.find((item) => item.alias === "@local")
+                ?.localProviders?.antigravity,
+            )}
             onChanged={() => {
               void catalog.refresh();
             }}

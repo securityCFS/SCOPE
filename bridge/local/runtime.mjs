@@ -44,20 +44,36 @@ async function ready(url) {
 export class LocalCodexRuntime {
   constructor(
     stateDir,
-    { defaultCwd = process.cwd(), executable = resolveCodexExecutable() } = {},
+    {
+      defaultCwd = process.cwd(),
+      executable = resolveCodexExecutable(),
+      localAntigravityAvailable = null,
+    } = {},
   ) {
     this.directory = path.join(stateDir, "local-codex");
     this.executable = executable;
     this.defaultCwd = defaultCwd;
+    this.localAntigravityAvailable = localAntigravityAvailable;
   }
   host() {
+    const nativeCliSupported = process.platform !== "win32";
+    const localAntigravity = Boolean(
+      typeof this.localAntigravityAvailable === "function"
+        ? this.localAntigravityAvailable()
+        : this.localAntigravityAvailable,
+    );
     return {
       alias: LOCAL_HOST,
       label: "本机",
       kind: "local",
       defaultCwd: this.defaultCwd,
       reachable: !!this.executable,
-      nativeCliSupported: process.platform !== "win32",
+      nativeCliSupported,
+      localProviders: {
+        codex: !!this.executable,
+        claude: nativeCliSupported,
+        antigravity: nativeCliSupported || localAntigravity,
+      },
       hostname: os.hostname(),
       latencyMs: 0,
       error: this.executable

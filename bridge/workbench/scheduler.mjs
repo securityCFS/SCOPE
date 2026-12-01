@@ -8,7 +8,7 @@ export const HELD_STATES = new Set([
   "waiting",
   "unknown",
 ]);
-export function validateTask(value) {
+export function validateTask(value, { allowedLocalProviders = ["codex"] } = {}) {
   if (!value || typeof value !== "object") throw new Error("任务不能为空");
   const text = (key, max) => {
     if (
@@ -22,7 +22,12 @@ export function validateTask(value) {
   };
   const provider = text("provider", 20);
   const host = text("host", 200);
-  if (host === LOCAL_HOST && provider !== "codex") throw new Error("本机目前支持 Codex；其他 Agent 请选择远端设备");
+  if (host === LOCAL_HOST && !allowedLocalProviders.includes(provider)) {
+    const supported = allowedLocalProviders
+      .map((id) => PROVIDERS[id]?.name || id)
+      .join(" / ");
+    throw new Error(`本机目前支持 ${supported}；其他 Agent 请选择远端设备`);
+  }
   if (!Object.hasOwn(PROVIDERS, provider)) throw new Error("未知 Agent 类型");
   const attachments = normalizeTurnAttachments(value.attachments);
   let prompt;

@@ -1,4 +1,5 @@
 import { type ProjectEntry } from "@/components/project-sidebar";
+import { readJsonResponse, readJsonResponseSafe } from "@/lib/http-json";
 import {
   MAX_INSTRUCTION_ATTACHMENTS,
   MAX_INSTRUCTION_ATTACHMENTS_TOTAL_BYTES,
@@ -133,9 +134,9 @@ export async function browseNewTaskDirectory(
       )}&path=${encodeURIComponent(requestedPath)}`),
       { cache: "no-store" },
     );
-    const listing = (await response.json()) as RemoteDirectoryListing & {
-      error?: string;
-    };
+    const listing = await readJsonResponse<
+      RemoteDirectoryListing & { error?: string }
+    >(response);
     if (!response.ok) {
       throw new Error(listing.error || `HTTP ${response.status}`);
     }
@@ -459,7 +460,7 @@ export async function uploadInstructionFiles(
           body: file,
         },
       );
-      const result = (await response.json().catch(() => ({}))) as {
+      const result = await readJsonResponseSafe<{
         error?: string;
         attachment?: {
           token: string;
@@ -469,7 +470,7 @@ export async function uploadInstructionFiles(
           size: number;
           remotePath: string;
         };
-      };
+      }>(response, {});
       if (!response.ok || !result.attachment) {
         throw new Error(result.error || `HTTP ${response.status}`);
       }
@@ -525,6 +526,7 @@ export async function sendInstruction(
       key: string;
       signature: string;
       deliveryId: string;
+      inFlight?: boolean;
     } | null>;
     setBusyAction: Dispatch<SetStateAction<string>>;
     postJson: <T>(
@@ -539,6 +541,7 @@ export async function sendInstruction(
   options?: { deliveryMode?: "queue" | "steer" },
 ) {
   if (!agent.rollout) return;
+  if (instructionAttemptRef.current?.inFlight) return;
   const key = managementKey(agent);
   const prevDraft = instructionDraft;
   const text = instructionDraft.trim();
@@ -580,7 +583,7 @@ export async function sendInstruction(
       ? previousAttempt.deliveryId
       : globalThis.crypto?.randomUUID?.() ||
         `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  instructionAttemptRef.current = { key, signature, deliveryId };
+  instructionAttemptRef.current = { key, signature, deliveryId, inFlight: true };
   const isQueueMode = options?.deliveryMode === "queue";
   const sentAt = Date.now();
   setBusyAction(action);
@@ -636,6 +639,12 @@ export async function sendInstruction(
       });
     }
   } catch (error) {
+    if (instructionAttemptRef.current?.deliveryId === deliveryId) {
+      instructionAttemptRef.current = {
+        ...instructionAttemptRef.current,
+        inFlight: false,
+      };
+    }
     if (!isQueueMode) {
       setPendingInstruction((current) =>
         current?.key === key && current.sentAt === sentAt ? null : current,

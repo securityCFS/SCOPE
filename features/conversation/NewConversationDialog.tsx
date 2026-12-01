@@ -8,6 +8,7 @@ import type { WorkspaceController } from "@/features/workspace/use-workspace-con
 import { DirectoryPicker } from "./DirectoryPicker";
 import { NewSessionSettings } from "./NewSessionSettings";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
+import { readJsonResponse } from "@/lib/http-json";
 
 import { NativeModelControl } from "./NativeModelControl";
 import { NativePermissionControl, type NativePermission } from "./NativePermissionControl";
@@ -46,13 +47,20 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   const { newSession: newSessionSlots } = usePluginSlots();
   const [slotEnabled, setSlotEnabled] = useState<Record<string, boolean>>({});
   const [slotFields, setSlotFields] = useState<Record<string, Record<string, string>>>({});
-  const localCliSupported = Boolean(
-    w.snapshot.hosts.find((item) => item.alias === LOCAL_HOST)?.nativeCliSupported,
+  const localHostEntry = w.snapshot.hosts.find(
+    (item) => item.alias === LOCAL_HOST,
   );
+  const localProviderSupported =
+    provider === "codex"
+      ? Boolean(localHostEntry?.reachable)
+      : Boolean(
+          localHostEntry?.localProviders?.[provider] ??
+            localHostEntry?.nativeCliSupported,
+        );
   const hostBlockedForCli =
     provider !== "codex" &&
     w.newTaskDraft.host === LOCAL_HOST &&
-    !localCliSupported;
+    !localProviderSupported;
   const activeAgyAuth =
     agyAuthCache?.host === w.newTaskDraft.host ? agyAuthCache.auth : null;
   const extraAgyProfiles = activeAgyAuth?.profiles || [];
@@ -68,7 +76,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
     })
       .then(async (res) => {
         if (!res.ok) return;
-        const data = (await res.json()) as ProviderAuthStatusesResponse;
+        const data = await readJsonResponse<ProviderAuthStatusesResponse>(res);
         if (!controller.signal.aborted) {
           setAgyAuthCache({ host, auth: data.antigravity || null });
         }
@@ -82,8 +90,12 @@ function Dialog({ workspace: w }: { workspace: Props }) {
     onError: (text) => w.setActionNotice({ kind: "error", text }),
   });
   const busy = w.busyAction === "create-task" || nativeBusy;
+  const createLockRef = useRef(false);
+  const createAttemptRef = useRef<{ signature: string; id: string } | null>(null);
   async function create() {
-    if (attach.hasUnready) return;
+    if (createLockRef.current || busy || attach.hasUnready) return;
+    createLockRef.current = true;
+    try {
     let effectiveCwd = w.newTaskDraft.cwd;
     const enabledSlots = newSessionSlots.filter(
       (slot) => slotEnabled[`${slot.pluginId}:${slot.id}`],
@@ -110,7 +122,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
               }),
             },
           );
-          const body = await res.json();
+          const body = await readJsonResponse(res, `${slot.pluginName} 准备失败`);
           if (!res.ok) {
             throw new Error(body?.error || `${slot.pluginName} 准备失败`);
           }
@@ -133,11 +145,23 @@ function Dialog({ workspace: w }: { workspace: Props }) {
       if (ok) attach.clear();
       return;
     }
+    const sig = JSON.stringify({
+      host: w.newTaskDraft.host,
+      cwd: effectiveCwd,
+      prompt: w.newTaskDraft.prompt.trim(),
+      provider,
+      tokens: attach.readyTokens.map((t) => t.token),
+    });
+    if (createAttemptRef.current?.signature !== sig) {
+      createAttemptRef.current = { signature: sig, id: crypto.randomUUID() };
+    }
+    const requestId = createAttemptRef.current.id;
     setNativeBusy(true); w.setActionNotice(null);
     try {
       const entry = await conversationRequest<CatalogEntry>("/api/cli-conversations/send", {
         host: w.newTaskDraft.host,
         cwd: effectiveCwd,
+        requestId,
         prompt: w.newTaskDraft.prompt,
         attachments: attach.readyTokens,
         attachmentScope: "new-session",
@@ -147,10 +171,14 @@ function Dialog({ workspace: w }: { workspace: Props }) {
         permissionMode,
         ...(provider === "antigravity" && agyProfile ? { agyProfile } : {}),
       });
+      createAttemptRef.current = null;
       attach.clear();
       w.onNativeCreated?.(entry); w.setNewTaskOpen(false);
     } catch (cause) { w.setActionNotice({ kind: "error", text: (cause as Error).message }); }
     finally { setNativeBusy(false); }
+    } finally {
+      createLockRef.current = false;
+    }
   }
   useEffect(() => {
     dialog.current?.showModal();
@@ -201,17 +229,23 @@ function Dialog({ workspace: w }: { workspace: Props }) {
             value={w.newTaskDraft.host}
             options={[
               { value: "", label: tr("选择设备", "Select host") },
-              ...w.snapshot.hosts.map((host) => ({
-                value: host.alias,
-                label: hostLabel(host.alias),
-                description: host.reachable || (host.alias === LOCAL_HOST && host.nativeCliSupported && provider !== "codex") ? tr("在线", "Online") : tr("离线", "Offline"),
-                disabled:
+              ...w.snapshot.hosts.map((host) => {
+                const localReady =
                   host.alias === LOCAL_HOST
                     ? provider === "codex"
-                      ? !host.reachable
-                      : !host.nativeCliSupported
-                    : !host.reachable,
-              })),
+                      ? Boolean(host.reachable)
+                      : Boolean(
+                          host.localProviders?.[provider] ??
+                            host.nativeCliSupported,
+                        )
+                    : Boolean(host.reachable);
+                return {
+                  value: host.alias,
+                  label: hostLabel(host.alias),
+                  description: localReady ? tr("在线", "Online") : tr("离线", "Offline"),
+                  disabled: !localReady,
+                };
+              }),
             ]}
             onChange={(nextHost) => {
               const host = w.snapshot.hosts.find((item) => item.alias === nextHost);
@@ -311,7 +345,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                   ]}
                 />
               )}
-              <NativeModelControl onAutoSupportChange={setAutoSupported} allowLocal={localCliSupported} agyProfile={agyProfile} host={w.newTaskDraft.host} provider={provider} value={nativeModel} onChange={setNativeModel} effort={nativeEffort} onEffortChange={setNativeEffort} />
+              <NativeModelControl onAutoSupportChange={setAutoSupported} allowLocal={localProviderSupported} agyProfile={agyProfile} host={w.newTaskDraft.host} provider={provider} value={nativeModel} onChange={setNativeModel} effort={nativeEffort} onEffortChange={setNativeEffort} />
               <NativePermissionControl autoSupported={autoSupported} provider={provider} value={permissionMode} onChange={setPermissionMode} />
               <p className="native-note">
                 {permissionMode === "auto" ? "自动评估工具权限" : permissionMode === "plan" ? "先调查并生成计划" : permissionMode === "workspace" ? "允许工作区编辑；其他操作按 CLI 策略处理" : "沿用 CLI 默认权限"} · 实时流式输出与交互审批 ·{" "}

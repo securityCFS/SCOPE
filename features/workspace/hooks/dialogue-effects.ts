@@ -9,6 +9,7 @@ import {
   hasConversationReply,
   mergeConversationPage,
 } from "@/lib/conversation";
+import { readJsonResponse } from "@/lib/http-json";
 import type {
   Agent,
   AuthRestartJob,
@@ -256,9 +257,9 @@ export function useDialogueConnection({
           }),
           signal: controller.signal,
         });
-        const result = (await response.json()) as DialogueSnapshot & {
-          error?: string;
-        };
+        const result = await readJsonResponse<
+          DialogueSnapshot & { error?: string }
+        >(response);
         if (!response.ok) {
           throw new Error(result.error || `HTTP ${response.status}`);
         }

@@ -5,6 +5,7 @@ import { AgentLogo } from "@/components/agent-logo";
 import { ChoiceMenu } from "@/components/choice-menu";
 import { QuotaMeterCard } from "@/components/quota-meter";
 import { quotaHeadline } from "@/lib/account-quota";
+import { readJsonResponse } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
 import { AccountProfileList } from "../accounts/AccountProfileList";
 import { DeviceLoginCard } from "../accounts/DeviceLoginCard";
@@ -144,9 +145,9 @@ export function AccountsDialog({
       cache: "no-store",
     })
       .then(async (response) => {
-        const result = (await response.json()) as HostQuotasResponse & {
-          error?: string;
-        };
+        const result = await readJsonResponse<
+          HostQuotasResponse & { error?: string }
+        >(response, "读取账号额度失败");
         if (controller.signal.aborted) return;
         if (!response.ok) {
           throw new Error(result.error || "读取账号额度失败");
@@ -178,9 +179,9 @@ export function AccountsDialog({
       cache: "no-store",
     })
       .then(async (response) => {
-        const result = (await response.json()) as ProviderAuthStatusesResponse & {
-          error?: string;
-        };
+        const result = await readJsonResponse<
+          ProviderAuthStatusesResponse & { error?: string }
+        >(response, "读取 Agent 登录状态失败");
         if (controller.signal.aborted) return;
         if (!response.ok) {
           throw new Error(result.error || "读取 Agent 登录状态失败");
@@ -423,9 +424,11 @@ export function AccountsDialog({
                           .join(" · ")
                       : providersLoading && !claudeAuth
                         ? tr("正在检测本机或远端登录态…", "Checking local or remote login…")
-                        : claudeAuth?.installed
-                          ? tr("尚未登录 · 请通过下方终端执行 claude auth login", "Signed out · run claude auth login via terminal below")
-                          : tr("未在目标主机检测到 claude 命令", "claude CLI not found on target host")}
+                        : activeProvidersError && !claudeAuth
+                          ? tr("读取登录状态失败", "Failed to read login status")
+                          : claudeAuth?.installed
+                            ? tr("尚未登录 · 请通过下方终端执行 claude auth login", "Signed out · run claude auth login via terminal below")
+                            : tr("未在目标主机检测到 claude 命令", "claude CLI not found on target host")}
                   </small>
                   {(activeProvidersError || claudeAuth?.error) && (
                     <small className="account-mismatch">
@@ -516,11 +519,13 @@ export function AccountsDialog({
                   <strong>
                     {providersLoading && !agyAuth
                       ? tr("正在读取…", "Loading…")
-                      : agyAuth?.loggedIn
-                        ? agyAuth.email || tr("已登录 Antigravity", "Signed in to Antigravity")
-                        : agyAuth?.installed
-                          ? tr("尚未登录", "Signed out")
-                          : tr("未检测到 agy CLI", "agy CLI not detected")}
+                      : activeProvidersError && !agyAuth
+                        ? tr("读取登录状态失败", "Failed to read login status")
+                        : agyAuth?.loggedIn
+                          ? agyAuth.email || tr("已登录 Antigravity", "Signed in to Antigravity")
+                          : agyAuth?.installed
+                            ? tr("尚未登录", "Signed out")
+                            : tr("未检测到 agy CLI", "agy CLI not detected")}
                   </strong>
                   <small>
                     {[

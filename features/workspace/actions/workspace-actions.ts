@@ -4,6 +4,7 @@ import {
   clampInspectorWidth,
   managementKey,
 } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type {
   Agent,
   DialogueCategory,
@@ -63,9 +64,9 @@ export async function loadOlderDialogue({
         before: selectedDialogue.nextBefore,
       }),
     });
-    const result = (await response.json()) as DialogueSnapshot & {
-      error?: string;
-    };
+    const result = await readJsonResponse<
+      DialogueSnapshot & { error?: string }
+    >(response);
     if (!response.ok) {
       throw new Error(result.error || `HTTP ${response.status}`);
     }

@@ -1,5 +1,6 @@
 "use client";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkbenchState } from "./types";
 
@@ -16,7 +17,7 @@ export function useWorkbench() {
       cache: "no-store",
       signal,
     });
-    const value = await response.json();
+    const value = await readJsonResponse(response, "无法连接工作台");
     if (!response.ok) throw new Error(value.error || "无法连接工作台");
     if (mounted.current && current === sequence.current) {
       setState(value);
@@ -51,7 +52,7 @@ export function useWorkbench() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, "操作失败");
       if (!response.ok) throw new Error(result.error || "操作失败");
       // A successful write stays successful even if the following refresh disconnects.
       try {

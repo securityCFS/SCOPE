@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SubagentWorkflowStep } from "@/components/subagent-workflow-drawer";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { DialogueEvent, Rollout } from "@/features/workspace/types";
 
 type CodexSubagentDialogueResponse = {
@@ -160,7 +161,7 @@ export function useCodexSubagentWorkflow(
             ...(before != null ? { before } : {}),
           }),
         });
-        const data = (await res.json()) as CodexSubagentDialogueResponse;
+        const data = await readJsonResponse<CodexSubagentDialogueResponse>(res);
         if (reqId !== reqIdRef.current) return;
         if (!res.ok || data.error) {
           throw new Error(data.error || `HTTP ${res.status}`);

@@ -817,11 +817,15 @@ export function sessionLifecycleRoutes(context) {
 
     if (url.pathname === "/api/events" && request.method === "GET") {
       if (snapshotSyncStore.info().revision === 0) publishSnapshotSync();
+      request.socket?.setTimeout(0);
+      response.socket?.setTimeout(0);
       response.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
       });
+      response.flushHeaders?.();
       const client = {
         response,
         blocked: false,
@@ -830,7 +834,7 @@ export function sessionLifecycleRoutes(context) {
       };
       clients.set(response, client);
       writeEventClient(client, snapshotInvalidationPayload());
-      request.once("close", () => removeEventClient(response));
+      response.once("close", () => removeEventClient(response));
       return true;
     }
 

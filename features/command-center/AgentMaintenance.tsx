@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUpCircle, Cpu, Download, RefreshCw } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse, readJsonResponseSafe } from "@/lib/http-json";
 import { LOCAL_HOST } from "@/lib/execution-host";
 import { AgentLogo } from "@/components/agent-logo";
 import { ChoiceMenu } from "@/components/choice-menu";
@@ -115,7 +116,7 @@ export function AgentMaintenance({
           bridgeUrl(`/api/agents/maintenance?host=${encodeURIComponent(host)}`),
           { signal: abort.signal, cache: "no-store" },
         );
-        const result = await response.json();
+        const result = await readJsonResponse(response);
         if (!response.ok) {
           throw new Error(
             result.error || tr("无法读取安装状态", "Failed to read installation status"),
@@ -154,7 +155,7 @@ export function AgentMaintenance({
           { signal: abort.signal, cache: "no-store" },
         );
         if (!response.ok) return;
-        const next = (await response.json()) as CodexUpgradeJob | null;
+        const next = await readJsonResponse<CodexUpgradeJob | null>(response);
         if (disposed) return;
         setCodexUpgradeState({ host, job: next });
         setCodexUpgradeError("");
@@ -180,7 +181,7 @@ export function AgentMaintenance({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ host, provider, action }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, tr("操作失败", "Action failed"));
       if (!response.ok) throw new Error(result.error || tr("操作失败", "Action failed"));
       setData((value) => ({
         host,
@@ -240,7 +241,10 @@ export function AgentMaintenance({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ host, action, confirmation: `upgrade:${host}` }),
       });
-      const result = await response.json().catch(() => ({}));
+      const result = await readJsonResponseSafe<CodexUpgradeJob>(
+        response,
+        {} as CodexUpgradeJob,
+      );
       if (!response.ok) throw new Error(result.error || tr("升级请求失败", "Upgrade failed"));
       setCodexUpgradeState({ host, job: result });
       setReload((value) => value + 1);

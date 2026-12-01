@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Plug, RefreshCw } from "lucide-react";
 import type { Host } from "@/features/workspace/types";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import { PluginCard } from "./PluginCard";
 import { PluginImportGuide } from "./PluginImportGuide";
 import type { PluginDescriptor } from "./types";
@@ -17,7 +18,7 @@ export function PluginSettings({ hosts }: { hosts: Host[] }) {
     const abort = new AbortController();
     void fetch(bridgeUrl("/api/plugins"), { signal: abort.signal, cache: "no-store" })
       .then(async (r) => {
-        const result = await r.json();
+        const result = await readJsonResponse(r, "无法读取插件");
         if (!r.ok) throw new Error(result.error || "无法读取插件");
         if (![1, 2].includes(result.protocolVersion)) {
           throw new Error("插件接口版本不兼容，请更新 SCOPE");

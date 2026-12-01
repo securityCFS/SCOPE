@@ -1,6 +1,7 @@
 "use client";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { SettingsTab } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n";
 import { LoaderCircle } from "lucide-react";
@@ -58,7 +59,7 @@ export function WorkbenchSurface({
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name }),
     });
-    const result = await response.json();
+    const result = await readJsonResponse(response, tr("保存失败", "Save failed"));
     if (!response.ok) throw new Error(result.error || tr("保存失败", "Save failed"));
     workspace.setOperatorNameDraft(result.operatorName || name);
     await workspace.refresh();

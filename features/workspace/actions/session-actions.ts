@@ -12,6 +12,7 @@ import type {
   SessionManagement,
   Snapshot,
 } from "@/features/workspace/types";
+import { readJsonResponse } from "@/lib/http-json";
 import type { Dispatch, SetStateAction } from "react";
 export async function updatePriority(
   {
@@ -761,7 +762,7 @@ export async function restartHostCodex(
       );
       if (!response.ok)
         throw new Error("重启状态查询失败；请勿重复点击，先核查服务状态");
-      job = await response.json();
+      job = await readJsonResponse(response, "重启状态查询失败");
     }
     const failures = job.results.filter((r) => !r.ok);
     setActionNotice({

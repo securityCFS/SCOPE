@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { bridgeUrl } from "@/features/workspace/shared";
 import { LOCAL_HOST } from "@/lib/execution-host";
+import { readJsonResponse } from "@/lib/http-json";
 
 export type DiscoveredRemotePort = {
   port: number;
@@ -74,7 +75,7 @@ export async function requestPortForward(
       label: options.label || "",
     }),
   });
-  const data = await response.json();
+  const data = await readJsonResponse(response, "端口转发启动失败");
   if (!response.ok) {
     throw new Error(data.error || "端口转发启动失败");
   }
@@ -109,7 +110,7 @@ export function usePortForwards(
           bridgeUrl(`/api/port-forwards?${params.toString()}`),
           { cache: "no-store" },
         );
-        const data = await response.json();
+        const data = await readJsonResponse(response, "无法读取监听端口状态");
         if (!response.ok) {
           throw new Error(data.error || "无法读取监听端口状态");
         }
@@ -133,7 +134,7 @@ export function usePortForwards(
       cache: "no-store",
     })
       .then(async (response) => {
-        const data = await response.json();
+        const data = await readJsonResponse(response, "无法读取监听端口状态");
         if (!response.ok) {
           throw new Error(data.error || "无法读取监听端口状态");
         }
@@ -205,7 +206,7 @@ export function usePortForwards(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host, remotePort }),
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response, "停止端口转发失败");
         if (!response.ok) throw new Error(data.error || "停止端口转发失败");
         if (data.state) setState(data.state);
         notifyPortForwardsChanged(host);
@@ -229,7 +230,7 @@ export function usePortForwards(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host, enabled, cwd: cwd || "" }),
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response, "切换自动转发失败");
         if (!response.ok) throw new Error(data.error || "切换自动转发失败");
         if (data.state) setState(data.state);
         notifyPortForwardsChanged(host);
@@ -257,7 +258,7 @@ export function usePortForwards(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host, remotePort, ttlHours, rotate }),
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response, "生成公网分享链接失败");
         if (!response.ok) throw new Error(data.error || "生成公网分享链接失败");
         if (data.state) setState(data.state);
         notifyPortForwardsChanged(host);
@@ -283,7 +284,7 @@ export function usePortForwards(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host, remotePort }),
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response, "撤销公网分享失败");
         if (!response.ok) throw new Error(data.error || "撤销公网分享失败");
         if (data.state) setState(data.state);
         notifyPortForwardsChanged(host);

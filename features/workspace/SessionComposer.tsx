@@ -258,6 +258,7 @@ export function SessionComposer({
               if (
                 event.key === "Enter" &&
                 !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229 &&
                 (conversation
                   ? !event.shiftKey
                   : event.ctrlKey || event.metaKey) &&

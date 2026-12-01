@@ -20,8 +20,12 @@ import { cliConversationRoutes } from "./providers/conversation-routes.mjs";
 import { AgentMaintenance } from "./maintenance/service.mjs";
 import { maintenanceRoutes } from "./maintenance/routes.mjs";
 import { localHistoryReader } from "./local/history.mjs";
-import { LOCAL_HOST } from "../lib/execution-host.js";
+import { LOCAL_HOST, workingDirectory } from "../lib/execution-host.js";
 import { LocalCodexRuntime } from "./local/runtime.mjs";
+import {
+  LocalAntigravityRuntime,
+  createRoutedAntigravityAdapter,
+} from "./local/antigravity.mjs";
 import { localDirectories, localDirectory } from "./local/directories.mjs";
 import { sessionArchiveService } from "./archive/service.mjs";
 import { archiveRoutes } from "./archive/routes.mjs";
@@ -161,7 +165,42 @@ const CONCURRENCY = Math.max(
 const STATE_DIR = process.env.SCOPE_STATE_DIR
   ? path.resolve(process.env.SCOPE_STATE_DIR)
   : path.resolve(process.cwd(), ".scope");
-const localCodex = new LocalCodexRuntime(STATE_DIR);
+let catalogRef = null;
+const localAntigravity = new LocalAntigravityRuntime({
+  resolveProjectId: async (cwd) => {
+    const norm = (value) => {
+      try {
+        return workingDirectory(LOCAL_HOST, value).toLowerCase();
+      } catch {
+        return "";
+      }
+    };
+    const targetKey = norm(cwd);
+    if (!targetKey) return "";
+    const findMatch = () => {
+      const entries = catalogRef?.state?.()?.state?.entries || [];
+      const match = entries.find(
+        (entry) =>
+          entry.host === LOCAL_HOST &&
+          entry.provider === "antigravity" &&
+          entry.projectId &&
+          entry.projectId !== "outside-of-project" &&
+          norm(entry.cwd) === targetKey,
+      );
+      return match?.projectId || "";
+    };
+    const immediate = findMatch();
+    if (immediate) return immediate;
+    if (catalogRef && !catalogRef.scans?.has(LOCAL_HOST)) {
+      await catalogRef.refresh(true).catch(() => {});
+      return findMatch();
+    }
+    return "";
+  },
+});
+const localCodex = new LocalCodexRuntime(STATE_DIR, {
+  localAntigravityAvailable: () => localAntigravity.isAvailable(),
+});
 const persistentCodexHomes = JSON.parse(await readFile(path.join(STATE_DIR, "persistent-codex-homes.json"), "utf8").catch(error => {
   if (error.code === "ENOENT") return "{}";
   throw error;
@@ -2992,16 +3031,30 @@ const handleArchives = archiveRoutes(sessionArchives, { readJsonBody, jsonRespon
 const cliAdapter = remoteCliAdapter(runHostCommand, {
   hostPreLaunch: (host) => hostRuntimeConfig(host).preLaunchCommand,
 });
+const antigravityAdapter = createRoutedAntigravityAdapter({
+  local: localAntigravity,
+  remote: cliAdapter,
+  localHost: LOCAL_HOST,
+  preferLocal: !LOCAL_NATIVE_CLI_SUPPORTED,
+});
 const workbench = new WorkbenchService({
   taskQueueEnabled: deployment.taskQueue,
   store: await new WorkbenchStore(path.join(STATE_DIR, "workbench.json"), { configFile: process.env.SCOPE_WORKBENCH_CONFIG }).load(),
   snapshot: publicSnapshot,
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
+  allowedLocalProviders: () => [
+    "codex",
+    ...(LOCAL_NATIVE_CLI_SUPPORTED
+      ? ["claude", "antigravity"]
+      : localAntigravity.isAvailable()
+        ? ["antigravity"]
+        : []),
+  ],
   adapters: {
     codex: codexWorkbenchAdapter({ archives: sessionArchives, manager: appServerManager, getHost: alias => snapshot.hosts.find(h => h.alias === alias), readModels: readInstalledModels, connectionKey: newSessionConnectionKey }),
     claude: cliAdapter,
-    antigravity: cliAdapter,
+    antigravity: antigravityAdapter,
     dsh: cliAdapter,
   },
 });
@@ -3029,6 +3082,7 @@ const maintenance = await new AgentMaintenance({ directory: STATE_DIR, run: runS
   settings: effectiveMaintenanceSettings,
 }).load();
 const sessionCatalog = new SessionCatalog({ hosts: () => snapshot.hosts, run: runSshCommand });
+catalogRef = sessionCatalog;
 const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody, resolveCodex: (entry) => {
   const host = snapshot.hosts.find((item) => item.alias === entry.host);
   if (!host) throw new Error("设备不在当前配置中");
@@ -3055,10 +3109,37 @@ const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody
   historicalSessions.set(sessionKey(entry.host, entry.sessionId), agent);
   return agent;
 } });
-const nativeModels = new NativeModels({ hosts: () => snapshot.hosts, run: runHostCommand, settings: effectiveProviderSettings, allowLocal: LOCAL_NATIVE_CLI_SUPPORTED });
+const nativeModels = new NativeModels({
+  hosts: () => snapshot.hosts,
+  run: runHostCommand,
+  settings: effectiveProviderSettings,
+  allowLocal: LOCAL_NATIVE_CLI_SUPPORTED,
+  localProviders: { antigravity: localAntigravity },
+});
 const nativeCommands = new NativeCommands({ hosts: () => snapshot.hosts, run: runHostCommand, settings: effectiveProviderSettings, allowLocal: LOCAL_NATIVE_CLI_SUPPORTED });
-const cliConversations = await new CliConversations({ filename: path.join(STATE_DIR, "cli-conversations.json"), adapter: cliAdapter, models: nativeModels, commands: nativeCommands, lifecycle: nativeSessionState(runHostCommand), allowLocal: LOCAL_NATIVE_CLI_SUPPORTED,
-  hosts: () => snapshot.hosts, settings: effectiveProviderSettings, catalog: sessionCatalog,
+const remoteNativeLifecycle = nativeSessionState(runHostCommand);
+const nativeLifecycle = async (host, sessionId, action, provider = "claude", options = {}) => {
+  if (
+    host === LOCAL_HOST &&
+    provider === "antigravity" &&
+    !LOCAL_NATIVE_CLI_SUPPORTED &&
+    localAntigravity.isAvailable()
+  ) {
+    return localAntigravity.changeState(sessionId, action);
+  }
+  return remoteNativeLifecycle(host, sessionId, action, provider, options);
+};
+const cliConversations = await new CliConversations({
+  filename: path.join(STATE_DIR, "cli-conversations.json"),
+  adapter: cliAdapter,
+  localAdapters: { antigravity: localAntigravity },
+  models: nativeModels,
+  commands: nativeCommands,
+  lifecycle: nativeLifecycle,
+  allowLocal: LOCAL_NATIVE_CLI_SUPPORTED,
+  hosts: () => snapshot.hosts,
+  settings: effectiveProviderSettings,
+  catalog: sessionCatalog,
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
 }).load();
@@ -3085,6 +3166,7 @@ const handleRuntime = runtimeRoutes(() => ({hostRuntimeConfig, jsonResponse, rea
 const accountQuotas = createAccountQuotaService({
   appServerManager,
   localCodex,
+  localAntigravity,
   listAuthProfiles,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -3311,6 +3393,9 @@ const server = createServer(requestHandler(async (request, response, url) => {
   response.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify({ error: "Not found" }));
 }, { host: HOST, trustedOrigins: TRUSTED_BROWSER_ORIGINS }));
+server.keepAliveTimeout = 120_000;
+server.headersTimeout = 125_000;
+server.requestTimeout = 0;
 
 attachTerminalGateway({
   server,
@@ -3362,6 +3447,13 @@ server.listen(PORT, HOST, () => {
     })
     .catch((error) => console.error(error));
   setInterval(() => scanAll().catch(() => {}), POLL_MS).unref();
+  // Send SSE keepalive comments every 25s so Cloudflare Tunnel / proxies never
+  // drop idle event streams after 100s of quiet activity.
+  setInterval(() => {
+    for (const client of clients.values()) {
+      if (!client.blocked) writeEventClient(client, ": keepalive\n\n");
+    }
+  }, 25_000).unref();
   setInterval(() => {
     for (const host of portForwardManager.autoForwardHosts) {
       if (snapshot.hosts.find((item) => item.alias === host && item.reachable)) {

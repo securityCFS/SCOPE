@@ -4,6 +4,7 @@ import {
   saveBrowserSnapshotCache,
 } from "@/lib/browser-snapshot-cache";
 import { applySnapshotSync } from "@/lib/incremental-snapshot";
+import { readJsonResponse } from "@/lib/http-json";
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect } from "react";
 import type {
@@ -74,7 +75,7 @@ export function useSnapshotConnection({
             cache: "no-store",
           });
           if (!response.ok) throw new Error("bridge unavailable");
-          const payload = (await response.json()) as SnapshotSyncPayload;
+          const payload = await readJsonResponse<SnapshotSyncPayload>(response);
           if (disposed) return;
           let latest: Snapshot;
           try {

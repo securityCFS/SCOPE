@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Check, Mail, Save, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
 
 type EmailConfigState = {
@@ -88,7 +89,7 @@ export function EmailSettingsTab() {
       signal: controller.signal,
       cache: "no-store",
     })
-      .then((r) => r.json())
+      .then((r) => readJsonResponse<EmailConfigState>(r))
       .then((data: EmailConfigState) => {
         if (!cancelled) {
           applyServerState(data);
@@ -124,7 +125,7 @@ export function EmailSettingsTab() {
           triggers,
         }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, tr("保存邮件配置失败", "Failed to save email settings"));
       if (!response.ok) throw new Error(result.error || tr("保存邮件配置失败", "Failed to save email settings"));
       applyServerState(result.settings);
       setSmtpPass("");
@@ -146,7 +147,7 @@ export function EmailSettingsTab() {
     setNotice(null);
     try {
       const response = await fetch(bridgeUrl(`/api/email/${kind}`), { method: "POST" });
-      const result = await response.json();
+      const result = await readJsonResponse(response, tr("操作失败", "Operation failed"));
       if (result.settings) applyServerState(result.settings);
       if (!response.ok) throw new Error(result.error || tr("操作失败", "Operation failed"));
       setNotice({

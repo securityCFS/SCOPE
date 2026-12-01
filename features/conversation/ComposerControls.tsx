@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { QuotaMeterCard, quotaTone } from "@/components/quota-meter";
+import { readJsonResponse } from "@/lib/http-json";
 import { SessionProfileControl } from "@/components/session-profile-control";
 import { normalizeAccountQuota, quotaHeadline } from "@/lib/account-quota";
 import { LOCAL_HOST } from "@/lib/execution-host";
@@ -130,10 +131,10 @@ export function ComposerControls({
       cache: "no-store",
     })
       .then(async (response) => {
-        const result = (await response.json()) as {
+        const result = await readJsonResponse<{
           quota?: AccountQuota | null;
           error?: string;
-        };
+        }>(response);
         if (controller.signal.aborted) return;
         if (!response.ok) {
           throw new Error(result.error || "读取账号额度失败");

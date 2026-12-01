@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 
 export function DirectoryPicker({
@@ -37,7 +38,7 @@ export function DirectoryPicker({
         bridgeUrl(`/api/remote/directories?host=${encodeURIComponent(host)}&path=${encodeURIComponent(path)}`),
         { signal: controller.signal, cache: "no-store" },
       );
-      const listing = await response.json();
+      const listing = await readJsonResponse(response, "读取目录失败");
       if (!response.ok) throw new Error(listing.error || "读取目录失败");
       if (!controller.signal.aborted)
         w.setNewTaskDirectoryBrowser({
@@ -71,7 +72,7 @@ export function DirectoryPicker({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ host, parent, name: name.trim() }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, "创建目录失败");
       if (!response.ok) throw new Error(result.error || "创建目录失败");
       if (!controller.signal.aborted) {
         w.chooseNewTaskDirectory(result.cwd);

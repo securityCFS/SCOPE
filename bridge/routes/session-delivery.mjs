@@ -12,6 +12,17 @@ import {
 
 /** Attachment upload, turn delivery, compact, and resource prompt sync routes. */
 export function sessionDeliveryRoutes(context) {
+  const appServerDeliveries = new Map();
+  const DELIVERY_DEDUP_TTL_MS = 5 * 60_000;
+  function pruneDeliveries() {
+    const now = Date.now();
+    for (const [key, entry] of appServerDeliveries) {
+      if (entry.expiresAt && entry.expiresAt <= now) {
+        appServerDeliveries.delete(key);
+      }
+    }
+  }
+
   return async (request, response, url) => {
     const {
       ATTACHMENT_TTL_MS,
@@ -162,25 +173,48 @@ export function sessionDeliveryRoutes(context) {
           jsonResponse(response, 404, { error: "未找到对应的活动 Session" });
           return true;
         }
+        const deliveryId =
+          typeof body.deliveryId === "string" &&
+          /^[a-zA-Z0-9_-]{8,100}$/.test(body.deliveryId.trim())
+            ? body.deliveryId.trim()
+            : "";
+        const dedupKey = deliveryId
+          ? `${body.host}:${body.sessionId}:${deliveryId}`
+          : "";
+        if (dedupKey) {
+          pruneDeliveries();
+          const existingDelivery = appServerDeliveries.get(dedupKey);
+          if (existingDelivery) {
+            const cachedPayload = await existingDelivery.promise;
+            jsonResponse(response, 202, {
+              ...cachedPayload,
+              deduplicated: true,
+            });
+            return true;
+          }
+        }
         const managedRecord = appServerManager
           .sessionRecords()
           .find(
             (session) =>
               session.host === body.host && session.sessionId === body.sessionId,
           );
-        // An idle SSH/WebSocket proxy can be collected by the route between UI
-        // actions. Recover every SCOPE-owned Session on that host first, then
-        // deliver the original instruction through the newly established stream.
-        if (managedRecord && !appServerManager.isConnected(body.host, body.sessionId)) {
-          const recovered = await recoverHostAppServerSessions(body.host);
-          if (!recovered.ok || !appServerManager.isConnected(body.host, body.sessionId)) {
-            throw new Error(
-              `app-server 自动重连失败：${recovered.results
-                ?.find((result) => result.sessionId === body.sessionId)?.error || "远端流尚未恢复"}`,
-            );
+        const executeAppServerDelivery = async () => {
+          // An idle SSH/WebSocket proxy can be collected by the route between UI
+          // actions. Recover every SCOPE-owned Session on that host first, then
+          // deliver the original instruction through the newly established stream.
+          if (managedRecord && !appServerManager.isConnected(body.host, body.sessionId)) {
+            const recovered = await recoverHostAppServerSessions(body.host);
+            if (!recovered.ok || !appServerManager.isConnected(body.host, body.sessionId)) {
+              throw new Error(
+                `app-server 自动重连失败：${recovered.results
+                  ?.find((result) => result.sessionId === body.sessionId)?.error || "远端流尚未恢复"}`,
+              );
+            }
           }
-        }
-        if (appServerManager.isConnected(body.host, body.sessionId)) {
+          if (!appServerManager.isConnected(body.host, body.sessionId)) {
+            return null;
+          }
           const managedSession = appServerManager
             .sessionRecords()
             .find(
@@ -205,15 +239,15 @@ export function sessionDeliveryRoutes(context) {
                 prompt,
                 { attachments },
               );
-              jsonResponse(response, 202, {
+              return {
                 ok: true,
                 transport: "app-server",
                 deliveryMode: "queue",
                 queueItem,
                 sessionId: body.sessionId,
                 attachments: attachments.length,
-              });
-              return true;
+                ...(deliveryId ? { deliveryId } : {}),
+              };
             }
             if (deliveryMode === "steer") {
               await appServerManager.steerTurn(body.host, body.sessionId, prompt, {
@@ -244,23 +278,52 @@ export function sessionDeliveryRoutes(context) {
               automaticRecovery: true,
               attachments: [],
             });
-            jsonResponse(response, 202, {
+            return {
               ok: true,
               transport: "app-server",
               deliveryMode: "recovered-continue",
               sessionId: body.sessionId,
               attachments: attachments.length,
-            });
-            return true;
+              ...(deliveryId ? { deliveryId } : {}),
+            };
           }
-          jsonResponse(response, 202, {
+          return {
             ok: true,
             transport: "app-server",
             deliveryMode,
             sessionId: body.sessionId,
             attachments: attachments.length,
-          });
-          return true;
+            ...(deliveryId ? { deliveryId } : {}),
+          };
+        };
+
+        if (managedRecord || appServerManager.isConnected(body.host, body.sessionId)) {
+          let payload;
+          if (dedupKey) {
+            const entry = { promise: null, expiresAt: 0 };
+            entry.promise = executeAppServerDelivery().then(
+              (result) => {
+                if (result) {
+                  entry.expiresAt = Date.now() + DELIVERY_DEDUP_TTL_MS;
+                } else {
+                  appServerDeliveries.delete(dedupKey);
+                }
+                return result;
+              },
+              (err) => {
+                appServerDeliveries.delete(dedupKey);
+                throw err;
+              },
+            );
+            appServerDeliveries.set(dedupKey, entry);
+            payload = await entry.promise;
+          } else {
+            payload = await executeAppServerDelivery();
+          }
+          if (payload) {
+            jsonResponse(response, 202, payload);
+            return true;
+          }
         }
         cancelTmuxCapacityRecovery(body.host, body.sessionId);
         const delivery = await sendTmuxText(

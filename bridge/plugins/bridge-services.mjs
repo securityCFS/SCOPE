@@ -46,6 +46,7 @@ export function createBridgePluginServices({
         reachable: Boolean(h.reachable),
         defaultCwd: h.defaultCwd || "",
         nativeCliSupported: Boolean(h.nativeCliSupported),
+        localProviders: h.localProviders || null,
       }));
     },
     runCommand(host, command, options = {}) {

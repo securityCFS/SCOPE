@@ -1,4 +1,5 @@
 "use client";
+import { readJsonResponse } from "@/lib/http-json";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useEffect } from "react";
 import type {
@@ -268,10 +269,10 @@ export function useModelCatalog({
         },
       )
         .then(async (response) => {
-          const result = (await response.json()) as {
+          const result = await readJsonResponse<{
             models?: ModelOption[];
             error?: string;
-          };
+          }>(response);
           if (!response.ok)
             throw new Error(result.error || `HTTP ${response.status}`);
           setModelsByHost((current) => ({

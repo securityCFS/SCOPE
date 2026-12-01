@@ -33,6 +33,7 @@ test("production UI serves every rendered CSS and JavaScript asset", async (t) =
     async () => {
       await new Promise((resolve) => {
         server.close(resolve);
+        server.closeIdleConnections?.();
       });
       await rm(buildCopy, { recursive: true, force: true });
     },

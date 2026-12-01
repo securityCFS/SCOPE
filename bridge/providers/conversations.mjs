@@ -15,6 +15,15 @@ export class CliConversations {
   constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {} }) {
     Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
+    this.sendRequests = new Map();
+    this.controlRequests = new Map();
+    this.launchingKeys = new Set();
+  }
+  #pruneRequestCache(cache) {
+    const now = Date.now();
+    for (const [id, entry] of cache) {
+      if (entry.expiresAt && entry.expiresAt <= now) cache.delete(id);
+    }
   }
   localAdapterFor(host, provider) {
     if (host !== LOCAL_HOST || this.allowLocal) return null;
@@ -86,6 +95,46 @@ export class CliConversations {
     } finally { this.refreshing = false; }
   }
   async send(body) {
+    const requestId =
+      typeof body.requestId === "string" &&
+      /^[a-zA-Z0-9_-]{8,100}$/.test(body.requestId.trim())
+        ? body.requestId.trim()
+        : "";
+    if (requestId) {
+      this.#pruneRequestCache(this.sendRequests);
+      const existingReq = this.sendRequests.get(requestId);
+      if (existingReq) {
+        return existingReq.promise;
+      }
+    }
+    const run = async () => {
+      const lockKey = typeof body.key === "string" ? body.key : "";
+      if (lockKey && this.launchingKeys.has(lockKey)) {
+        throw new Error("上一轮正在启动中，请勿重复发送");
+      }
+      if (lockKey) this.launchingKeys.add(lockKey);
+      try {
+        return await this.#sendUnlocked(body, requestId);
+      } finally {
+        if (lockKey) this.launchingKeys.delete(lockKey);
+      }
+    };
+    if (!requestId) return run();
+    const entry = { promise: null, expiresAt: 0 };
+    entry.promise = run().then(
+      (result) => {
+        entry.expiresAt = Date.now() + 5 * 60_000;
+        return result;
+      },
+      (error) => {
+        this.sendRequests.delete(requestId);
+        throw error;
+      },
+    );
+    this.sendRequests.set(requestId, entry);
+    return entry.promise;
+  }
+  async #sendUnlocked(body, requestId = "") {
     const rawPrompt = String(body.prompt || "").trim();
     if (rawPrompt.length > 60_000) throw new Error("请输入消息（不超过 60000 字符）");
     let session = body.key ? this.sessions.get(body.key) : null;
@@ -188,6 +237,7 @@ export class CliConversations {
     session.effort = effort;
     session.permissionMode = permissionMode;
     session.model = model; session.status = "launching"; session.updatedAt = Date.now();
+    if (requestId) session.lastRequestId = requestId;
     session.queue = [];
     session.steering = null;
     session.turns.push({ id: task.id, prompt: displayPrompt, text: "", status: "launching", createdAt: session.updatedAt });
@@ -206,6 +256,9 @@ export class CliConversations {
     } catch (error) {
       if (error?.beforeLaunch === true) {
         session.turns.pop();
+        if (requestId && session.lastRequestId === requestId) {
+          session.lastRequestId = null;
+        }
         if (createdFresh && session.turns.length === 0) {
           this.sessions.delete(session.key);
         } else {
@@ -236,6 +289,22 @@ export class CliConversations {
     if (!this.hostAvailable(session.host, session.provider)) throw new Error("设备当前离线，未发送控制请求");
     const control = { id: String(body.id || randomUUID()), action: body.action };
     if (!/^[a-f0-9-]{36}$/.test(control.id)) throw new Error("请求标识无效");
+    // If a client retried a /send that timed out after launch, its retry can
+    // arrive via /control once status flips to running; deduplicate by id.
+    if (
+      session.lastRequestId &&
+      control.id === session.lastRequestId &&
+      (body.action === "message" || (body.action === "steer" && !body.queueId))
+    ) {
+      return { controlId: control.id, status: "deduplicated", deduplicated: true };
+    }
+    const controlCacheKey = `${session.key}:${control.id}`;
+    this.#pruneRequestCache(this.controlRequests);
+    const existingControl = this.controlRequests.get(controlCacheKey);
+    if (existingControl) {
+      return existingControl.promise;
+    }
+    const runControl = async () => {
     if (body.action === "message") {
       const mode = body.mode === undefined ? "queue" : String(body.mode);
       if (!["queue", "steer"].includes(mode)) throw new Error("不支持的消息发送模式");
@@ -290,6 +359,20 @@ export class CliConversations {
     await activeAdapter.control(session.job, control);
     const isSteer = body.action === "steer" || (body.action === "message" && control.mode === "steer");
     return { controlId: control.id, status: isSteer ? "steering" : "queued" };
+    };
+    const cacheEntry = { promise: null, expiresAt: 0 };
+    cacheEntry.promise = runControl().then(
+      (result) => {
+        cacheEntry.expiresAt = Date.now() + 5 * 60_000;
+        return result;
+      },
+      (error) => {
+        this.controlRequests.delete(controlCacheKey);
+        throw error;
+      },
+    );
+    this.controlRequests.set(controlCacheKey, cacheEntry);
+    return cacheEntry.promise;
   }
   async changeState({ key, action }) {
     if (!["archive", "delete", "restore"].includes(action)) throw new Error("无效操作");

@@ -14,7 +14,14 @@ export type SpoolTurnEntry = {
   text?: string;
   status: string;
   createdAt?: number;
+  events?: Array<{ kind?: string; text?: string }>;
 };
+
+export function historyContainsUserPrompt(
+  messages: NativeHistoryEntry[],
+  prompt: string,
+  sinceMs?: number,
+): boolean;
 
 export function historyContainsUserTurn(
   messages: NativeHistoryEntry[],

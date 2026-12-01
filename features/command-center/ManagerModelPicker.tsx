@@ -3,6 +3,7 @@ import "./manager-model.css";
 import { Check, ChevronDown, LoaderCircle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { WorkbenchState } from "./types";
 import type { WorkbenchClient } from "./use-workbench";
 import { EFFORT_LABELS, compatibleEffort } from "@/lib/model-effort";
@@ -62,7 +63,7 @@ export function ManagerModelPicker({
       signal: controller.signal,
     })
       .then(async (response) => {
-        const data = await response.json();
+        const data = await readJsonResponse(response, "模型目录读取失败");
         if (!response.ok) throw new Error(data.error || "模型目录读取失败");
         if (!controller.signal.aborted) setModels(data.models || []);
       })

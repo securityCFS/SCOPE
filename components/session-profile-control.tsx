@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { readJsonResponse } from "@/lib/http-json";
 
 export type ProfileAssignment = {
   profile?: string;
@@ -67,7 +68,7 @@ function SessionProfileContent({
       { signal: controller.signal, cache: "no-store" },
     )
       .then(async (response) => {
-        const result = await response.json();
+        const result = await readJsonResponse(response, "读取会话账号失败");
         if (!response.ok) throw new Error(result.error || "读取会话账号失败");
         if (controller.signal.aborted) return;
         setError("");
@@ -91,7 +92,7 @@ function SessionProfileContent({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ host, sessionId, slug: draft, action }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, "切换失败");
       if (!response.ok) throw new Error(result.error || "切换失败");
       setData((previous) =>
         previous ? { ...previous, assignment: result.assignment } : previous,

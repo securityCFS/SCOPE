@@ -8,6 +8,7 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
+import { readJsonResponseSafe } from "@/lib/http-json";
 import {
   Cable,
   Check,
@@ -125,7 +126,15 @@ export function PortForwardsPopover({
     if (!open || !isRemoteView || shareConfig.loaded) return;
     let cancelled = false;
     fetch("/scope-auth/session", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) =>
+        res.ok
+          ? readJsonResponseSafe<{
+              shareOrigin?: string | null;
+              sameOriginShareEnabled?: boolean;
+              publicShareEnabled?: boolean;
+            }>(res, null)
+          : null,
+      )
       .then((data) => {
         if (cancelled) return;
         setShareConfig({

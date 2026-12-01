@@ -1,5 +1,6 @@
 "use client";
 import { bridgeUrl, managementKey } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { Agent, DialogueCategory } from "@/features/workspace/types";
 import { useMemo } from "react";
 import { bindWorkspaceActions, type WorkspaceActions } from "./actions";
@@ -377,7 +378,7 @@ export function useWorkspaceController() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const result = (await response.json()) as T & { error?: string };
+    const result = await readJsonResponse<T & { error?: string }>(response);
     if (!response.ok)
       throw new Error(result.error || `HTTP ${response.status}`);
     return result;
@@ -385,7 +386,7 @@ export function useWorkspaceController() {
 
   async function getJson<T>(path: string) {
     const response = await fetch(bridgeUrl(path), { cache: "no-store" });
-    const result = (await response.json()) as T & { error?: string };
+    const result = await readJsonResponse<T & { error?: string }>(response);
     if (!response.ok)
       throw new Error(result.error || `HTTP ${response.status}`);
     return result;

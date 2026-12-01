@@ -728,18 +728,56 @@ function hasSafeWriteOrigin(request, { allowOpaqueLoginOrigin = false } = {}) {
   }
 }
 
-function sanitizeHeaders(headers, target, stripBrowserOrigin = false) {
+function sanitizeHeaders(
+  headers,
+  target,
+  stripBrowserOrigin = false,
+  { isUpgrade = false } = {},
+) {
   const forwarded = { ...headers, host: target.host };
   delete forwarded.cookie;
   delete forwarded.authorization;
   delete forwarded["x-forwarded-for"];
   delete forwarded["x-forwarded-host"];
   delete forwarded["x-forwarded-proto"];
+  if (!isUpgrade) {
+    for (const hop of [
+      "connection",
+      "keep-alive",
+      "proxy-authenticate",
+      "proxy-authorization",
+      "proxy-connection",
+      "te",
+      "trailer",
+      "upgrade",
+    ]) {
+      delete forwarded[hop];
+    }
+  }
   if (stripBrowserOrigin) {
     delete forwarded.origin;
     delete forwarded.referer;
   }
   return forwarded;
+}
+
+function expectsJsonResponse(request, pathname) {
+  if (
+    pathname.startsWith("/scope-api/") ||
+    pathname.startsWith("/scope-auth/") ||
+    pathname === "/scope-directory-api"
+  ) {
+    return true;
+  }
+  const fetchDest = String(request.headers["sec-fetch-dest"] || "").toLowerCase();
+  if (fetchDest === "empty") return true;
+  const requestedWith = String(request.headers["x-requested-with"] || "").toLowerCase();
+  if (requestedWith === "xmlhttprequest") return true;
+  const accept = String(request.headers.accept || "").toLowerCase();
+  if (accept.includes("application/json") && !accept.includes("text/html")) {
+    return true;
+  }
+  return false;
 }
 
 function proxyRequest(
@@ -751,19 +789,43 @@ function proxyRequest(
   refreshCookie = null,
 ) {
   const targetPath = `${target.pathname.replace(/\/$/, "")}${pathname}`;
+  let clientAborted = false;
   const upstream = http.request(
     {
-      hostname: target.hostname,
+      hostname: target.hostname.replace(/^\[|\]$/g, ""),
       port: target.port,
       method: request.method,
       path: targetPath,
+      // Bypass Node's globalAgent (which enforces a 5s socket timeout in Node 22
+      // and breaks SSE streams and slow SSH/provider probes).
+      agent: false,
+      timeout: 0,
       headers: sanitizeHeaders(request.headers, target, stripBrowserOrigin),
     },
     (upstreamResponse) => {
+      if (clientAborted) {
+        upstreamResponse.resume();
+        return;
+      }
       securityHeaders(response);
       const headers = { ...upstreamResponse.headers };
       delete headers["access-control-allow-origin"];
       delete headers["access-control-allow-credentials"];
+      delete headers.connection;
+      delete headers["keep-alive"];
+      delete headers["proxy-connection"];
+      delete headers["transfer-encoding"];
+      delete headers.upgrade;
+      const isEventStream = String(headers["content-type"] || "")
+        .toLowerCase()
+        .includes("text/event-stream");
+      if (isEventStream) {
+        headers["x-accel-buffering"] = "no";
+        headers["cache-control"] = headers["cache-control"] || "no-cache, no-transform";
+        request.socket?.setTimeout(0);
+        response.socket?.setTimeout(0);
+        upstreamResponse.socket?.setTimeout(0);
+      }
       if (refreshCookie) {
         const existing = headers["set-cookie"];
         headers["set-cookie"] = existing
@@ -771,19 +833,36 @@ function proxyRequest(
           : [refreshCookie];
       }
       response.writeHead(upstreamResponse.statusCode || 502, headers);
+      if (isEventStream) response.flushHeaders?.();
+      upstreamResponse.on("error", (error) => {
+        if (clientAborted) return;
+        if (response.headersSent) {
+          response.destroy(error);
+          return;
+        }
+        securityHeaders(response);
+        response.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+        response.end(JSON.stringify({ error: `Local service error: ${error.message}` }));
+      });
       upstreamResponse.pipe(response);
     },
   );
+  response.once("close", () => {
+    if (response.writableEnded) return;
+    clientAborted = true;
+    upstream.destroy();
+  });
   upstream.on("timeout", () => {
     upstream.destroy(new Error("Upstream response timed out"));
   });
   upstream.on("error", (error) => {
+    if (clientAborted) return;
     if (response.headersSent) {
       response.destroy(error);
       return;
     }
     securityHeaders(response);
-    response.writeHead(502, { "Content-Type": "application/json" });
+    response.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
     response.end(JSON.stringify({ error: `Local service unavailable: ${error.message}` }));
   });
   const bodyless =
@@ -899,23 +978,31 @@ function proxyPortRequest(
 ) {
   const prefix = `/scope-port/${port}`;
   const upstreamHostHeader = upstreamHostHeaderForPort(target, remotePort);
+  let clientAborted = false;
   const upstream = http.request(
     {
       hostname: target.hostname.replace(/^\[|\]$/g, ""),
       port: target.port,
       method: request.method,
       path: upstreamPath,
+      agent: false,
+      timeout: 0,
       headers: sanitizePortProxyHeaders(request, target, prefix, {
         upstreamHostHeader,
       }),
     },
     (upstreamResponse) => {
+      if (clientAborted) {
+        upstreamResponse.resume();
+        return;
+      }
       const headers = { ...upstreamResponse.headers };
       delete headers["access-control-allow-origin"];
       delete headers["access-control-allow-credentials"];
       delete headers.connection;
       delete headers["keep-alive"];
       delete headers["proxy-connection"];
+      delete headers["transfer-encoding"];
       delete headers.upgrade;
       for (const name of PORT_PROXY_STRIPPED_RESPONSE_HEADERS) delete headers[name];
       const statusCode = upstreamResponse.statusCode || 502;
@@ -945,8 +1032,16 @@ function proxyPortRequest(
         contentType.includes("text/css") &&
         !headers["content-encoding"];
       if (!isHtml && !isCss) {
+        const isEventStream = contentType.includes("text/event-stream");
+        if (isEventStream) {
+          headers["x-accel-buffering"] = "no";
+          request.socket?.setTimeout(0);
+          response.socket?.setTimeout(0);
+          upstreamResponse.socket?.setTimeout(0);
+        }
         portProxySecurityHeaders(response);
         response.writeHead(statusCode, headers);
+        if (isEventStream) response.flushHeaders?.();
         upstreamResponse.pipe(response);
         return;
       }
@@ -1002,10 +1097,16 @@ function proxyPortRequest(
       });
     },
   );
+  response.once("close", () => {
+    if (response.writableEnded) return;
+    clientAborted = true;
+    upstream.destroy();
+  });
   upstream.on("timeout", () => {
     upstream.destroy(new Error("Upstream response timed out"));
   });
   upstream.on("error", (error) => {
+    if (clientAborted) return;
     if (response.headersSent) {
       response.destroy(error);
       return;
@@ -1077,19 +1178,30 @@ function proxyPublicShareRequest(
   { port, remotePort = port } = {},
 ) {
   const upstreamHostHeader = upstreamHostHeaderForPort(target, remotePort);
+  let clientAborted = false;
   const upstream = http.request(
     {
       hostname: target.hostname.replace(/^\[|\]$/g, ""),
       port: target.port,
       method: request.method,
       path: upstreamPath,
+      agent: false,
       timeout: 30_000,
       headers: sanitizePublicShareHeaders(request, prefix, {
         upstreamHostHeader,
       }),
     },
     (upstreamResponse) => {
+      if (clientAborted) {
+        upstreamResponse.resume();
+        return;
+      }
       const headers = { ...upstreamResponse.headers };
+      delete headers.connection;
+      delete headers["keep-alive"];
+      delete headers["proxy-connection"];
+      delete headers["transfer-encoding"];
+      delete headers.upgrade;
       for (const name of PUBLIC_SHARE_STRIPPED_RESPONSE_HEADERS) delete headers[name];
       if (!headers["content-security-policy"]) {
         headers["content-security-policy"] = PUBLIC_SHARE_DEFAULT_CSP;
@@ -1187,10 +1299,16 @@ function proxyPublicShareRequest(
       });
     },
   );
+  response.once("close", () => {
+    if (response.writableEnded) return;
+    clientAborted = true;
+    upstream.destroy();
+  });
   upstream.on("timeout", () => {
     upstream.destroy(new Error("Upstream response timed out"));
   });
   upstream.on("error", (error) => {
+    if (clientAborted) return;
     if (response.headersSent) {
       response.destroy(error);
       return;
@@ -1218,11 +1336,17 @@ function proxyUpgrade(
     port: target.port,
     method: request.method,
     path: `${target.pathname.replace(/\/$/, "")}${pathname}`,
+    agent: false,
+    timeout: 0,
     headers:
       customHeaders ||
-      sanitizeHeaders(request.headers, target, stripBrowserOrigin),
+      sanitizeHeaders(request.headers, target, stripBrowserOrigin, {
+        isUpgrade: true,
+      }),
   });
   upstream.on("upgrade", (response, upstreamSocket, upstreamHead) => {
+    socket.setTimeout(0);
+    upstreamSocket.setTimeout(0);
     const status = `HTTP/${response.httpVersion} ${response.statusCode} ${response.statusMessage}\r\n`;
     const headers = Object.entries(response.headers)
       .flatMap(([key, value]) =>
@@ -1259,6 +1383,7 @@ function fetchAllowedPortsFromBridge(bridge, blockedPorts) {
         method: "GET",
         path: `${bridge.pathname.replace(/\/$/, "")}/api/port-forwards`,
         headers: { host: bridge.host, accept: "application/json" },
+        agent: false,
         timeout: 3_000,
       },
       (res) => {
@@ -2136,6 +2261,13 @@ export function createPrivateGateway({
 
     const auth = await resolveAuth(request);
     if (!auth.ok) {
+      if (expectsJsonResponse(request, requestUrl.pathname)) {
+        sendJson(response, 401, {
+          error: "登录状态已过期，请刷新页面重新验证访问密钥",
+          code: "gateway_auth_required",
+        });
+        return;
+      }
       sendLogin(response, "", {
         nextPath: `${requestUrl.pathname}${requestUrl.search}`,
         userAgent: request.headers["user-agent"] || "",
@@ -2360,6 +2492,11 @@ export function createPrivateGateway({
     );
   };
   server = tls ? https.createServer(tls, handler) : http.createServer(handler);
+  // Keep idle HTTP/1.1 sockets open longer than reverse proxies / cloudflared
+  // (default keepAliveTimeout: 90s) and never terminate long-lived SSE streams.
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
+  server.requestTimeout = 0;
 
   const upgradePortProxy = async (request, socket, head, requestUrl) => {
     const parsed = parsePortProxyPath(requestUrl.pathname);

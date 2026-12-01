@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ChoiceMenu } from "@/components/choice-menu";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { ModelOption } from "@/features/workspace/types";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 
@@ -24,7 +25,7 @@ export function NewSessionSettings({
       signal: controller.signal,
     })
       .then(async (response) => {
-        const result = await response.json();
+        const result = await readJsonResponse(response, "无法读取模型");
         if (!response.ok) throw new Error(result.error || "无法读取模型");
         setCatalog({ host, models: result.models || [], error: "" });
       })
