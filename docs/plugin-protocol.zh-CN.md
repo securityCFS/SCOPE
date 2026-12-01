@@ -1,9 +1,9 @@
-# SCOPE 插件接入与开发指南（Protocol v1 / v2）
+# SCOPE 插件接入与开发指南（Protocol v1 / v2 / v3）
 
 [English](./plugin-protocol.md) | [简体中文](./plugin-protocol.zh-CN.md)
 
 > **SCOPE — One monitor for all agent sessions.**  
-> 无需修改核心源码，即可通过 SCOPE 插件机制接入 Git Worktree 隔离、跨 Agent 协同、集群调度器（Slurm / K8s / DLC）、实验看板或团队内部工作流。Protocol v2 完全向下兼容 v1。
+> 无需修改核心源码，即可通过 SCOPE 插件机制接入 Git Worktree 隔离、跨 Agent 协同、实时线上会议助手（如飞书会议）、集群调度器（Slurm / K8s / DLC）、实验看板或团队内部工作流。Protocol v3 完全向下兼容 v1 与 v2。
 
 > **安全边界声明**：本地导入的外部插件运行在 **Bridge 同一个 Node.js 进程** 中，拥有与 SCOPE 相同的本机文件、网络和 SSH 访问权限。清单里的 `capabilities` 与 `permissions` 仅用于在设置页向用户明示用途，**不是沙箱隔离**。请仅导入和启用经过源码审计的插件。
 
@@ -119,15 +119,15 @@ npm run plugin -- list
 
 | 字段 | 必填 | 校验规则 |
 | --- | --- | --- |
-| `protocolVersion` | 是 | 必须为数字 `1` |
-| `id` | 是 | 匹配 `/^[a-z][a-z0-9-]{1,63}$/`（2–64 字符），不能与内置插件 ID（`aliyun-dlc`）冲突 |
+| `protocolVersion` | 是 | 整数 `1`、`2` 或 `3` |
+| `id` | 是 | 匹配 `/^[a-z][a-z0-9-]{1,63}$/`（2–64 字符），不能与内置插件 ID（`aliyun-dlc`、`git-worktree`、`agent-collab`）冲突 |
 | `name`、`version`、`description` | 是 | 非空字符串，单项不超过 `1000` 字符 |
 | `entry` | 是 | 必须以 `.mjs` 结尾，且必须包含在 `files` 列表中 |
 | `files` | 是 | 显式列出 `1–100` 个相对 POSIX 路径（`/` 分隔），仅允许 `.mjs`、`.js`、`.json`、`.md`、`.css`、`.svg`；**不要**把 `scope-plugin.json` 或 `receipt.json` 列入 `files` |
 | `capabilities` | 是 | 字符串数组（每项 `<= 500` 字符），可为空数组 `[]` |
 | `permissions` | 是 | 权限说明字符串数组（每项 `<= 500` 字符），会直接展示在设置页插件卡片中 |
 | `settings` | 是 | 配置项数组（可为 `[]`），`key` 唯一且匹配 `/^[a-z][a-zA-Z0-9-]{0,63}$/` |
-| `settings[].type` | 是 | 支持 `"text"` 或 `"ssh-host"`（`ssh-host` 在设置页自动补全 `~/.ssh/config` 主机并校验 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`） |
+| `settings[].type` | 是 | v1 支持 `"text"`、`"ssh-host"`；v2 新增 `"boolean"`、`"select"`；v3 新增 `"secret"`（只写密文字段，禁止在清单里硬编码非空 `default`） |
 | `settings[].label` | 是 | 设置页表单显示名称 |
 | `settings[].default` | 否 | 可选默认字符串（运行时配置值最长 `4096` 字符） |
 | `settings[].placeholder` | 否 | 输入框占位提示文本 |
@@ -204,7 +204,9 @@ export function apply(ctx) {
 
 | 成员 | 说明 |
 | --- | --- |
-| `ctx.config` | 经清单校验后的配置对象（`Record<string, string>`）；用户在界面修改配置并保存后会重新挂载并传入最新配置 |
+| `ctx.config` | 经清单校验后的配置对象（`Record<string, string>`）；运行时可读取 `"secret"` 字段的真实密钥，而对外 HTTP 接口始终脱敏。用户保存配置后会重新挂载并传入最新配置 |
+| `ctx.dataDir` | Protocol v3+：插件专属持久化目录（`.scope/plugin-data/<id>/`），用于保存会议记录、会话绑定等本地状态 |
+| `ctx.host` | Protocol v2+：按 `manifest.capabilities` 门控注入的 Bridge 宿主能力 |
 | `ctx.action(id, handler)` | 绑定清单中声明的 `actions[].id`，返回可 JSON 序列化的值。`apply(ctx)` 结束前必须把声明的所有操作全部注册完毕，否则进入 `error` 状态 |
 | `ctx.onDispose(fn)` | 注册清理回调（支持同步/异步），在停用、重载配置或 Bridge 退出时按逆序调用 |
 
@@ -233,11 +235,13 @@ export function apply(ctx) {
 
 | 接口 | 请求体 | 成功响应 | 常见错误码 |
 | --- | --- | --- | --- |
-| `GET /api/plugins` | — | `200 { protocolVersion: 1, plugins: [...], loadErrors: [...] }` | — |
-| `GET /api/plugins/:id/config` | — | `200 { manifest, source, enabled, config, revision, status }` | `404` 插件不存在 |
-| `POST /api/plugins/:id/config` | `{ enabled: boolean, config: {...}, revision: number }` | `200` 保存后的最新描述（`revision` 自增） | `400` 校验失败；`409` `revision` 过旧或正在执行操作 |
+| `GET /api/plugins` | — | `200 { protocolVersion: 3, supportedProtocolVersions: [1, 2, 3], plugins: [...], loadErrors: [...] }` | — |
+| `GET /api/plugins/slots` | — | `200 { protocolVersion: 3, newSession: [...], conversationPanels: [...], topbarPanels: [...] }` | — |
+| `GET /api/plugins/:id/config` | — | `200 { manifest, source, enabled, config, configuredSecrets?, revision, status }`（`secret` 字段始终脱敏为空串） | `404` 插件不存在 |
+| `POST /api/plugins/:id/config` | `{ enabled: boolean, config: {...}, revision: number, clearSecrets?: string[] }` | `200` 保存后的脱敏描述（`revision` 自增） | `400` 校验失败；`409` `revision` 过旧或正在执行操作 |
 | `GET /api/plugins/:id/status` | — | `200 { state, result }` | `404` 插件不存在 |
-| `POST /api/plugins/:id/actions/:action` | JSON 对象（默认 `{}`） | `200`（外部插件返回值）/ `202`（内置异步扫描） | `404` 插件或操作不存在；`409` 未启用、加载中或执行中 |
+| `GET /api/plugins/:id/events` | 查询参数 `?since=<seq>&replay=1`；请求头 `Last-Event-ID` | `200 text/event-stream`（SSE 实时事件流 + 25 秒心跳） | `403` 未声明 `events:publish`；`404` 插件不存在；`409` 未启用或未就绪；`429` 订阅数超限 |
+| `POST /api/plugins/:id/actions/:action` | JSON 对象（默认 `{}`） | `200`（外部插件或 v2+ 插件）/ `202`（v1 内置异步扫描） | `404` 插件或操作不存在；`409` 未启用、加载中或执行中 |
 
 ---
 
@@ -277,6 +281,31 @@ Protocol v2 在保持零第三方前端代码注入、默认关闭零开销的�
      scope plugin call agent-collab spawn-peer --host=@local --cwd=. --provider=codex --prompt="独立审查改动" --useWorktree=true
      scope plugin call agent-collab list-peers --host=@local
      ```
+
+### Protocol v3 新增能力（向下兼容 v1 / v2）
+
+Protocol v3 面向实时事件流、带凭据接入（例如基于飞书 WebSocket 长连接的会议机器人）与持续多轮 Agent 决策编排，继续保持零第三方前端代码注入与默认关闭零开销：
+
+1. **只写密文配置字段（`settings[].type = "secret"`）**：
+   - 本地以 `0600` 权限落盘至 `.scope/plugin-data/<id>/settings.json`（或 `.scope/plugins/<id>.json`），插件运行时可通过 `ctx.config` 读取真实密钥；对外 HTTP 接口（`GET /api/plugins`、`GET/POST /api/plugins/:id/config`）**始终将密文字段脱敏为 `""`**，并通过 `configuredSecrets: string[]` 告知前端哪些密钥已配置。
+   - 修改其他设置时密文字段留空会自动保留已有密钥；显式清空时传入 `clearSecrets: string[]`。
+   - 校验层禁止在清单中为 `secret` 字段硬编码非空 `default`。
+2. **插件实时事件总线与 SSE 流（`events:publish` + `GET /api/plugins/:id/events`）**：
+   - 声明 `"events:publish"` 后注入 `ctx.host.events`：
+     - `publish(eventName, data)`（每插件有界 100 条环形缓冲，单事件上限 64 KB）
+     - `publishPanel(panelPayload)`（直接向已打开的声明式 UI 面板推送最新 `panel/v1` 快照）
+     - `invalidate(detail)`（通知已打开的 `live: true` 面板按当前上下文重新拉取 `slot.action`）
+     - `clear()`（清空事件缓冲）
+   - 前端通过 `GET /api/plugins/:id/events` 订阅实时流，支持 `Last-Event-ID` / `?since=<seq>` 断线补放与 25 秒心跳（无订阅时零定时器）。插件停用、重载或 Bridge 退出时自动重置缓冲、断开 SSE 连接并阻止旧挂载代继续发事件。
+3. **持续会话投递与跨项目只读上下文**：
+   - `sessions:send`：`ctx.host.sessions.send({ key?, host?, provider?, sessionId?, prompt, deliveryMode? })` 可向已有 Claude Code、Codex（`app-server`）或 Antigravity 会话持续追加消息（支持 `turn` / `steer` / `queue`），无需每次新开会话。
+   - `sessions:read` 在 `summary` 之外补充 `lastAssistantText`，便于会议机器人直接回传最新一轮 Agent 回复。
+   - `coordinator:read`：`ctx.host.coordinator.snapshot()` 提供跨主机、GPU、活跃会话与近期任务的有界只读快照。
+4. **全局工作台顶栏插槽（`slots.topbarPanel`）、实时声明式面板与 `ctx.dataDir`**：
+   - `slots.topbarPanel`：在工作台顶栏挂载全局按钮（打开时携带当前选中项目的 `host` 与 `cwd`），适合飞书会议助手等不局限于单一会话的场景。
+   - 在 `slots.conversationPanel` 或 `slots.topbarPanel` 声明 `live: true`（需 `protocolVersion: 3` 且声明 `"events:publish"`）后，声明式面板会自动订阅 `/api/plugins/:id/events` 并展示 `LIVE` 状态指示。
+   - `panel/v1` 列表项新增可选 `body` 字段，用于自然换行的长文本展示（实时转写、决策依据），与等宽 `code` 块区分。
+   - 外部 v3 插件额外获得 `ctx.dataDir`（指向 `.scope/plugin-data/<id>/`）。
 
 ### 内置可选插件（默认关闭，在「设置 → 插件」按需启用）
 

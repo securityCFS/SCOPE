@@ -20,6 +20,7 @@ import {
 import type { WorkspaceController } from "./use-workspace-controller";
 import type { Section } from "@/features/command-center/types";
 import { ScopeLogo } from "@/components/scope-logo";
+import { PluginTopbarSlots } from "@/features/plugins/PluginConversationSlots";
 import { useLocale, type SettingsTab } from "@/lib/i18n";
 
 export function WorkspaceTopbar({
@@ -151,6 +152,11 @@ export function WorkspaceTopbar({
             <span>{tr("返回会话", "Sessions")}</span>
           </button>
         )}
+        <PluginTopbarSlots
+          host={selectedProject?.host}
+          cwd={selectedProject?.cwd}
+          onChanged={refresh}
+        />
         {onOpenSettings && (
           <button
             type="button"

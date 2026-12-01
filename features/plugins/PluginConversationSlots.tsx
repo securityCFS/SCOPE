@@ -1,14 +1,20 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Bot,
   Check,
   Copy,
   GitBranch,
   LoaderCircle,
+  MessageSquare,
+  Mic,
   Plug,
+  Radio,
   RefreshCw,
+  Sparkles,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
@@ -18,6 +24,7 @@ import type {
   PluginPanelAction,
   PluginPanelForm,
   PluginPanelPayload,
+  PluginTopbarPanelSlot,
 } from "./types";
 import { usePluginSlots } from "./use-plugin-slots";
 import "./plugin-slots.css";
@@ -25,6 +32,12 @@ import "./plugin-slots.css";
 function SlotIcon({ icon }: { icon?: string }) {
   if (icon === "git-branch") return <GitBranch size={14} />;
   if (icon === "users") return <Users size={14} />;
+  if (icon === "video") return <Video size={14} />;
+  if (icon === "mic") return <Mic size={14} />;
+  if (icon === "radio") return <Radio size={14} />;
+  if (icon === "message-square") return <MessageSquare size={14} />;
+  if (icon === "bot") return <Bot size={14} />;
+  if (icon === "sparkles") return <Sparkles size={14} />;
   return <Plug size={14} />;
 }
 
@@ -158,7 +171,7 @@ function PluginPanelModal({
   onClose,
   onChanged,
 }: {
-  slot: PluginConversationPanelSlot;
+  slot: PluginConversationPanelSlot | PluginTopbarPanelSlot;
   context: {
     host: string;
     cwd: string;
@@ -175,6 +188,8 @@ function PluginPanelModal({
   const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
   const [copiedId, setCopiedId] = useState("");
+  const [liveState, setLiveState] = useState<"connecting" | "live" | "offline">("connecting");
+  const invalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const invoke = useCallback(
     async (actionId: string, extraInput: Record<string, unknown> = {}, isInitial = false) => {
@@ -282,6 +297,56 @@ function PluginPanelModal({
   }, [slot.pluginId, slot.action]);
 
   useEffect(() => {
+    if (!slot.live || typeof EventSource === "undefined") {
+      return;
+    }
+    const source = new EventSource(
+      bridgeUrl(`/api/plugins/${encodeURIComponent(slot.pluginId)}/events`),
+    );
+    const onOpen = () => setLiveState("live");
+    const onError = () => setLiveState("offline");
+    const onPanel = (event: Event) => {
+      try {
+        const parsed = JSON.parse((event as MessageEvent).data || "{}") as PluginPanelPayload;
+        if (parsed && typeof parsed === "object") {
+          setPayload(parsed);
+          setError("");
+          setLoading(false);
+        }
+      } catch {
+        /* ignore malformed panel frame */
+      }
+    };
+    const onInvalidate = () => {
+      if (invalidateTimerRef.current) clearTimeout(invalidateTimerRef.current);
+      invalidateTimerRef.current = setTimeout(() => {
+        invalidateTimerRef.current = null;
+        void invoke(slot.action, {}, false);
+      }, 180);
+    };
+    const onReset = () => {
+      setLiveState("offline");
+    };
+    source.addEventListener("open", onOpen);
+    source.addEventListener("error", onError);
+    source.addEventListener("panel", onPanel);
+    source.addEventListener("invalidate", onInvalidate);
+    source.addEventListener("reset", onReset);
+    return () => {
+      if (invalidateTimerRef.current) {
+        clearTimeout(invalidateTimerRef.current);
+        invalidateTimerRef.current = null;
+      }
+      source.removeEventListener("open", onOpen);
+      source.removeEventListener("error", onError);
+      source.removeEventListener("panel", onPanel);
+      source.removeEventListener("invalidate", onInvalidate);
+      source.removeEventListener("reset", onReset);
+      source.close();
+    };
+  }, [invoke, slot.action, slot.live, slot.pluginId]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -314,6 +379,21 @@ function PluginPanelModal({
             </div>
           </div>
           <div className="plugin-panel-head-actions">
+            {slot.live && (
+              <span
+                className={`plugin-panel-live is-${liveState}`}
+                title={
+                  liveState === "live"
+                    ? "已连接实时事件流"
+                    : liveState === "connecting"
+                      ? "正在连接实时事件流"
+                      : "实时流已断开，等待重连"
+                }
+              >
+                <i className="plugin-panel-live-dot" />
+                {liveState === "live" ? "LIVE" : liveState === "connecting" ? "连接中" : "重连中"}
+              </span>
+            )}
             <button
               type="button"
               className="plugin-panel-icon-btn"
@@ -408,6 +488,9 @@ function PluginPanelModal({
                           </div>
                         )}
                       </div>
+                      {item.body && (
+                        <p className="plugin-panel-body-text">{item.body}</p>
+                      )}
                       {item.code && (
                         <div className="plugin-panel-code-wrap">
                           <button
@@ -487,6 +570,7 @@ export function PluginConversationSlots({
       ))}
       {openSlot && (
         <PluginPanelModal
+          key={`${openSlot.pluginId}:${openSlot.id}`}
           slot={openSlot}
           context={{
             host,
@@ -495,6 +579,51 @@ export function PluginConversationSlots({
             sessionId: sessionId || "",
             key: sessionKey || "",
             title: title || "",
+          }}
+          onClose={() => setOpenSlot(null)}
+          onChanged={onChanged}
+        />
+      )}
+    </>
+  );
+}
+
+export function PluginTopbarSlots({
+  host,
+  cwd,
+  onChanged,
+}: {
+  host?: string;
+  cwd?: string;
+  onChanged?: () => void;
+}) {
+  const { topbarPanels } = usePluginSlots();
+  const [openSlot, setOpenSlot] = useState<PluginTopbarPanelSlot | null>(null);
+
+  if (!topbarPanels.length) return null;
+
+  return (
+    <>
+      {topbarPanels.map((slot) => (
+        <button
+          key={`${slot.pluginId}:${slot.id}`}
+          type="button"
+          className={`topbar-nav-btn ${openSlot?.pluginId === slot.pluginId && openSlot?.id === slot.id ? "active" : ""}`}
+          title={slot.description || slot.pluginName}
+          onClick={() => setOpenSlot(slot)}
+        >
+          <SlotIcon icon={slot.icon} />
+          <span>{slot.label}</span>
+        </button>
+      ))}
+      {openSlot && (
+        <PluginPanelModal
+          key={`${openSlot.pluginId}:${openSlot.id}`}
+          slot={openSlot}
+          context={{
+            host: host || "",
+            cwd: cwd || "",
+            provider: "",
           }}
           onClose={() => setOpenSlot(null)}
           onChanged={onChanged}

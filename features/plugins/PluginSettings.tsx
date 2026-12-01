@@ -20,7 +20,7 @@ export function PluginSettings({ hosts }: { hosts: Host[] }) {
       .then(async (r) => {
         const result = await readJsonResponse(r, "无法读取插件");
         if (!r.ok) throw new Error(result.error || "无法读取插件");
-        if (![1, 2].includes(result.protocolVersion)) {
+        if (![1, 2, 3].includes(result.protocolVersion)) {
           throw new Error("插件接口版本不兼容，请更新 SCOPE");
         }
         if (!abort.signal.aborted) {
@@ -41,7 +41,7 @@ export function PluginSettings({ hosts }: { hosts: Host[] }) {
           <h2>
             <Plug size={18} /> 插件
           </h2>
-          <p>按需启用内置或本地扩展插件（Protocol v1/v2），默认关闭零开销，独立管理连接与权限。</p>
+          <p>按需启用内置或本地扩展插件（Protocol v1/v2/v3），默认关闭零开销，独立管理连接与权限。</p>
         </div>
         <button
           className="center-secondary"

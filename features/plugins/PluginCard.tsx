@@ -10,11 +10,13 @@ import { notifyPluginsChanged } from "./use-plugin-slots";
 
 export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts: Host[] }) {
   const [draft, setDraft] = useState(plugin);
+  const [clearSecrets, setClearSecrets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<string | null>(null);
   const m = draft.manifest;
+  const configuredSecrets = draft.configuredSecrets || [];
   useEffect(() => {
     if (draft.status.state !== "loading") return;
     const abort = new AbortController();
@@ -39,11 +41,18 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
   }, [draft.status.state, m.id]);
 
   const supported =
-    [1, 2].includes(m.protocolVersion) &&
-    m.settings.every((f) => ["ssh-host", "text", "boolean", "select"].includes(f.type));
+    [1, 2, 3].includes(m.protocolVersion) &&
+    m.settings.every((f) => ["ssh-host", "text", "boolean", "select", "secret"].includes(f.type));
 
   function update(value: Partial<PluginDescriptor>) {
     setDraft((v) => ({ ...v, ...value }));
+    setSaved(false);
+  }
+
+  function toggleClearSecret(key: string) {
+    setClearSecrets((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
     setSaved(false);
   }
 
@@ -59,11 +68,13 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
           enabled: draft.enabled,
           config: draft.config,
           revision: draft.revision,
+          ...(clearSecrets.length ? { clearSecrets } : {}),
         }),
       });
       const res = await readJsonResponse(response, "保存失败");
       if (!response.ok) throw new Error(res.error || "保存失败");
       setDraft(res);
+      setClearSecrets([]);
       setSaved(true);
       notifyPluginsChanged();
     } catch (cause) {
@@ -97,6 +108,9 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
   if (m.slots?.newSession) slotHints.push(`新建会话选项（${m.slots.newSession.label}）`);
   if (m.slots?.conversationPanel) {
     slotHints.push(`会话顶栏面板（${m.slots.conversationPanel.label}）`);
+  }
+  if (m.slots?.topbarPanel) {
+    slotHints.push(`工作台顶栏面板（${m.slots.topbarPanel.label}）`);
   }
 
   return (
@@ -173,6 +187,52 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
                       </option>
                     ))}
                   </select>
+                </label>
+              );
+            }
+            if (field.type === "secret") {
+              const hasSaved = configuredSecrets.includes(field.key);
+              const markedClear = clearSecrets.includes(field.key);
+              return (
+                <label className="span-full" key={field.key}>
+                  <span className="scope-plugin-secret-label">
+                    <span>{field.label}</span>
+                    {hasSaved && !markedClear && (
+                      <span className="scope-plugin-secret-badge">已保存密钥</span>
+                    )}
+                    {markedClear && (
+                      <span className="scope-plugin-secret-badge is-clearing">保存后清除</span>
+                    )}
+                  </span>
+                  <div className="scope-plugin-secret-row">
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={draft.config[field.key] || ""}
+                      placeholder={
+                        hasSaved && !markedClear
+                          ? "已保存密钥（留空保持不变）"
+                          : field.placeholder || "输入密钥"
+                      }
+                      disabled={busy || markedClear}
+                      onChange={(e) => {
+                        if (markedClear) {
+                          setClearSecrets((prev) => prev.filter((item) => item !== field.key));
+                        }
+                        update({ config: { ...draft.config, [field.key]: e.target.value } });
+                      }}
+                    />
+                    {hasSaved && (
+                      <button
+                        type="button"
+                        className="center-secondary scope-plugin-secret-clear"
+                        disabled={busy}
+                        onClick={() => toggleClearSecret(field.key)}
+                      >
+                        {markedClear ? "取消清除" : "清除密钥"}
+                      </button>
+                    )}
+                  </div>
                 </label>
               );
             }
@@ -254,7 +314,18 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
             busy ||
             !supported ||
             (draft.enabled &&
-              m.settings.some((f) => f.requiredWhenEnabled && !draft.config[f.key]?.trim()))
+              m.settings.some((f) => {
+                if (!f.requiredWhenEnabled) return false;
+                if (draft.config[f.key]?.trim()) return false;
+                if (
+                  f.type === "secret" &&
+                  configuredSecrets.includes(f.key) &&
+                  !clearSecrets.includes(f.key)
+                ) {
+                  return false;
+                }
+                return true;
+              }))
           }
           onClick={() => void save()}
         >

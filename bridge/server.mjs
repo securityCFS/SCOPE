@@ -3219,11 +3219,13 @@ const handlePortForwards = portForwardRoutes({
 const pluginHostServices = createBridgePluginServices({
   registry: plugins,
   getSnapshot: () => snapshot,
+  getWorkbenchState: () => workbench.store.read(),
   runHostCommand,
   runSshCommand,
   cliConversations,
   sessionCatalog,
   appServerManager,
+  recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
   newSessionConnectionKey,

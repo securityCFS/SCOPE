@@ -17,17 +17,44 @@ function formatMessagesSummary(messages, maxChars = 4000) {
   return joined.length > maxChars ? joined.slice(-maxChars) : joined;
 }
 
+function extractLastAssistantText(messages, maxChars = 4000) {
+  if (!Array.isArray(messages) || !messages.length) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === "assistant" && String(m.text || "").trim()) {
+      const text = String(m.text).trim();
+      return text.length > maxChars ? text.slice(-maxChars) : text;
+    }
+  }
+  return "";
+}
+
+function parseCatalogKey(raw) {
+  if (typeof raw !== "string" || !raw.startsWith("[")) return null;
+  try {
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length === 3 && arr.every((x) => typeof x === "string")) {
+      return { host: arr[0], provider: arr[1], sessionId: arr[2] };
+    }
+  } catch {
+    /* ignore malformed key */
+  }
+  return null;
+}
+
 /**
- * Connects SCOPE Bridge runtime services into the capability-gated Plugin Protocol v2 host context.
+ * Connects SCOPE Bridge runtime services into the capability-gated Plugin Protocol v2 / v3 host context.
  */
 export function createBridgePluginServices({
   registry,
   getSnapshot,
+  getWorkbenchState,
   runHostCommand,
   runSshCommand,
   cliConversations,
   sessionCatalog,
   appServerManager,
+  recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
   newSessionConnectionKey,
@@ -140,11 +167,13 @@ export function createBridgePluginServices({
           if (t.error) tailMsgs.push({ role: "error", text: t.error });
         }
         let summary = formatMessagesSummary(tailMsgs);
-        if (!summary && cliSession.sessionId) {
+        let lastAssistantText = extractLastAssistantText(tailMsgs);
+        if ((!summary || !lastAssistantText) && cliSession.sessionId) {
           const catKey = catalogKey(cliSession.host, cliSession.provider, cliSession.sessionId);
           try {
             const dlg = await sessionCatalog.dialogue(catKey);
-            summary = formatMessagesSummary(dlg?.messages) || dlg?.summary || "";
+            if (!summary) summary = formatMessagesSummary(dlg?.messages) || dlg?.summary || "";
+            if (!lastAssistantText) lastAssistantText = extractLastAssistantText(dlg?.messages);
           } catch {
             /* ignore fallback miss */
           }
@@ -158,6 +187,7 @@ export function createBridgePluginServices({
           title: cliSession.title || "",
           status: cliSession.status || "idle",
           summary,
+          lastAssistantText,
         };
       }
 
@@ -196,6 +226,7 @@ export function createBridgePluginServices({
               title: matched.rollout?.firstUser || matched.rollout.id,
               status: matched.status || "running",
               summary: lines.join("\n\n").slice(0, 4000),
+              lastAssistantText: String(matched.rollout?.lastAssistant || "").trim().slice(0, 4000),
             };
           }
         }
@@ -215,6 +246,7 @@ export function createBridgePluginServices({
             title: entry?.title || sessionId || resolvedKey,
             status: "idle",
             summary: formatMessagesSummary(dlg?.messages) || dlg?.summary || entry?.preview || "",
+            lastAssistantText: extractLastAssistantText(dlg?.messages),
           };
         } catch {
           if (entry) {
@@ -227,11 +259,212 @@ export function createBridgePluginServices({
               title: entry.title || entry.sessionId,
               status: "idle",
               summary: entry.preview || "",
+              lastAssistantText: "",
             };
           }
         }
       }
       return null;
+    },
+    async sendSession({
+      key = "",
+      host = "",
+      provider = "",
+      sessionId = "",
+      cwd = "",
+      prompt = "",
+      deliveryMode = "auto",
+      model = "",
+      effort = "",
+      permissionMode = "",
+      agyProfile = "",
+    } = {}) {
+      const text = String(prompt || "").trim();
+      if (!text || text.length > 60_000) {
+        throw new Error("请输入有效的会话消息（1–60000 字符）");
+      }
+      if (!["auto", "queue", "steer"].includes(deliveryMode)) {
+        throw new Error("无效的投递模式（仅支持 auto / queue / steer）");
+      }
+
+      const parsedKey = parseCatalogKey(key);
+      let cliSession = key ? cliConversations?.sessions?.get(key) : null;
+      const catalogEntry =
+        !cliSession && key && sessionCatalog ? sessionCatalog.get(key) : null;
+
+      const resolvedHost = String(
+        host || cliSession?.host || catalogEntry?.host || parsedKey?.host || "",
+      ).trim();
+      const resolvedProvider = String(
+        provider || cliSession?.provider || catalogEntry?.provider || parsedKey?.provider || "",
+      ).trim();
+      const resolvedSessionId = String(
+        sessionId || cliSession?.sessionId || catalogEntry?.sessionId || parsedKey?.sessionId || "",
+      ).trim();
+
+      if (!cliSession && resolvedSessionId && ["claude", "antigravity"].includes(resolvedProvider)) {
+        for (const candidate of cliConversations?.sessions?.values?.() || []) {
+          if (
+            candidate.sessionId === resolvedSessionId &&
+            (!resolvedHost || candidate.host === resolvedHost) &&
+            candidate.provider === resolvedProvider
+          ) {
+            cliSession = candidate;
+            break;
+          }
+        }
+      }
+
+      if (resolvedProvider === "claude" || resolvedProvider === "antigravity") {
+        const targetKey =
+          cliSession?.key ||
+          key ||
+          (resolvedHost && resolvedSessionId
+            ? catalogKey(resolvedHost, resolvedProvider, resolvedSessionId)
+            : "");
+        if (!targetKey) {
+          throw new Error("请提供目标会话的 key 或 sessionId");
+        }
+        if (
+          cliSession &&
+          ["running", "waiting_permission"].includes(cliSession.status) &&
+          cliSession.job?.interactive &&
+          cliSession.job?.supportsControl !== false &&
+          typeof cliConversations?.control === "function"
+        ) {
+          const mode = deliveryMode === "steer" ? "steer" : "queue";
+          await cliConversations.control({
+            key: cliSession.key,
+            action: "message",
+            mode,
+            prompt: text,
+          });
+          notifyClients?.();
+          return {
+            ok: true,
+            key: cliSession.key,
+            sessionId: cliSession.sessionId || resolvedSessionId,
+            host: cliSession.host,
+            provider: cliSession.provider,
+            deliveryMode: mode,
+            status: cliSession.status,
+          };
+        }
+        const sent = await cliConversations.send({
+          key: targetKey,
+          host: resolvedHost || undefined,
+          provider: resolvedProvider,
+          cwd: cwd || cliSession?.cwd || catalogEntry?.cwd || undefined,
+          prompt: text,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+          ...(permissionMode ? { permissionMode } : {}),
+          ...(resolvedProvider === "antigravity" && agyProfile ? { agyProfile } : {}),
+        });
+        notifyClients?.();
+        return {
+          ok: true,
+          key: sent.key,
+          sessionId: sent.sessionId || resolvedSessionId,
+          host: sent.host,
+          provider: sent.provider,
+          deliveryMode: "turn",
+          status: sent.status,
+        };
+      }
+
+      if (resolvedProvider === "codex") {
+        if (!resolvedHost || !resolvedSessionId) {
+          throw new Error("向 Codex 会话发送消息需要有效的 host 与 sessionId");
+        }
+        if (!appServerManager?.isConnected?.(resolvedHost, resolvedSessionId)) {
+          if (typeof recoverHostAppServerSessions === "function") {
+            await recoverHostAppServerSessions(resolvedHost);
+          }
+        }
+        if (!appServerManager?.isConnected?.(resolvedHost, resolvedSessionId)) {
+          throw new Error("目标 Codex 会话尚未连接 app-server");
+        }
+        const managedSession = appServerManager
+          .sessionRecords?.()
+          ?.find(
+            (s) => s.host === resolvedHost && s.sessionId === resolvedSessionId,
+          );
+        const effectiveMode =
+          managedSession?.status === "working"
+            ? deliveryMode === "queue"
+              ? "queue"
+              : "steer"
+            : "turn";
+        if (effectiveMode === "queue") {
+          appServerManager.enqueueTurn(resolvedHost, resolvedSessionId, text, { attachments: [] });
+        } else if (effectiveMode === "steer") {
+          await appServerManager.steerTurn(resolvedHost, resolvedSessionId, text, { attachments: [] });
+        } else {
+          await appServerManager.startTurn(resolvedHost, resolvedSessionId, text, { attachments: [] });
+        }
+        notifyClients?.();
+        return {
+          ok: true,
+          key: catalogKey(resolvedHost, "codex", resolvedSessionId),
+          sessionId: resolvedSessionId,
+          host: resolvedHost,
+          provider: "codex",
+          deliveryMode: effectiveMode,
+          status: "running",
+        };
+      }
+
+      throw new Error(`不支持的目标 Agent：${resolvedProvider || "unknown"}`);
+    },
+    readCoordinatorSnapshot() {
+      const snap = getSnapshot?.() || {};
+      const wb = getWorkbenchState?.() || null;
+      const projects = (snap.management?.projects || []).slice(0, 40).map((p) => ({
+        host: p.host,
+        cwd: p.cwd,
+        name: p.name || "",
+      }));
+      const hosts = (snap.hosts || []).slice(0, 30).map((h) => ({
+        alias: h.alias,
+        reachable: Boolean(h.reachable),
+        stale: Boolean(h.stale || h.inventoryError),
+        gpus: Array.isArray(h.gpus)
+          ? h.gpus.slice(0, 16).map((g) => ({
+              index: g.index,
+              name: g.name,
+              utilizationGpu: g.utilizationGpu,
+              memoryUsedMiB: g.memoryUsedMiB,
+              memoryTotalMiB: g.memoryTotalMiB,
+            }))
+          : [],
+        activeSessions: (h.agents || [])
+          .filter((a) => a.rollout?.id && !a.rollout?.isSubagent)
+          .slice(0, 15)
+          .map((a) => ({
+            id: a.rollout.id,
+            cwd: a.cwd || a.rollout?.cwd || "",
+            status: a.status || "running",
+            title: String(a.title || a.rollout?.firstUser || "").slice(0, 160),
+            progress: String(a.suggestedSummary?.progress || "").slice(0, 240),
+          })),
+      }));
+      const recentTasks = Array.isArray(wb?.tasks)
+        ? wb.tasks.slice(-15).map((t) => ({
+            id: t.id,
+            host: t.host,
+            cwd: t.cwd,
+            provider: t.provider,
+            status: t.status,
+            prompt: String(t.prompt || "").slice(0, 240),
+          }))
+        : [];
+      return {
+        generatedAt: snap.generatedAt || new Date().toISOString(),
+        projects,
+        hosts,
+        recentTasks,
+      };
     },
     async spawnSession({
       host,

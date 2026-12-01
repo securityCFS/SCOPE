@@ -8,9 +8,12 @@ const fail = (message) => { throw new Error(message); };
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
 function validateSettingField(field, protocolVersion) {
-  const allowedTypes = protocolVersion >= 2
-    ? ["text", "ssh-host", "boolean", "select"]
-    : ["text", "ssh-host"];
+  const allowedTypes =
+    protocolVersion >= 3
+      ? ["text", "ssh-host", "boolean", "select", "secret"]
+      : protocolVersion >= 2
+        ? ["text", "ssh-host", "boolean", "select"]
+        : ["text", "ssh-host"];
   if (
     !field ||
     typeof field.key !== "string" ||
@@ -22,6 +25,9 @@ function validateSettingField(field, protocolVersion) {
   }
   if (field.default !== undefined && typeof field.default !== "string") {
     fail("设置默认值必须是字符串");
+  }
+  if (field.type === "secret" && field.default) {
+    fail("secret 设置字段不能在清单中硬编码默认值");
   }
   if (field.type === "select") {
     if (
@@ -36,14 +42,18 @@ function validateSettingField(field, protocolVersion) {
   }
 }
 
-function validateExternalSlots(slots, actions, protocolVersion) {
+function validateExternalSlots(slots, actions, protocolVersion, capabilities = []) {
   if (slots === undefined) return;
-  if (protocolVersion < 2) fail("slots 声明需要插件协议 v2");
+  if (protocolVersion < 2) fail("slots 声明需要插件协议 v2 或 v3");
   if (!slots || typeof slots !== "object" || Array.isArray(slots)) fail("无效的 slots 声明");
   const actionIds = new Set(actions.map((a) => a.id));
+  const caps = new Set(capabilities);
   for (const key of Object.keys(slots)) {
-    if (!["newSession", "conversationPanel"].includes(key)) {
+    if (!["newSession", "conversationPanel", "topbarPanel"].includes(key)) {
       fail(`不支持的插件插槽：${key}`);
+    }
+    if (key === "topbarPanel" && protocolVersion < 3) {
+      fail("topbarPanel 插槽需要插件协议 v3");
     }
     const slot = slots[key];
     if (
@@ -59,12 +69,28 @@ function validateExternalSlots(slots, actions, protocolVersion) {
     ) {
       fail(`插槽 ${key} 声明无效`);
     }
+    if (slot.live !== undefined) {
+      if (typeof slot.live !== "boolean") {
+        fail(`插槽 ${key} 的 live 字段必须是布尔值`);
+      }
+      if (slot.live) {
+        if (key === "newSession") {
+          fail("newSession 插槽不支持 live 实时流");
+        }
+        if (protocolVersion < 3) {
+          fail("live 实时面板需要插件协议 v3");
+        }
+        if (!caps.has("events:publish")) {
+          fail("开启 live 实时面板需要在 capabilities 中声明 events:publish");
+        }
+      }
+    }
   }
 }
 
 export function validatePackageManifest(m) {
-  if (!m || ![1, 2].includes(m.protocolVersion)) {
-    fail("仅支持 SCOPE 插件协议 v1 / v2；其他生态插件需要适配");
+  if (!m || ![1, 2, 3].includes(m.protocolVersion)) {
+    fail("仅支持 SCOPE 插件协议 v1 / v2 / v3；其他生态插件需要适配");
   }
   if (typeof m.id !== "string" || !idPattern.test(m.id) || reserved.has(m.id)) {
     fail("插件 ID 无效或与内置插件冲突");
@@ -106,7 +132,7 @@ export function validatePackageManifest(m) {
     fail("插件操作重复");
   }
   if (m.view) fail("外部插件暂不支持自定义页面；请使用 json/v1 或 slots 声明式面板");
-  validateExternalSlots(m.slots, m.actions, m.protocolVersion);
+  validateExternalSlots(m.slots, m.actions, m.protocolVersion, m.capabilities);
   if (!Array.isArray(m.files) || !m.files.length || m.files.length > 100) {
     fail("files 必须明确列出 1–100 个文件");
   }

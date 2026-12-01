@@ -4,12 +4,13 @@ import { PluginConfigStore } from "./config-store.mjs";
 import { createPluginHostContext } from "./host-services.mjs";
 import { installedPackages, inspectPackage } from "./package.mjs";
 
-/** Trusted native Node extensions (Protocol v1 & v2), not a sandbox. */
+/** Trusted native Node extensions (Protocol v1 / v2 / v3), not a sandbox. */
 export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
   const manifest = pkg.manifest;
   const actionMeta = new Map(manifest.actions.map((a) => [a.id, a]));
+  const dataDir = path.join(stateDirectory, "plugin-data", manifest.id);
   const store = new PluginConfigStore({
-    filename: path.join(stateDirectory, "plugin-data", manifest.id, "settings.json"),
+    filename: path.join(dataDir, "settings.json"),
     migrate: () => ({
       enabled: false,
       config: Object.fromEntries(manifest.settings.map((f) => [f.key, f.default || ""])),
@@ -68,6 +69,7 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
   function dispose() {
     generation++;
     actions.clear();
+    hostServices?.registry?.eventHub?.reset?.(manifest.id);
     for (const fn of disposers.splice(0).reverse()) {
       try {
         Promise.resolve(fn()).catch((cause) => {
@@ -100,8 +102,9 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
       }
       const ctx = {
         config: store.read().config,
+        ...(manifest.protocolVersion >= 3 ? { dataDir } : {}),
         ...(manifest.protocolVersion >= 2 && hostServices
-          ? { host: createPluginHostContext(manifest, hostServices) }
+          ? { host: createPluginHostContext(manifest, hostServices, { isAlive: alive }) }
           : {}),
         action(id, handler) {
           if (!alive()) throw new Error("插件已卸载");
