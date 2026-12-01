@@ -74,7 +74,7 @@ const row = (index, content = `message ${index}`) => ({
   created_at: "2026-11-09T00:00:00Z",
 });
 
-test("AGY reads user, assistant and tool history without exporting system or thinking fields", async (t) => {
+test("AGY reads user, assistant, thinking, structured tools and filters raw system messages", async (t) => {
   const f = await fixture(t);
   await f.write([
     row(
@@ -83,10 +83,14 @@ test("AGY reads user, assistant and tool history without exporting system or thi
     ),
     {
       ...row(1, "answer"),
-      thinking: "not exported",
+      thinking: "plan step by step",
       tool_calls: [{ name: "read_file", args: { path: "demo.txt" } }],
     },
-    { ...row(2, "tool result"), type: "GENERIC", source: "MODEL" },
+    {
+      ...row(2, "Created At: 2026-11-09T00:00:01Z\nCompleted At: 2026-11-09T00:00:02Z\ntool result"),
+      type: "GENERIC",
+      source: "MODEL",
+    },
     { ...row(3, "not a user instruction"), type: "SYSTEM_MESSAGE" },
   ]);
   const value = f.probe();
@@ -95,10 +99,16 @@ test("AGY reads user, assistant and tool history without exporting system or thi
     ["user", "assistant", "activity"],
   );
   assert.equal(value.messages[0].text, "hello");
+  assert.equal(value.messages[1].thinking, "plan step by step");
+  assert.equal(value.messages[1].toolCalls[0].name, "read_file");
+  assert.equal(value.messages[1].toolCalls[0].summary, "demo.txt");
+  assert.match(value.messages[1].title, /read_file/);
   assert.match(value.messages[1].activity, /read_file/);
+  assert.match(value.messages[2].title, /工具结果 · read_file \(demo\.txt\) · 1\.0s/);
+  assert.equal(value.messages[2].text, "tool result");
   assert.doesNotMatch(
     JSON.stringify(value),
-    /not exported|hidden|not a user instruction/,
+    /hidden|not a user instruction/,
   );
   assert.equal(value.nextBefore, null);
 });
@@ -270,9 +280,28 @@ test("AGY extracts working and completed background subagents without leaking ra
     [
       JSON.stringify({
         step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM",
+        status: "DONE",
+        created_at: "2026-11-09T00:00:01Z",
+        content:
+          "The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-09T00:00:01Z sender=test-session priority=MESSAGE_PRIORITY_HIGH content=Audit /tmp/a.py carefully\n</SYSTEM_MESSAGE>",
+      }),
+      JSON.stringify({
+        step_index: 1,
         type: "PLANNER_RESPONSE",
         status: "DONE",
+        model: "gemini-3.5-flash",
+        created_at: "2026-11-09T00:00:02Z",
+        thinking: "Checking a.py before replying",
         tool_calls: [{ name: "read_file", args: { path: "/tmp/a.py" } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-11-09T00:00:03Z",
+        content: "Created At: 2026-11-09T00:00:02Z\nCompleted At: 2026-11-09T00:00:03Z\nline1: ok",
       }),
     ].join("\n") + "\n",
   );
@@ -291,6 +320,7 @@ test("AGY extracts working and completed background subagents without leaking ra
           args: {
             Role: '"Codebase Researcher"',
             TypeName: '"research"',
+            Prompt: '"Audit /tmp/a.py carefully"',
           },
         },
       ],
@@ -302,28 +332,132 @@ test("AGY extracts working and completed background subagents without leaking ra
       status: "DONE",
       content: 'Created the following subagent:\n{\n  "conversationId": "child-sub-1"\n}',
     },
+    {
+      step_index: 3,
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      content:
+        "The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-09T00:00:05Z sender=test-session/task-9 priority=MESSAGE_PRIORITY_HIGH content=Command exited with code 0\n</SYSTEM_MESSAGE>",
+    },
   ]);
 
   const live = f.probe();
+  assert.equal(live.totalSubagents, 1);
   assert.equal(live.subagents.length, 1);
   assert.equal(live.subagents[0].id, "child-sub-1");
+  assert.equal(live.subagents[0].agentId, "child-sub-1");
+  assert.equal(live.subagents[0].childId, "child-sub-1");
   assert.equal(live.subagents[0].role, "Codebase Researcher");
   assert.equal(live.subagents[0].typeName, "research");
+  assert.equal(live.subagents[0].model, "gemini-3.5-flash");
+  assert.equal(live.subagents[0].hasWorkflow, true);
   assert.equal(live.subagents[0].status, "working");
-  assert.equal(live.subagents[0].lastAction, "read_file");
+  assert.equal(live.subagents[0].lastAction, "read_file · tmp/a.py");
+  const subGroup = live.messages.find((m) => m.role === "subagent_group");
+  assert.ok(subGroup);
+  assert.equal(subGroup.subagents[0].id, "child-sub-1");
+  const notif = live.messages.find((m) => m.role === "agent_interaction" && m.interactionKind === "notification");
+  assert.ok(notif);
+  assert.match(notif.peerName, /task-9/);
 
   await appendFile(
     childFile,
     JSON.stringify({
-      step_index: 1,
+      step_index: 3,
       type: "PLANNER_RESPONSE",
       status: "DONE",
-      content: "finished analysis",
-      tool_calls: [],
+      model: "gemini-3.5-flash",
+      tool_calls: [
+        {
+          name: "send_message",
+          args: { Recipient: "test-session", Message: "Audit report: looks good." },
+        },
+      ],
+    }) +
+      "\n" +
+      JSON.stringify({
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-3.5-flash",
+        content: "finished analysis",
+        tool_calls: [],
+      }) +
+      "\n",
+  );
+  await appendFile(
+    f.filename,
+    JSON.stringify({
+      step_index: 4,
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      content:
+        "The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-09T00:00:08Z sender=child-sub-1 priority=MESSAGE_PRIORITY_HIGH content=Audit report: looks good.\n</SYSTEM_MESSAGE>",
     }) + "\n",
   );
   const done = f.probe();
   assert.equal(done.subagents[0].status, "completed");
+  const handback = done.messages.find(
+    (m) => m.role === "agent_interaction" && m.interactionKind === "handback",
+  );
+  assert.ok(handback);
+  assert.equal(handback.subagentId, "child-sub-1");
+  assert.equal(handback.peerName, "Codebase Researcher");
+  assert.equal(handback.text, "Audit report: looks good.");
+
+  // Subagent workflow inspection reads steps, pairs tool outputs, caches by version, and rejects foreign/traversal IDs
+  const wf = f.probe({
+    operation: "subagent_workflow",
+    subagentId: "child-sub-1",
+  });
+  assert.equal(wf.found, true);
+  assert.equal(wf.provider, "antigravity");
+  assert.equal(wf.subagentId, "child-sub-1");
+  assert.equal(wf.role, "Codebase Researcher");
+  assert.equal(wf.model, "gemini-3.5-flash");
+  assert.equal(wf.status, "completed");
+  assert.deepEqual(
+    wf.steps.map((s) => s.kind),
+    ["prompt", "thinking", "tool", "tool", "assistant"],
+  );
+  assert.equal(wf.steps[0].text, "Audit /tmp/a.py carefully");
+  assert.equal(wf.steps[1].text, "Checking a.py before replying");
+  assert.equal(wf.steps[2].toolName, "read_file");
+  assert.equal(wf.steps[2].output, "line1: ok");
+  assert.equal(wf.steps[2].durationMs, 1000);
+  assert.equal(wf.steps[3].toolName, "send_message");
+  assert.equal(wf.steps[4].text, "finished analysis");
+
+  const cached = f.probe({
+    operation: "subagent_workflow",
+    subagentId: "child-sub-1",
+    version: wf.version,
+  });
+  assert.equal(cached.notModified, true);
+
+  // Foreign conversation under brain/ cannot be probed via another parent sessionId
+  const foreignDir = path.join(root, "foreign-conv/.system_generated/logs");
+  await mkdir(foreignDir, { recursive: true });
+  await writeFile(
+    path.join(foreignDir, "transcript.jsonl"),
+    JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", content: "secret" }) + "\n",
+  );
+  const foreign = f.probe({
+    operation: "subagent_workflow",
+    subagentId: "foreign-conv",
+  });
+  assert.equal(foreign.found, false);
+
+  assert.throws(
+    () =>
+      f.probe({
+        operation: "subagent_workflow",
+        subagentId: "../test-session",
+      }),
+    /Invalid AGY subagent/,
+  );
 });
 
 test("historyContainsTurn and historyContainsUserPrompt deduplicate multi-prompt (steered/queued) turns and running prompts", () => {

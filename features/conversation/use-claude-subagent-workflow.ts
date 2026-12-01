@@ -42,14 +42,16 @@ export function useClaudeSubagentWorkflow(
             (item) =>
               item.id === selectedId ||
               item.agentId === selectedId ||
+              item.childId === selectedId ||
               item.toolUseId === selectedId,
           ) || null
         : null,
     [subagents, selectedId],
   );
-  const lookupId = selected?.agentId || selected?.id || selectedId || "";
+  const lookupId =
+    selected?.childId || selected?.agentId || selected?.id || selectedId || "";
   const canFetchDisk = Boolean(
-    provider === "claude" &&
+    (provider === "claude" || provider === "antigravity") &&
       catalogKey &&
       !catalogKey.startsWith("cli:") &&
       lookupId,

@@ -99,14 +99,22 @@ function mergeNativeSubagents(
   preferLive: boolean,
 ): NativeSubagent[] {
   const byKey = new Map<string, NativeSubagent>();
-  const keyFor = (item: NativeSubagent) => item.toolUseId || item.id;
+  const keyFor = (item: NativeSubagent) =>
+    item.childId || item.agentId || item.toolUseId || item.id;
   const ordered = preferLive
     ? [...historySubs, ...liveSubs]
     : [...liveSubs, ...historySubs];
   for (const item of ordered) {
     if (!item?.id) continue;
     const key = keyFor(item);
-    const prev = byKey.get(key) || byKey.get(item.id);
+    const existingKey =
+      (byKey.has(key) && key) ||
+      (item.childId && byKey.has(item.childId) && item.childId) ||
+      (item.agentId && byKey.has(item.agentId) && item.agentId) ||
+      (item.toolUseId && byKey.has(item.toolUseId) && item.toolUseId) ||
+      (byKey.has(item.id) && item.id) ||
+      "";
+    const prev = existingKey ? byKey.get(existingKey) : undefined;
     if (!prev) {
       byKey.set(key, item);
       continue;
@@ -120,10 +128,13 @@ function mergeNativeSubagents(
       ? {
           ...prev,
           ...item,
-          agentId: item.agentId || prev.agentId,
+          agentId: item.agentId || prev.agentId || item.childId || prev.childId,
+          childId: item.childId || prev.childId,
           toolUseId: item.toolUseId || prev.toolUseId,
           model: item.model || prev.model,
           spawnDepth: item.spawnDepth ?? prev.spawnDepth,
+          promptPreview: item.promptPreview || prev.promptPreview,
+          taskTitle: item.taskTitle || prev.taskTitle,
           steps: item.steps?.length ? item.steps : prev.steps,
           partial: item.partial || prev.partial,
           hasWorkflow: Boolean(item.hasWorkflow || prev.hasWorkflow),
@@ -131,14 +142,20 @@ function mergeNativeSubagents(
       : {
           ...item,
           ...prev,
-          agentId: prev.agentId || item.agentId,
+          agentId: prev.agentId || item.agentId || prev.childId || item.childId,
+          childId: prev.childId || item.childId,
           toolUseId: prev.toolUseId || item.toolUseId,
           model: prev.model || item.model,
           spawnDepth: prev.spawnDepth ?? item.spawnDepth,
+          promptPreview: prev.promptPreview || item.promptPreview,
+          taskTitle: prev.taskTitle || item.taskTitle,
           steps: prev.steps?.length ? prev.steps : item.steps,
           partial: prev.partial || item.partial,
           hasWorkflow: Boolean(prev.hasWorkflow || item.hasWorkflow),
         };
+    if (existingKey && existingKey !== key) {
+      byKey.delete(existingKey);
+    }
     byKey.set(key, merged);
   }
   return Array.from(byKey.values());
@@ -500,8 +517,10 @@ export function NativeConversation({
     resolvedSessionId
       ? JSON.stringify([entry.host, entry.provider, resolvedSessionId])
       : entry.key;
+  const canInspectSubagents =
+    entry.provider === "claude" || entry.provider === "antigravity";
   const isDrawerOpen =
-    openSubagent?.entryKey === entry.key && entry.provider === "claude";
+    openSubagent?.entryKey === entry.key && canInspectSubagents;
   const activeSubagentId = isDrawerOpen ? openSubagent.id : null;
   const claudeWorkflow = useClaudeSubagentWorkflow(
     resolvedCatalogKey,
@@ -512,7 +531,7 @@ export function NativeConversation({
   const subagentDrawerItems = useMemo(
     () =>
       subagents.map((item) => ({
-        id: item.id,
+        id: item.childId || item.agentId || item.id,
         label: item.role || item.id,
         role: item.role,
         typeName: item.typeName,
@@ -880,7 +899,7 @@ export function NativeConversation({
               onChanged={onChanged}
             />
             {subagentPrefs.showHeaderBadge &&
-              entry.provider === "claude" &&
+              canInspectSubagents &&
               totalSubagentsCount > 0 && (
               <button
                 type="button"
@@ -888,7 +907,12 @@ export function NativeConversation({
                 onClick={() =>
                   setOpenSubagent({
                     entryKey: entry.key,
-                    id: subagents.length === 1 ? subagents[0].id : null,
+                    id:
+                      subagents.length === 1
+                        ? subagents[0].childId ||
+                          subagents[0].agentId ||
+                          subagents[0].id
+                        : null,
                   })
                 }
                 title={tr(
@@ -931,12 +955,12 @@ export function NativeConversation({
             provider={entry.provider}
             host={entry.host}
             cwd={entry.cwd}
-            canInspectSubagent={entry.provider === "claude"}
+            canInspectSubagent={canInspectSubagents}
             onAccounts={!isLocalReadOnly ? onAccounts : undefined}
             onInspectSubagent={(item) =>
               setOpenSubagent({
                 entryKey: entry.key,
-                id: item.agentId || item.id,
+                id: item.childId || item.agentId || item.id,
               })
             }
             value={{
@@ -988,7 +1012,7 @@ export function NativeConversation({
                   host={entry.host}
                   cwd={entry.cwd}
                   subagents={subagents}
-                  canInspectSubagent={entry.provider === "claude"}
+                  canInspectSubagent={canInspectSubagents}
                   onInspectSubagent={(subId) =>
                     setOpenSubagent({ entryKey: entry.key, id: subId })
                   }
@@ -998,11 +1022,11 @@ export function NativeConversation({
                   turn.subagents.length > 0 && (
                   <InlineTaskSubagentGroup
                     subagents={turn.subagents}
-                    canInspect={entry.provider === "claude"}
+                    canInspect={canInspectSubagents}
                     onInspect={(item) =>
                       setOpenSubagent({
                         entryKey: entry.key,
-                        id: item.agentId || item.id,
+                        id: item.childId || item.agentId || item.id,
                       })
                     }
                   />
@@ -1075,11 +1099,11 @@ export function NativeConversation({
                   : subagents.slice(0, 6)
               }
               totalCount={totalSubagentsCount}
-              canInspect={entry.provider === "claude"}
+              canInspect={canInspectSubagents}
               onInspect={(item) =>
                 setOpenSubagent({
                   entryKey: entry.key,
-                  id: item.agentId || item.id,
+                  id: item.childId || item.agentId || item.id,
                 })
               }
               onOpenDirectory={() =>
@@ -1346,7 +1370,7 @@ export function NativeConversation({
       </div>
       <SubagentWorkflowDrawer
         open={isDrawerOpen}
-        providerLabel="Claude Code"
+        providerLabel={entry.provider === "antigravity" ? "Antigravity" : "Claude Code"}
         items={subagentDrawerItems}
         totalSubagents={totalSubagentsCount}
         selectedId={activeSubagentId}

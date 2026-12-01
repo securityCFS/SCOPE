@@ -94,10 +94,15 @@ function formatDuration(ms?: number | null): string {
 }
 
 function extractHandbackMarkdown(step: SubagentWorkflowStep): string | null {
-  if (step.toolName !== "SubagentHandback" || !step.inputPreview) return null;
+  if (
+    (step.toolName !== "SubagentHandback" && step.toolName !== "send_message") ||
+    !step.inputPreview
+  ) {
+    return null;
+  }
   try {
     const parsed = JSON.parse(step.inputPreview) as Record<string, unknown>;
-    for (const key of ["result", "report", "summary", "message", "output"]) {
+    for (const key of ["Message", "result", "report", "summary", "message", "output"]) {
       const value = parsed[key];
       if (typeof value === "string" && value.trim()) return value.trim();
     }

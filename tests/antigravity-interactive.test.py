@@ -29,6 +29,14 @@ for line in sys.stdin:
   turn+=1;prompt_id=v['id'];text=p['prompt'][0]['text']
   if text=='stop-test':continue
   if text=='steer-hold-test':continue
+  if text=='thought-plan-subagent-test':
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'agent_thought_chunk','content':{'type':'text','text':'Thinking part 1. '}}}))
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'agent_thought_chunk','content':{'type':'text','text':'Part 2.'}}}))
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'plan','entries':[{'content':'Read code','status':'completed'},{'content':'Run checks','status':'in_progress'}]}}))
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'tool_call','toolCallId':'call-sub-1','title':'Run invoke_subagent','rawInput':{'Role':'Code Reviewer','TypeName':'research','Prompt':'Check bridge'},'status':'in_progress'}}))
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'tool_call_update','toolCallId':'call-sub-1','status':'completed','content':[{'type':'content','content':{'type':'text','text':'Created the following subagent:\n{"conversationId":"child-agy-99"}'}}]}}))
+   emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'All done'}}}))
+   answer(prompt_id,{'stopReason':'end_turn'});continue
   if turn>1:
    emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'REPLY:'+text+'|'}}}))
    answer(prompt_id,{'stopReason':'end_turn'});continue
@@ -116,5 +124,23 @@ class AcpTest(unittest.TestCase):
         done = self.wait(lambda v: v["status"] == "stopped")
         self.assertFalse(done["permissions"])
         self.assertIsNone(external.poll())
+
+    def test_streams_thinking_plan_and_subagent_child_id(self):
+        self.start("thought-plan-subagent-test")
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual(done["text"], "All done")
+        thoughts = [e for e in done["events"] if e["kind"] == "thinking"]
+        self.assertEqual(len(thoughts), 1)
+        self.assertEqual(thoughts[0]["text"], "Thinking part 1. Part 2.")
+        plans = [e for e in done["events"] if e["kind"] == "plan"]
+        self.assertEqual(len(plans), 1)
+        self.assertIn("✓ Read code", plans[0]["text"])
+        self.assertIn("● Run checks", plans[0]["text"])
+        tool_ev = next(e for e in done["events"] if e["kind"] == "tool" and e.get("id") == "call-sub-1")
+        self.assertEqual(tool_ev.get("childId"), "child-agy-99")
+        sub = next(s for s in done["subagents"] if s.get("childId") == "child-agy-99")
+        self.assertEqual(sub["role"], "Code Reviewer")
+        self.assertEqual(sub["agentId"], "child-agy-99")
+        self.assertTrue(sub.get("hasWorkflow"))
 
 if __name__ == "__main__": unittest.main()

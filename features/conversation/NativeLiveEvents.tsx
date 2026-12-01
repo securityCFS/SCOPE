@@ -1,5 +1,13 @@
 "use client";
-import { ArrowDownLeft, ArrowUpRight, ChevronRight } from "lucide-react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Brain,
+  ChevronRight,
+  ListChecks,
+  Terminal,
+  Wrench,
+} from "lucide-react";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
@@ -16,6 +24,7 @@ export type LiveEvent = {
   text?: string;
   name?: string;
   id?: string;
+  childId?: string;
   input?: unknown;
   subtype?: string;
   code?: string;
@@ -31,6 +40,87 @@ function extractAgentIdFromResult(text?: string): string {
   const m = text.match(/agentId:\s*([a-zA-Z0-9_-]+)/);
   if (!m) return "";
   return m[1].startsWith("agent-") ? m[1] : `agent-${m[1]}`;
+}
+
+function extractAgyChildId(
+  inp: Record<string, unknown> | null,
+  resultText: string,
+): string {
+  const haystacks = [resultText];
+  if (inp?.content !== undefined) {
+    try {
+      haystacks.push(JSON.stringify(inp.content));
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const raw of haystacks) {
+    if (!raw) continue;
+    const m = raw.match(/"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"/);
+    if (m) return m[1];
+  }
+  return "";
+}
+
+function normalizeLiveToolName(name?: string): string {
+  const raw = String(name || "").trim();
+  return raw.startsWith("Run ") ? raw.slice(4).trim() : raw;
+}
+
+function stripTimestampHeaders(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  let idx = 0;
+  while (
+    idx < lines.length &&
+    idx < 8 &&
+    /^(Created At|Completed At):\s*\S+\s*$/.test(lines[idx].trim())
+  ) {
+    idx += 1;
+  }
+  const cleaned = lines.slice(idx).join("\n").trim();
+  return cleaned || raw.trim();
+}
+
+function extractAcpOutputText(content: unknown): string {
+  if (typeof content === "string") return stripTimestampHeaders(content);
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const entry of content) {
+    if (typeof entry === "string") {
+      parts.push(entry);
+    } else if (entry && typeof entry === "object") {
+      const obj = entry as Record<string, unknown>;
+      const nested =
+        obj.content && typeof obj.content === "object"
+          ? (obj.content as Record<string, unknown>)
+          : obj;
+      if (typeof nested.text === "string" && nested.text.trim()) {
+        parts.push(stripTimestampHeaders(nested.text));
+      }
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function formatToolSummaryTitle(
+  name: string | undefined,
+  toolArgs: Record<string, unknown> | null,
+  fallback: string,
+): string {
+  const firstLine =
+    String(name || "")
+      .split(/\r?\n/)
+      .map((ln) => ln.trim())
+      .find(Boolean) || fallback;
+  const cleanTitle = firstLine.length > 100 ? `${firstLine.slice(0, 100)}…` : firstLine;
+  if (
+    toolArgs &&
+    typeof toolArgs.toolSummary === "string" &&
+    toolArgs.toolSummary.trim()
+  ) {
+    return toolArgs.toolSummary.trim().slice(0, 100);
+  }
+  return cleanTitle;
 }
 
 export function NativeLiveEvents({
@@ -56,31 +146,84 @@ export function NativeLiveEvents({
     <>
       {events.map((event, index) => {
         if (event.kind === "tool_result") return null;
+        if (event.kind === "thinking") {
+          const text = String(event.text || "").trim();
+          if (!text) return null;
+          const preview = text.split(/\r?\n/).find((ln) => ln.trim()) || "";
+          return (
+            <details className="native-tool-event is-thinking" key={index}>
+              <summary>
+                <Brain size={13} />
+                <strong>{tr("思考过程", "Thinking")}</strong>
+                {preview && (
+                  <span className="native-tool-preview" title={preview}>
+                    {preview}
+                  </span>
+                )}
+              </summary>
+              <pre>{text}</pre>
+            </details>
+          );
+        }
+        if (event.kind === "plan") {
+          const text = String(event.text || "").trim();
+          if (!text) return null;
+          return (
+            <details className="native-tool-event is-plan" key={index} open>
+              <summary>
+                <ListChecks size={13} />
+                <strong>{tr("执行计划", "Plan")}</strong>
+              </summary>
+              <pre>{text}</pre>
+            </details>
+          );
+        }
         if (event.kind === "tool") {
           const inp =
             event.input && typeof event.input === "object"
               ? (event.input as Record<string, unknown>)
               : null;
+          const toolArgs =
+            inp?.rawInput && typeof inp.rawInput === "object"
+              ? (inp.rawInput as Record<string, unknown>)
+              : inp;
+          const baseName = normalizeLiveToolName(event.name);
           const results = events.filter(
             (item) => item.kind === "tool_result" && item.id === event.id,
           );
           const resultText = results.map((r) => r.text || "").join("\n");
+          const isAgySpawn =
+            baseName === "invoke_subagent" ||
+            (baseName === "swarm" && toolArgs?.action === "add") ||
+            Boolean(toolArgs && "Role" in toolArgs && "TypeName" in toolArgs);
 
-          if (event.name === "Agent" || event.name === "Task") {
+          if (event.name === "Agent" || event.name === "Task" || isAgySpawn) {
             if (!prefs.showInteractions) return null;
             const desc = String(
-              inp?.name || inp?.description || tr("子代理", "Subagent"),
+              toolArgs?.Role ||
+                toolArgs?.name ||
+                toolArgs?.description ||
+                tr("子代理", "Subagent"),
             );
-            const prompt = String(inp?.prompt || "");
+            const prompt = String(
+              toolArgs?.Prompt || toolArgs?.brief || toolArgs?.prompt || "",
+            );
             const matched = subagents.find(
               (s) =>
+                (event.childId &&
+                  (s.childId === event.childId ||
+                    s.agentId === event.childId ||
+                    s.id === event.childId)) ||
                 (event.id && s.toolUseId === event.id) ||
                 (event.id && s.id === event.id) ||
                 s.role === desc,
             );
             const jumpId =
+              event.childId ||
+              matched?.childId ||
               matched?.agentId ||
               matched?.id ||
+              extractAgyChildId(inp, resultText) ||
               extractAgentIdFromResult(resultText) ||
               event.id ||
               "";
@@ -136,11 +279,26 @@ export function NativeLiveEvents({
             );
           }
 
-          if (event.name === "SendMessage") {
+          if (event.name === "SendMessage" || baseName === "send_message") {
             if (!prefs.showInteractions) return null;
-            const to = String(inp?.to || inp?.recipient || "");
-            const summary = String(inp?.summary || "");
-            const body = String(inp?.message || inp?.content || "");
+            const to = String(
+              toolArgs?.Recipient || toolArgs?.to || toolArgs?.recipient || "",
+            );
+            const summary = String(toolArgs?.summary || "");
+            const body = String(
+              toolArgs?.Message || toolArgs?.message || toolArgs?.content || "",
+            );
+            const matched = to
+              ? subagents.find(
+                  (s) =>
+                    s.childId === to ||
+                    s.agentId === to ||
+                    s.id === to ||
+                    s.role === to,
+                )
+              : null;
+            const peerLabel = matched?.role || to;
+            const jumpId = matched?.childId || matched?.agentId || matched?.id || "";
             return (
               <details
                 className="agent-interaction-card is-outbound"
@@ -153,9 +311,9 @@ export function NativeLiveEvents({
                     {tr("主会话 → 协作消息", "Main → Agent")}
                   </span>
                   <span className="agent-interaction-copy">
-                    {to && (
-                      <span className="agent-interaction-peer" title={to}>
-                        {to}
+                    {peerLabel && (
+                      <span className="agent-interaction-peer" title={peerLabel}>
+                        {peerLabel}
                       </span>
                     )}
                     <span className="agent-interaction-preview">
@@ -163,6 +321,20 @@ export function NativeLiveEvents({
                     </span>
                   </span>
                   <span className="agent-interaction-right">
+                    {canInspectSubagent && jumpId && onInspectSubagent && (
+                      <button
+                        type="button"
+                        className="agent-interaction-jump"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onInspectSubagent(jumpId);
+                        }}
+                      >
+                        {tr("查看工作流", "Workflow")}
+                        <ChevronRight size={11} />
+                      </button>
+                    )}
                     <ChevronRight size={13} />
                   </span>
                 </summary>
@@ -228,10 +400,69 @@ export function NativeLiveEvents({
             );
           }
 
+          const acpStatus = typeof inp?.status === "string" ? inp.status : "";
+          const acpOutput = extractAcpOutputText(inp?.content);
+          const commandStr =
+            typeof toolArgs?.CommandLine === "string"
+              ? toolArgs.CommandLine
+              : typeof toolArgs?.command === "string"
+                ? toolArgs.command
+                : "";
+          const isCommand = Boolean(commandStr) || inp?.kind === "execute";
+          const displayInput =
+            inp?.rawInput !== undefined
+              ? inp.rawInput
+              : inp
+                ? Object.fromEntries(
+                    Object.entries(inp).filter(
+                      ([k]) => k !== "content" && k !== "status" && k !== "kind",
+                    ),
+                  )
+                : event.input;
+          const summaryTitle = formatToolSummaryTitle(
+            event.name,
+            toolArgs,
+            tr("工具调用", "Tool call"),
+          );
+          const statusLabel =
+            acpStatus === "completed"
+              ? tr("已完成", "Done")
+              : acpStatus === "failed" || acpStatus === "error"
+                ? tr("失败", "Failed")
+                : acpStatus === "in_progress" || acpStatus === "pending"
+                  ? tr("执行中", "Running")
+                  : "";
+          const formattedInput =
+            displayInput !== undefined &&
+            displayInput !== null &&
+            !(
+              typeof displayInput === "object" &&
+              !Array.isArray(displayInput) &&
+              Object.keys(displayInput as Record<string, unknown>).length === 0
+            )
+              ? JSON.stringify(displayInput, null, 2)
+              : "";
+
           return (
             <details className="native-tool-event" key={index}>
-              <summary>{event.name || "工具调用"}</summary>
-              <pre>{JSON.stringify(event.input, null, 2)}</pre>
+              <summary>
+                {isCommand ? <Terminal size={13} /> : <Wrench size={13} />}
+                <span className="native-tool-title" title={event.name || summaryTitle}>
+                  {summaryTitle}
+                </span>
+                {statusLabel && (
+                  <span className={`native-tool-status is-${acpStatus}`}>
+                    {statusLabel}
+                  </span>
+                )}
+              </summary>
+              {commandStr && (
+                <pre>
+                  <code>{commandStr}</code>
+                </pre>
+              )}
+              {formattedInput && !commandStr && <pre>{formattedInput}</pre>}
+              {acpOutput && <pre>{acpOutput}</pre>}
               {results.map((item, i) => (
                 <pre key={i}>{item.text}</pre>
               ))}
