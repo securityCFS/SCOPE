@@ -82,11 +82,29 @@ function normalizeToolInput(args) {
   return out;
 }
 
+const CREATED_SUBAGENT_RE =
+  /Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"/g;
+const SENDER_RE = /sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})/;
+const TIMESTAMP_HEADER_LINE_RE = /^(Created At|Completed At):\s*\S+\s*$/;
+
+function cleanGenericOutput(raw) {
+  const lines = String(raw || "").split(/\r?\n/);
+  let idx = 0;
+  while (idx < lines.length && idx < 8 && TIMESTAMP_HEADER_LINE_RE.test(lines[idx].trim())) {
+    idx += 1;
+  }
+  const cleaned = lines.slice(idx).join("\n").trim();
+  return cleaned || String(raw || "").trim();
+}
+
 export function parseTranscriptRows(rows, fallbackNow = Date.now()) {
   let sawPlannerResponse = false;
   let lastAssistantText = "";
   let lastError = "";
   const events = [];
+  const pendingToolIds = [];
+  const pendingSpawns = [];
+  const subagentsById = new Map();
 
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
@@ -96,17 +114,44 @@ export function parseTranscriptRows(rows, fallbackNow = Date.now()) {
 
     if (type === "PLANNER_RESPONSE") {
       sawPlannerResponse = true;
+      const thinking = typeof row.thinking === "string" ? row.thinking.trim() : "";
+      if (thinking) {
+        events.push({
+          kind: "thinking",
+          id: `step-${stepId}-think`,
+          text: thinking.slice(0, MAX_TEXT),
+          at,
+        });
+      }
       const content = typeof row.content === "string" ? row.content.trim() : "";
       const calls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
       for (let i = 0; i < calls.length; i += 1) {
         const call = calls[i];
         if (!call || typeof call !== "object") continue;
         const name = String(call.name || call.tool_name || "tool").slice(0, 80);
+        const input = normalizeToolInput(call.args || call.arguments || {});
+        const toolId = `step-${stepId}-tool-${i}`;
+        pendingToolIds.push(toolId);
+        if (name === "invoke_subagent" && input && typeof input === "object") {
+          pendingSpawns.push({
+            toolId,
+            role: String(input.Role || "子代理").slice(0, 120),
+            typeName: String(input.TypeName || "subagent").slice(0, 60),
+            promptPreview: String(input.Prompt || "").slice(0, 480),
+          });
+        } else if (name === "swarm" && input?.action === "add") {
+          pendingSpawns.push({
+            toolId,
+            role: String(input.name || "worker").slice(0, 120),
+            typeName: "swarm",
+            promptPreview: String(input.brief || "").slice(0, 480),
+          });
+        }
         events.push({
           kind: "tool",
-          id: `step-${stepId}-tool-${i}`,
+          id: toolId,
           name,
-          input: normalizeToolInput(call.args || call.arguments || {}),
+          input,
           at,
         });
       }
@@ -118,6 +163,52 @@ export function parseTranscriptRows(rows, fallbackNow = Date.now()) {
           text: content.slice(0, MAX_TEXT),
           at,
         });
+      }
+    } else if (type === "GENERIC") {
+      const rawContent = typeof row.content === "string" ? row.content : "";
+      const pairedId = pendingToolIds.shift() || "";
+      let matchedSubagent = false;
+      for (const match of rawContent.matchAll(CREATED_SUBAGENT_RE)) {
+        matchedSubagent = true;
+        const cid = match[1];
+        const meta = pendingSpawns.shift() || {
+          toolId: pairedId,
+          role: `子代理 ${cid.slice(0, 8)}`,
+          typeName: "subagent",
+          promptPreview: "",
+        };
+        const toolEvent = events.find((ev) => ev.kind === "tool" && ev.id === meta.toolId);
+        if (toolEvent) toolEvent.childId = cid;
+        subagentsById.set(cid, {
+          id: cid,
+          agentId: cid,
+          childId: cid,
+          role: meta.role,
+          typeName: meta.typeName,
+          background: true,
+          status: "working",
+          lastAction: "运行中",
+          hasWorkflow: true,
+          updatedAt: at,
+          ...(meta.promptPreview ? { promptPreview: meta.promptPreview } : {}),
+        });
+      }
+      const cleaned = cleanGenericOutput(rawContent || row.error || "");
+      if (pairedId && cleaned && !matchedSubagent) {
+        events.push({
+          kind: "tool_result",
+          id: pairedId,
+          text: cleaned.slice(0, 6000),
+          at,
+        });
+      }
+    } else if (type === "SYSTEM_MESSAGE" && typeof row.content === "string") {
+      const m = SENDER_RE.exec(row.content);
+      if (m && subagentsById.has(m[1])) {
+        const sub = subagentsById.get(m[1]);
+        sub.status = "completed";
+        sub.lastAction = "已完成";
+        sub.updatedAt = at;
       }
     } else if (type === "ERROR_MESSAGE" || row.status === "ERROR") {
       const errText = String(row.content || row.error || "Antigravity 执行出错")
@@ -141,6 +232,7 @@ export function parseTranscriptRows(rows, fallbackNow = Date.now()) {
     lastAssistantText,
     lastError,
     events: truncated ? events.slice(-MAX_EVENTS) : events,
+    subagents: [...subagentsById.values()].slice(-24),
     truncated,
   };
 }
@@ -396,6 +488,7 @@ export class LocalAntigravityRuntime {
         sessionId: conversationId,
         partial: summary.lastAssistantText,
         events: summary.events,
+        subagents: summary.subagents,
         truncated: summary.truncated,
       };
     }
@@ -405,6 +498,7 @@ export class LocalAntigravityRuntime {
         sessionId: conversationId,
         partial: summary.lastAssistantText,
         events: summary.events,
+        subagents: summary.subagents,
         truncated: summary.truncated,
       };
     }
@@ -419,6 +513,7 @@ export class LocalAntigravityRuntime {
         sessionId: conversationId,
         partial: "",
         events: summary.events,
+        subagents: summary.subagents,
         truncated: summary.truncated,
       };
     }
@@ -429,6 +524,7 @@ export class LocalAntigravityRuntime {
         text: "",
         error: summary.lastError,
         events: summary.events,
+        subagents: summary.subagents,
         truncated: summary.truncated,
       };
     }
@@ -441,6 +537,7 @@ export class LocalAntigravityRuntime {
       sessionId: conversationId,
       text: finalText,
       events: summary.events,
+      subagents: summary.subagents,
       truncated: summary.truncated,
     };
   }

@@ -1,6 +1,15 @@
-.native-tool-event { margin: 8px 0 16px; color: var(--muted); font-size: 12px; }
-.native-tool-event summary { cursor: pointer; padding: 6px 0; }
-.native-tool-event pre, .native-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; padding: 12px; background: var(--hover); border-radius: 8px; font-size: 12px; }
+.native-tool-event { margin: 8px 0 12px; color: var(--muted); font-size: 12px; }
+.native-tool-event summary { cursor: pointer; padding: 5px 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.native-tool-event summary svg { flex-shrink: 0; }
+.native-tool-event.is-thinking summary strong,
+.native-tool-event.is-plan summary strong { color: var(--text); font-weight: 500; flex-shrink: 0; }
+.native-tool-title,
+.native-tool-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-tool-preview { opacity: 0.78; }
+.native-tool-status { margin-left: auto; flex-shrink: 0; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line-soft); }
+.native-tool-status.is-failed,
+.native-tool-status.is-error { color: var(--red, #e5484d); border-color: color-mix(in srgb, var(--red, #e5484d) 45%, var(--line)); }
+.native-tool-event pre, .native-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; padding: 10px 12px; margin: 4px 0 0; background: var(--hover); border-radius: 8px; font-size: 12px; }
 .native-approval { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); }
 .native-approval strong { font-size: 14px; }
 .native-approval p, .native-approval label { font-size: 13px; overflow-wrap: anywhere; }

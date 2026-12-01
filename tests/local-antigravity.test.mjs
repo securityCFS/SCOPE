@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   LocalAntigravityRuntime,
   createRoutedAntigravityAdapter,
+  parseTranscriptRows,
 } from "../bridge/local/antigravity.mjs";
 import { pythonExecutable } from "../bridge/local/python-probe.mjs";
 import { CliConversations } from "../bridge/providers/conversations.mjs";
@@ -455,4 +456,56 @@ c.commit()`,
       ["assistant", "Hi from Desktop AGY!"],
     ],
   );
+});
+
+test("parseTranscriptRows extracts thinking, paired tool_result, and subagents for local Desktop AGY", () => {
+  const parsed = parseTranscriptRows([
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-01T00:00:01Z",
+      thinking: "Inspecting local build before delegating",
+      tool_calls: [
+        { name: "read_file", args: { Path: '"/repo/package.json"' } },
+        {
+          name: "invoke_subagent",
+          args: { Role: '"Test Runner"', TypeName: '"research"', Prompt: '"Run checks"' },
+        },
+      ],
+    },
+    {
+      step_index: 2,
+      type: "GENERIC",
+      created_at: "2026-12-01T00:00:02Z",
+      content: "Created At: 2026-12-01T00:00:01Z\nCompleted At: 2026-12-01T00:00:02Z\n{\"name\":\"scope\"}",
+    },
+    {
+      step_index: 3,
+      type: "GENERIC",
+      created_at: "2026-12-01T00:00:03Z",
+      content: 'Created the following subagent:\n{\n  "conversationId": "desktop-child-1"\n}',
+    },
+    {
+      step_index: 4,
+      type: "SYSTEM_MESSAGE",
+      created_at: "2026-12-01T00:00:04Z",
+      content:
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T00:00:04Z sender=desktop-child-1 priority=MESSAGE_PRIORITY_HIGH content=All green\n</SYSTEM_MESSAGE>",
+    },
+  ]);
+
+  assert.equal(parsed.sawPlannerResponse, true);
+  assert.equal(parsed.events[0].kind, "thinking");
+  assert.equal(parsed.events[0].text, "Inspecting local build before delegating");
+  assert.equal(parsed.events[1].kind, "tool");
+  assert.equal(parsed.events[1].name, "read_file");
+  assert.equal(parsed.events[2].kind, "tool");
+  assert.equal(parsed.events[2].childId, "desktop-child-1");
+  assert.equal(parsed.events[3].kind, "tool_result");
+  assert.equal(parsed.events[3].id, parsed.events[1].id);
+  assert.equal(parsed.events[3].text, '{"name":"scope"}');
+  assert.equal(parsed.subagents.length, 1);
+  assert.equal(parsed.subagents[0].childId, "desktop-child-1");
+  assert.equal(parsed.subagents[0].role, "Test Runner");
+  assert.equal(parsed.subagents[0].status, "completed");
 });

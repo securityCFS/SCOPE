@@ -1,4 +1,5 @@
 """Owned ACP v1 process. Durable controls; never takes over an external terminal."""
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -23,8 +24,32 @@ pending, requests, seen, queue, subagents = {}, {}, set(), [], {}
 child, stopping, finished, ready = None, None, False, False
 steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
+saw_acp_thought, seen_brain_thoughts, turn_started_at = False, set(), time.time()
 CREATED_SUBAGENT_RE = re.compile(r'Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"')
 SENDER_RE = re.compile(r'sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})')
+PATH_ARG_KEYS = {"Path", "AbsolutePath", "TargetFile", "file_path", "path", "DirectoryPath", "SearchPath"}
+
+def _parse_iso_ts(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return 0.0
+    try:
+        return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+def _summarize_tool_args(name, args):
+    if not isinstance(args, dict):
+        return ""
+    for key in ("Role", "Path", "AbsolutePath", "TargetFile", "file_path", "path", "CommandLine", "command", "Query", "query", "Url", "url", "Recipient", "name", "focus", "description"):
+        val = args.get(key)
+        cleaned = _clean_arg(val) if isinstance(val, str) else ""
+        if cleaned:
+            line = cleaned.splitlines()[0].strip()
+            if key in PATH_ARG_KEYS and ("/" in line or "\\" in line):
+                parts = [p for p in line.replace("\\", "/").rstrip("/").split("/") if p]
+                return ("/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else line))[:80]
+            return line[:80]
+    return ""
 
 def _clean_arg(value):
     if not isinstance(value, str):
@@ -84,15 +109,29 @@ def sync_brain_subagents():
             if not isinstance(row, dict): continue
             kind = row.get("type")
             if kind == "PLANNER_RESPONSE":
+                if not saw_acp_thought and isinstance(row.get("thinking"), str) and row["thinking"].strip():
+                    s_idx = row.get("step_index")
+                    row_ts = _parse_iso_ts(row.get("created_at"))
+                    if s_idx is not None and s_idx not in seen_brain_thoughts and (row_ts == 0.0 or row_ts >= turn_started_at - 2.0):
+                        seen_brain_thoughts.add(s_idx)
+                        emit("thinking", text=row["thinking"].strip()[:30000])
                 for call in row.get("tool_calls") or []:
                     if not isinstance(call, dict): continue
                     cname = call.get("name") or call.get("tool_name")
                     args = call.get("args") or call.get("arguments") or {}
                     if not isinstance(args, dict): continue
                     if cname == "invoke_subagent":
-                        pending_meta.append({"role": _clean_arg(args.get("Role"))[:120] or "子代理", "typeName": _clean_arg(args.get("TypeName"))[:60] or "subagent"})
+                        pending_meta.append({
+                            "role": _clean_arg(args.get("Role"))[:120] or "子代理",
+                            "typeName": _clean_arg(args.get("TypeName"))[:60] or "subagent",
+                            "promptPreview": _clean_arg(args.get("Prompt"))[:480],
+                        })
                     elif cname == "swarm" and _clean_arg(args.get("action")) == "add":
-                        pending_meta.append({"role": (_clean_arg(args.get("name")) or "worker")[:120], "typeName": "swarm"})
+                        pending_meta.append({
+                            "role": (_clean_arg(args.get("name")) or "worker")[:120],
+                            "typeName": "swarm",
+                            "promptPreview": _clean_arg(args.get("brief"))[:480],
+                        })
                     elif cname == "manage_subagents":
                         act = _clean_arg(args.get("Action"))
                         if act == "kill_all": killed_cids.update(ordered_cids)
@@ -105,16 +144,32 @@ def sync_brain_subagents():
             elif kind == "GENERIC" and isinstance(row.get("content"), str):
                 for m in CREATED_SUBAGENT_RE.finditer(row["content"]):
                     cid = m.group(1)
-                    meta = pending_meta.pop(0) if pending_meta else {"role": f"子代理 {cid[:8]}", "typeName": "subagent"}
+                    meta = pending_meta.pop(0) if pending_meta else {"role": f"子代理 {cid[:8]}", "typeName": "subagent", "promptPreview": ""}
                     if cid not in ordered_cids: ordered_cids.append(cid)
                     existing = next((e for k, e in subagents.items() if e.get("childId") == cid or k == cid), None)
                     if existing is None:
                         unbound = next((e for e in subagents.values() if not e.get("childId") and e.get("role") == meta["role"]), None)
                         if unbound is not None:
                             unbound["childId"] = cid
+                            unbound["agentId"] = cid
+                            unbound["hasWorkflow"] = True
+                            if meta.get("promptPreview") and not unbound.get("promptPreview"):
+                                unbound["promptPreview"] = meta["promptPreview"]
                             existing = unbound
                     if existing is None:
-                        subagents[cid] = {"id": cid, "childId": cid, "role": meta["role"], "typeName": meta["typeName"], "background": True, "status": "working", "lastAction": "运行中", "updatedAt": int(time.time() * 1000)}
+                        subagents[cid] = {
+                            "id": cid,
+                            "agentId": cid,
+                            "childId": cid,
+                            "role": meta["role"],
+                            "typeName": meta["typeName"],
+                            "background": True,
+                            "status": "working",
+                            "lastAction": "运行中",
+                            "hasWorkflow": True,
+                            "updatedAt": int(time.time() * 1000),
+                            **({"promptPreview": meta["promptPreview"]} if meta.get("promptPreview") else {}),
+                        }
             elif kind == "SYSTEM_MESSAGE" and isinstance(row.get("content"), str):
                 m = SENDER_RE.search(row["content"])
                 if m: completed_cids.add(m.group(1))
@@ -122,25 +177,33 @@ def sync_brain_subagents():
         for cid in ordered_cids[-24:]:
             entry = next((e for k, e in subagents.items() if e.get("childId") == cid or k == cid), None)
             if not entry: continue
+            entry["hasWorkflow"] = True
+            entry["agentId"] = cid
             c_logs = brain_root / cid / ".system_generated/logs"
             c_file = next((p for p in (c_logs / "transcript_full.jsonl", c_logs / "transcript.jsonl") if p.is_file()), None)
             if c_file is not None and brain_root in c_file.resolve().parents:
                 st = c_file.stat()
                 entry["updatedAt"] = int(st.st_mtime * 1000)
                 with c_file.open("rb") as ch:
-                    ch.seek(max(0, st.st_size - 16_384))
-                    cdata = ch.read(16_384)
-                if st.st_size > 16_384 and b"\n" in cdata:
+                    ch.seek(max(0, st.st_size - 32_768))
+                    cdata = ch.read(32_768)
+                if st.st_size > 32_768 and b"\n" in cdata:
                     cdata = cdata.split(b"\n", 1)[1]
-                last_action, last_row = "", {}
+                last_action, last_row, model = "", {}, ""
                 for cline in cdata.splitlines():
                     try: crow = json.loads(cline)
                     except (ValueError, UnicodeError): continue
                     if isinstance(crow, dict):
                         last_row = crow
+                        if not model and isinstance(crow.get("model"), str) and crow["model"].strip():
+                            model = crow["model"].strip()[:80]
                         for ccall in crow.get("tool_calls") or []:
                             if isinstance(ccall, dict) and (ccall.get("name") or ccall.get("tool_name")):
-                                last_action = str(ccall.get("name") or ccall.get("tool_name"))[:80]
+                                tname = str(ccall.get("name") or ccall.get("tool_name"))[:80]
+                                tsum = _summarize_tool_args(tname, ccall.get("args") or ccall.get("arguments") or {})
+                                last_action = f"{tname} · {tsum}"[:96] if tsum else tname
+                if model:
+                    entry["model"] = model
                 if cid in killed_cids: entry["status"] = "stopped"
                 elif last_row.get("type") == "ERROR_MESSAGE" or last_row.get("status") == "ERROR": entry["status"] = "failed"
                 elif last_row.get("type") == "PLANNER_RESPONSE" and last_row.get("status") == "DONE" and not (last_row.get("tool_calls") or []): entry["status"] = "completed"
@@ -190,8 +253,9 @@ def call(method, params, phase):
     send({"id": counter, "method": method, "params": params})
 
 def prompt(text):
-    global finished, active_prompt
+    global finished, active_prompt, turn_started_at
     finished = False
+    turn_started_at = time.time()
     name = re.match(r"^/([\w:-]+)(?:\s|$)", text.strip())
     if name and not any(c.get("name") == name[1] for c in state["commands"]):
         raise ValueError("/" + name[1] + " 不在当前 AGY ACP 命令目录中；请在原终端执行")
@@ -234,7 +298,7 @@ def next_setting():
         ready = True; prompt(config["prompt"])
 
 def frame(value):
-    global finished, settings
+    global finished, settings, saw_acp_thought
     if "method" in value:
         method, params = value["method"], value.get("params", {})
         if "id" in value:
@@ -267,15 +331,47 @@ def frame(value):
                 if events and events[-1]["kind"] == "assistant": events[-1]["text"] = (events[-1]["text"] + text)[-60000:]
                 else: emit("assistant", text=text)
                 state["text"] = (state["text"] + text)[-120000:]
+            elif kind == "agent_thought_chunk" and ready:
+                thought = update.get("content", {}).get("text", "")
+                if thought:
+                    saw_acp_thought = True
+                    events = state["events"]
+                    if events and events[-1]["kind"] == "thinking":
+                        events[-1]["text"] = (events[-1]["text"] + thought)[-30000:]
+                        events[-1]["at"] = int(time.time() * 1000)
+                    else:
+                        emit("thinking", text=thought[:30000])
+            elif kind == "plan" and ready:
+                entries = update.get("entries")
+                if isinstance(entries, list) and entries:
+                    lines = []
+                    for step in entries[:30]:
+                        if not isinstance(step, dict): continue
+                        st = str(step.get("status") or "pending")
+                        mark = "✓" if st == "completed" else ("●" if st == "in_progress" else "○")
+                        txt = str(step.get("content") or step.get("title") or "").strip()
+                        if txt:
+                            lines.append(f"{mark} {txt[:200]}")
+                    if lines:
+                        plan_text = "\n".join(lines)
+                        events = state["events"]
+                        if events and events[-1]["kind"] == "plan":
+                            events[-1]["text"] = plan_text
+                            events[-1]["at"] = int(time.time() * 1000)
+                        else:
+                            emit("plan", text=plan_text)
             elif kind in ("tool_call", "tool_call_update") and ready:
                 tid = update.get("toolCallId")
                 title = str(update.get("title") or "")
                 raw_in = update.get("rawInput") if isinstance(update.get("rawInput"), dict) else {}
                 item = next((e for e in reversed(state["events"]) if e.get("id") == tid and e["kind"] == "tool"), None)
                 if not item:
-                    emit("tool", id=tid, name=update.get("title", "工具"), input={}); item = state["events"][-1]
-                item["input"].update({k: update[k] for k in ("rawInput", "content", "status", "locations") if k in update})
+                    emit("tool", id=tid, name=title or "工具", input={}); item = state["events"][-1]
+                elif title and (not item.get("name") or item.get("name") == "工具"):
+                    item["name"] = title
+                item["input"].update({k: update[k] for k in ("kind", "rawInput", "content", "status", "locations") if k in update})
                 if tid and (("Role" in raw_in and "TypeName" in raw_in) or ("subagent" in title.lower() and "manage" not in title.lower()) or (raw_in.get("action") == "add" and ("brief" in raw_in or "tasks" in raw_in))):
+                    prompt_preview = _clean_arg(raw_in.get("Prompt") or raw_in.get("brief") or "")[:480]
                     entry = subagents.get(tid) or {
                         "id": str(tid),
                         "role": str(raw_in.get("Role") or raw_in.get("name") or title or "子代理")[:120],
@@ -283,13 +379,20 @@ def frame(value):
                         "background": True,
                         "status": "working",
                         "lastAction": "启动中",
+                        "hasWorkflow": True,
                         "updatedAt": int(time.time() * 1000),
+                        **({"promptPreview": prompt_preview} if prompt_preview else {}),
                     }
                     if raw_in.get("Role"): entry["role"] = str(raw_in["Role"])[:120]
                     if raw_in.get("TypeName"): entry["typeName"] = str(raw_in["TypeName"])[:60]
+                    if prompt_preview and not entry.get("promptPreview"): entry["promptPreview"] = prompt_preview
                     if "content" in update:
                         cm = re.search(r'"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"', json.dumps(update["content"]))
-                        if cm: entry["childId"] = cm.group(1)
+                        if cm:
+                            cid = cm.group(1)
+                            entry["childId"] = cid
+                            entry["agentId"] = cid
+                            item["childId"] = cid
                     if update.get("status") in ("failed", "error"):
                         entry["status"] = "failed"
                         entry["lastAction"] = "启动失败"

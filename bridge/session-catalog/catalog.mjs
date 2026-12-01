@@ -94,16 +94,61 @@ export class SessionCatalog {
     if (!subagentId || typeof subagentId !== "string") {
       throw new Error("缺少子代理标识");
     }
+    const cleanSubagentId = subagentId.trim();
     const entry = this.get(key);
-    if (!entry) throw new Error("未找到会话，请刷新扫描");
+    if (!entry) {
+      let parsed;
+      try {
+        parsed = JSON.parse(key);
+      } catch {
+        parsed = null;
+      }
+      if (
+        Array.isArray(parsed) &&
+        parsed[1] === "antigravity" &&
+        typeof parsed[0] === "string" &&
+        typeof parsed[2] === "string" &&
+        parsed[2] &&
+        this.hosts().some(
+          (item) =>
+            item.alias === parsed[0] &&
+            (item.reachable || item.alias === LOCAL_HOST),
+        )
+      ) {
+        return this.probe(
+          parsed[0],
+          {
+            operation: "subagent_workflow",
+            sessionId: parsed[2],
+            subagentId: cleanSubagentId,
+            ...(version ? { version: String(version) } : {}),
+          },
+          this.agyScript,
+        );
+      }
+      throw new Error("未找到会话，请刷新扫描");
+    }
+    if (entry.provider === "antigravity") {
+      return this.probe(
+        entry.host,
+        {
+          operation: "subagent_workflow",
+          sessionId: entry.sessionId,
+          subagentId: cleanSubagentId,
+          ...(entry.profile ? { profile: entry.profile } : {}),
+          ...(version ? { version: String(version) } : {}),
+        },
+        this.agyScript,
+      );
+    }
     if (entry.provider !== "claude" || !entry.path) {
-      throw new Error("当前会话不支持 Claude 子代理工作流读取");
+      throw new Error("当前会话不支持 Claude / Antigravity 子代理工作流读取");
     }
     return this.probe(entry.host, {
       operation: "subagent_workflow",
       provider: "claude",
       path: entry.path,
-      subagentId: subagentId.trim(),
+      subagentId: cleanSubagentId,
       ...(version ? { version: String(version) } : {}),
     });
   }

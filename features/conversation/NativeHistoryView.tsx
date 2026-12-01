@@ -1,12 +1,16 @@
 "use client";
 import { useState } from "react";
 import {
+  AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
   Bell,
   Bot,
+  Brain,
   ChevronRight,
   LoaderCircle,
+  Terminal,
+  Wrench,
 } from "lucide-react";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
@@ -266,6 +270,7 @@ export function NativeHistoryView({
   onAccounts?: () => void;
 }) {
   const { history, busy, error, earlier, refresh } = value;
+  const { tr } = useLocale();
   const { prefs } = useSubagentDisplayPrefs();
   return (
     <>
@@ -340,42 +345,95 @@ export function NativeHistoryView({
             />
           ) : message.role === "activity" ? (
             <details className="native-history-activity">
-              <summary>{message.title || "工具记录"}</summary>
+              <summary>
+                {(message.title || "").startsWith("执行错误") ? (
+                  <AlertCircle size={13} />
+                ) : (
+                  <Terminal size={13} />
+                )}
+                <span>{message.title || "工具记录"}</span>
+              </summary>
               <pre>{message.text}</pre>
             </details>
           ) : (
-            message.text && (
-              <div
-                className={`native-message-block ${message.role === "user" ? "is-user" : "is-assistant"}`}
-              >
-                <div className={`native-message ${message.role}`}>
-                  {message.role === "user" ? (
-                    <CollapsibleUserMessage
-                      value={message.text}
-                      remoteHost={host}
-                      remoteCwd={cwd}
-                      surface="hover"
-                    />
-                  ) : (
-                    <MarkdownBody
-                      value={message.text}
-                      remoteHost={host}
-                      remoteCwd={cwd}
-                    />
-                  )}
+            <>
+              {message.thinking && (
+                <details className="native-history-thinking">
+                  <summary>
+                    <Brain size={13} />
+                    <strong>{tr("思考过程", "Thinking")}</strong>
+                    <span className="native-history-preview">
+                      {message.thinking
+                        .split(/\r?\n/)
+                        .find((ln) => ln.trim()) || ""}
+                    </span>
+                  </summary>
+                  <pre>{message.thinking}</pre>
+                </details>
+              )}
+              {message.text && (
+                <div
+                  className={`native-message-block ${message.role === "user" ? "is-user" : "is-assistant"}`}
+                >
+                  <div className={`native-message ${message.role}`}>
+                    {message.role === "user" ? (
+                      <CollapsibleUserMessage
+                        value={message.text}
+                        remoteHost={host}
+                        remoteCwd={cwd}
+                        surface="hover"
+                      />
+                    ) : (
+                      <MarkdownBody
+                        value={message.text}
+                        remoteHost={host}
+                        remoteCwd={cwd}
+                      />
+                    )}
+                  </div>
+                  <MessageCopyButton
+                    text={message.text}
+                    align={message.role === "user" ? "end" : "start"}
+                  />
                 </div>
-                <MessageCopyButton
-                  text={message.text}
-                  align={message.role === "user" ? "end" : "start"}
-                />
-              </div>
-            )
+              )}
+            </>
           )}
-          {message.activity && (
+          {message.toolCalls && message.toolCalls.length > 0 ? (
             <details className="native-history-activity">
-              <summary>{message.title || "工具调用"}</summary>
-              <pre>{message.activity}</pre>
+              <summary>
+                <Wrench size={13} />
+                <span>{message.title || tr("工具调用", "Tool calls")}</span>
+              </summary>
+              <div className="native-history-tool-list">
+                {message.toolCalls.map((call, callIdx) => (
+                  <div className="native-history-tool-item" key={`${call.name}:${callIdx}`}>
+                    <div className="native-history-tool-head">
+                      <strong>{call.name}</strong>
+                      {call.summary && <span>{call.summary}</span>}
+                    </div>
+                    {call.command && (
+                      <pre>
+                        <code>{call.command}</code>
+                      </pre>
+                    )}
+                    {call.argsText && call.argsText !== "{}" && (
+                      <pre>{call.argsText}</pre>
+                    )}
+                  </div>
+                ))}
+              </div>
             </details>
+          ) : (
+            message.activity && (
+              <details className="native-history-activity">
+                <summary>
+                  <Wrench size={13} />
+                  <span>{message.title || "工具调用"}</span>
+                </summary>
+                <pre>{message.activity}</pre>
+              </details>
+            )
           )}
         </div>
       ))}

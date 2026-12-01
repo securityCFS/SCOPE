@@ -323,7 +323,7 @@ test("Claude probe reads .meta.json and streams subagent workflow with cache, to
   assert.notEqual(badRes.status, 0);
 });
 
-test("SessionCatalog.subagentWorkflow rejects non-Claude sessions and forwards Claude workflow lookups", async () => {
+test("SessionCatalog.subagentWorkflow forwards Claude and Antigravity lookups and rejects Codex", async () => {
   const calls = [];
   const catalog = new SessionCatalog({
     hosts: () => [{ alias: "gpu-1", reachable: true }],
@@ -343,6 +343,13 @@ test("SessionCatalog.subagentWorkflow rejects non-Claude sessions and forwards C
                 sessionId: "c-1",
                 cwd: "/work",
                 path: "/home/u/.claude/projects/p/c-1.jsonl",
+              },
+              {
+                provider: "antigravity",
+                sessionId: "g-1",
+                profile: "acc2",
+                cwd: "/work",
+                path: "/home/u/.agy-profiles/acc2/.gemini/antigravity-cli/conversation_summaries.db",
               },
               {
                 provider: "codex",
@@ -368,6 +375,7 @@ test("SessionCatalog.subagentWorkflow rejects non-Claude sessions and forwards C
   });
   await catalog.refresh(true);
   const claudeKey = JSON.stringify(["gpu-1", "claude", "c-1"]);
+  const agyKey = JSON.stringify(["gpu-1", "antigravity", "g-1"]);
   const codexKey = JSON.stringify(["gpu-1", "codex", "x-1"]);
   const result = await catalog.subagentWorkflow(claudeKey, {
     subagentId: "agent-a1",
@@ -376,9 +384,20 @@ test("SessionCatalog.subagentWorkflow rejects non-Claude sessions and forwards C
   assert.equal(result.subagentId, "agent-a1");
   assert.equal(calls.at(-1).payload.operation, "subagent_workflow");
   assert.equal(calls.at(-1).payload.subagentId, "agent-a1");
+
+  const agyResult = await catalog.subagentWorkflow(agyKey, {
+    subagentId: "child-g1",
+    version: "v2",
+  });
+  assert.equal(agyResult.subagentId, "child-g1");
+  assert.equal(calls.at(-1).payload.operation, "subagent_workflow");
+  assert.equal(calls.at(-1).payload.sessionId, "g-1");
+  assert.equal(calls.at(-1).payload.profile, "acc2");
+  assert.equal(calls.at(-1).payload.subagentId, "child-g1");
+
   await assert.rejects(
     () => catalog.subagentWorkflow(codexKey, { subagentId: "agent-a1" }),
-    /不支持 Claude 子代理工作流/,
+    /不支持 Claude \/ Antigravity 子代理工作流/,
   );
 });
 

@@ -14,11 +14,20 @@ export type ExternalLockInfo = {
   reason?: string;
 };
 
+export type NativeHistoryToolCall = {
+  name: string;
+  summary?: string;
+  command?: string;
+  argsText?: string;
+};
+
 export type NativeHistoryMessage = {
   id?: string;
   role: string;
   text: string;
+  thinking?: string;
   activity?: string;
+  toolCalls?: NativeHistoryToolCall[];
   title?: string;
   createdAt?: string;
   truncated?: boolean;
@@ -40,6 +49,7 @@ export type NativeHistoryMessage = {
 export type NativeSubagent = {
   id: string;
   agentId?: string;
+  childId?: string;
   toolUseId?: string;
   taskId?: string;
   role: string;
