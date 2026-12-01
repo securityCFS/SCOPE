@@ -533,3 +533,75 @@ test("PortForwardManager opt-in public static share creates, rotates, expires, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("PortForwardManager persists public shares across service restarts and restores them with the exact token", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "scope-port-share-persist-"));
+  let portListening = true;
+  const makeManager = () =>
+    new PortForwardManager({
+      stateDir: dir,
+      allowLocal: true,
+      getHost: () => null,
+      runSsh: async () => ({ code: 0, stdout: "", stderr: "" }),
+      discoverPorts: async () => [],
+      checkLocalPortFree: async () => true,
+      probeTcpListening: async (port) => portListening && port === 18990,
+    });
+
+  const m1 = makeManager();
+  let m2 = null;
+  let m3 = null;
+  try {
+    await m1.load();
+    await m1.forward({ host: "@local", remotePort: 18990, label: "Proposal Site" });
+    const created = m1.shareForward({ host: "@local", remotePort: 18990, ttlHours: 168 });
+    await m1.writes;
+    const originalToken = created.share.token;
+    assert.ok(originalToken);
+
+    // Simulate SCOPE service update / process restart
+    m1.stop();
+
+    m2 = makeManager();
+    await m2.load();
+    assert.equal(m2.persistedShares.size, 1);
+
+    // Calling restorePersistedShares (also triggered on startup & GET /api/port-forwards) restores exact token
+    const restored = await m2.restorePersistedShares({ force: true });
+    assert.equal(restored.restored, 1);
+    const live = m2.state().forwards;
+    assert.equal(live.length, 1);
+    assert.equal(live[0].remotePort, 18990);
+    assert.equal(live[0].publicShare?.token, originalToken);
+    assert.equal(live[0].label, "Proposal Site");
+
+    // If backend temporarily stops & restarts later, persisted share re-attaches with the same token
+    portListening = false;
+    m2.stop();
+    m3 = makeManager();
+    await m3.load();
+    const whileDown = await m3.restorePersistedShares({ force: true });
+    assert.equal(whileDown.restored, 0);
+    assert.equal(m3.persistedShares.size, 1);
+
+    portListening = true;
+    const afterBack = await m3.restorePersistedShares({ force: true });
+    assert.equal(afterBack.restored, 1);
+    assert.equal(m3.state().forwards[0].publicShare?.token, originalToken);
+
+    // Explicit unshare permanently removes from disk
+    m3.unshareForward("@local", 18990);
+    await m3.writes;
+    assert.equal(m3.persistedShares.size, 0);
+
+    const m4 = makeManager();
+    await m4.load();
+    assert.equal(m4.persistedShares.size, 0);
+    m4.stop();
+  } finally {
+    m1.stop();
+    m2?.stop();
+    m3?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

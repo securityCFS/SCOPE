@@ -1017,10 +1017,31 @@ export function NativeConversation({
           />
           {(() => {
             const historyMessages = nativeHistory.history?.messages || [];
+            const historyInlineSubagentIds = new Set(
+              historyMessages
+                .filter((m) => m.role === "subagent_group")
+                .flatMap((m) =>
+                  (m.subagents || [])
+                    .map((s) => s.childId || s.agentId || s.id)
+                    .filter(Boolean),
+                ),
+            );
             return visibleSpoolTurns(
               historyMessages,
               conversation?.turns || [],
             ).map((turn) => {
+              const turnSubagents = (turn.subagents || []).filter((item) => {
+                const sid = item.childId || item.agentId || item.id;
+                if (sid && historyInlineSubagentIds.has(sid)) return false;
+                if (
+                  turn.createdAt &&
+                  item.updatedAt &&
+                  item.updatedAt < turn.createdAt - 5_000
+                ) {
+                  return false;
+                }
+                return true;
+              });
               const promptAlreadyInHistory = historyContainsUserTurn(
                 historyMessages,
                 turn,
@@ -1065,10 +1086,9 @@ export function NativeConversation({
                   }
                 />
                 {subagentPrefs.showInlineCards &&
-                  turn.subagents &&
-                  turn.subagents.length > 0 && (
+                  turnSubagents.length > 0 && (
                   <InlineTaskSubagentGroup
-                    subagents={turn.subagents}
+                    subagents={turnSubagents}
                     canInspect={canInspectSubagents}
                     onInspect={(item) =>
                       setOpenSubagent({

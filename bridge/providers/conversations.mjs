@@ -243,6 +243,7 @@ export class CliConversations {
     session.model = model; session.status = "launching"; session.updatedAt = Date.now();
     if (requestId) session.lastRequestId = requestId;
     session.queue = [];
+    session.subagents = [];
     session.steering = null;
     session.turns.push({ id: task.id, prompt: displayPrompt, text: "", status: "launching", createdAt: session.updatedAt });
     session.job = task;

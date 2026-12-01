@@ -10,6 +10,9 @@ export function portForwardRoutes({
       const scan = url.searchParams.get("scan") === "1";
       const force = url.searchParams.get("force") === "1";
       if (!host) {
+        if (typeof portForwards.restorePersistedShares === "function") {
+          await portForwards.restorePersistedShares().catch(() => {});
+        }
         jsonResponse(response, 200, portForwards.state());
         return true;
       }
@@ -56,6 +59,7 @@ export function portForwardRoutes({
         const body = await readJsonBody(request);
         const host = String(body?.host || "").trim();
         const state = portForwards.stopForward(host, body?.remotePort);
+        await portForwards.writes;
         jsonResponse(response, 200, { ok: true, state });
       } catch (error) {
         jsonResponse(response, 400, { error: error.message });
@@ -99,6 +103,7 @@ export function portForwardRoutes({
               : undefined,
           rotate: Boolean(body?.rotate),
         });
+        await portForwards.writes;
         jsonResponse(response, 200, { ok: true, ...result });
       } catch (error) {
         jsonResponse(response, 400, { error: error.message });
@@ -114,6 +119,7 @@ export function portForwardRoutes({
         const body = await readJsonBody(request);
         const host = String(body?.host || "").trim();
         const state = portForwards.unshareForward(host, body?.remotePort);
+        await portForwards.writes;
         jsonResponse(response, 200, { ok: true, state });
       } catch (error) {
         jsonResponse(response, 400, { error: error.message });

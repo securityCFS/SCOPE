@@ -1374,7 +1374,7 @@ function proxyUpgrade(
 }
 
 function fetchAllowedPortsFromBridge(bridge, blockedPorts) {
-  const empty = () => ({ ports: new Map(), shares: new Map() });
+  const empty = (ok = false) => ({ ok, ports: new Map(), shares: new Map() });
   return new Promise((resolve) => {
     const req = http.request(
       {
@@ -1389,7 +1389,7 @@ function fetchAllowedPortsFromBridge(bridge, blockedPorts) {
       (res) => {
         if ((res.statusCode || 500) !== 200) {
           res.resume();
-          resolve(empty());
+          resolve(empty(false));
           return;
         }
         const chunks = [];
@@ -1447,18 +1447,18 @@ function fetchAllowedPortsFromBridge(bridge, blockedPorts) {
                 }
               }
             }
-            resolve({ ports: allowedMap, shares: sharesMap });
+            resolve({ ok: true, ports: allowedMap, shares: sharesMap });
           } catch {
-            resolve(empty());
+            resolve(empty(false));
           }
         });
       },
     );
     req.on("timeout", () => {
       req.destroy();
-      resolve(empty());
+      resolve(empty(false));
     });
-    req.on("error", () => resolve(empty()));
+    req.on("error", () => resolve(empty(false)));
     req.end();
   });
 }
@@ -1938,13 +1938,25 @@ export function createPrivateGateway({
     return false;
   };
 
+  const STALE_PORT_CACHE_GRACE_MS = 30_000;
   const refreshAllowedPorts = async () => {
     if (!portFetchInFlight) {
       portFetchInFlight = fetchAllowedPortsFromBridge(bridge, blockedPorts)
         .then((next) => {
-          portCache = next;
-          portCacheFetchedAt = Date.now();
-          return next;
+          const now = Date.now();
+          if (next.ok) {
+            portCache = { ports: next.ports, shares: next.shares };
+            portCacheFetchedAt = now;
+            return portCache;
+          }
+          if (
+            portCacheFetchedAt > 0 &&
+            now - portCacheFetchedAt <= STALE_PORT_CACHE_GRACE_MS
+          ) {
+            return portCache;
+          }
+          portCache = { ports: new Map(), shares: new Map() };
+          return portCache;
         })
         .finally(() => {
           portFetchInFlight = null;

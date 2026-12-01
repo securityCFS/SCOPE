@@ -25,6 +25,7 @@ child, stopping, finished, ready = None, None, False, False
 steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
 saw_acp_thought, seen_brain_thoughts, turn_started_at = False, set(), time.time()
+preexisting_cids, baseline_captured = set(), False
 CREATED_SUBAGENT_RE = re.compile(r'Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"')
 SENDER_RE = re.compile(r'sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})')
 PATH_ARG_KEYS = {"Path", "AbsolutePath", "TargetFile", "file_path", "path", "DirectoryPath", "SearchPath"}
@@ -85,6 +86,36 @@ def _agy_env():
     env["AGY_PROFILE"] = profile
     return env
 
+def snapshot_preexisting_subagents():
+    global baseline_captured
+    if baseline_captured:
+        return
+    sid = state.get("sessionId")
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
+        return
+    brain_root = (_agy_home() / ".gemini/antigravity-cli/brain").resolve()
+    logs = brain_root / sid / ".system_generated/logs"
+    parent_file = next((p for p in (logs / "transcript_full.jsonl", logs / "transcript.jsonl") if p.is_file()), None)
+    baseline_captured = True
+    if parent_file is None or brain_root not in parent_file.resolve().parents:
+        return
+    try:
+        size = parent_file.stat().st_size
+        start = max(0, size - 262_144)
+        with parent_file.open("rb") as h:
+            h.seek(start)
+            data = h.read(262_144)
+        if start > 0 and b"\n" in data:
+            data = data.split(b"\n", 1)[1]
+        for line in data.splitlines():
+            try: row = json.loads(line)
+            except (ValueError, UnicodeError): continue
+            if isinstance(row, dict) and row.get("type") == "GENERIC" and isinstance(row.get("content"), str):
+                for m in CREATED_SUBAGENT_RE.finditer(row["content"]):
+                    preexisting_cids.add(m.group(1))
+    except OSError:
+        pass
+
 def sync_brain_subagents():
     sid = state.get("sessionId")
     if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
@@ -142,11 +173,15 @@ def sync_brain_subagents():
                                 except ValueError: ids = []
                             for x in ids if isinstance(ids, list) else []: killed_cids.add(str(x))
             elif kind == "GENERIC" and isinstance(row.get("content"), str):
+                row_ts = _parse_iso_ts(row.get("created_at"))
                 for m in CREATED_SUBAGENT_RE.finditer(row["content"]):
                     cid = m.group(1)
                     meta = pending_meta.pop(0) if pending_meta else {"role": f"子代理 {cid[:8]}", "typeName": "subagent", "promptPreview": ""}
-                    if cid not in ordered_cids: ordered_cids.append(cid)
                     existing = next((e for k, e in subagents.items() if e.get("childId") == cid or k == cid), None)
+                    is_preexisting = cid in preexisting_cids or (row_ts > 0.0 and row_ts < turn_started_at - 2.0)
+                    if is_preexisting and existing is None:
+                        continue
+                    if cid not in ordered_cids: ordered_cids.append(cid)
                     if existing is None:
                         unbound = next((e for e in subagents.values() if not e.get("childId") and e.get("role") == meta["role"]), None)
                         if unbound is not None:
@@ -443,6 +478,7 @@ def frame(value):
     elif phase == "session":
         state["sessionId"] = result.get("sessionId") or config.get("resumeSessionId")
         if not state["sessionId"]: raise RuntimeError("ACP missing session ID")
+        snapshot_preexisting_subagents()
         settings = []
         if config.get("model"): settings.append(("session/set_model", {"modelId": config["model"]}))
         if config.get("effort"): settings.append(("session/set_config_option", {"configId": "thought_level", "value": config["effort"]}))
