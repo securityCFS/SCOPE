@@ -550,6 +550,7 @@ export async function readLocalAuthProfiles({ localCodex }) {
 export function createAccountQuotaService({
   appServerManager,
   localCodex,
+  localAntigravity = null,
   listAuthProfiles,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -922,6 +923,25 @@ export function createAccountQuotaService({
         ]);
         claudeRaw = claudeRes?.claude || null;
         agyRaw = agyRes?.antigravity || null;
+      }
+      if (
+        hostAlias === LOCAL_HOST &&
+        !agyRaw?.installed &&
+        localAntigravity?.isAvailable?.()
+      ) {
+        agyRaw = {
+          installed: true,
+          executable: `desktop://${localAntigravity.address}`,
+          loggedIn: true,
+          email: "",
+          authMethod: "Antigravity Desktop (ConversationService)",
+          defaultModel: "flash",
+          useG1Credits: false,
+          quota: null,
+          quotaError: null,
+          profiles: [],
+          error: null,
+        };
       }
       return {
         host: hostAlias,

@@ -238,14 +238,29 @@ def _read_proc_ppid(pid):
         return 0
 
 
+def _desktop_agy_base():
+    override = os.environ.get("SCOPE_ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if override:
+        return Path(override).resolve()
+    return (Path.home() / ".gemini/antigravity").resolve()
+
+
+def _has_transcript(base, sid):
+    logs = base / "brain" / sid / ".system_generated/logs"
+    return (logs / "transcript_full.jsonl").is_file() or (logs / "transcript.jsonl").is_file()
+
+
 def _resolve_agy_base(profile, sid):
     if isinstance(profile, str):
         p = profile.strip()
         if p and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", p) and p not in (".", ".."):
             return (Path.home() / ".agy-profiles" / p / ".gemini/antigravity-cli").resolve()
-    default_base = (Path.home() / ".gemini/antigravity-cli").resolve()
-    if (default_base / "brain" / sid).exists():
-        return default_base
+    cli_base = (Path.home() / ".gemini/antigravity-cli").resolve()
+    desktop_base = _desktop_agy_base()
+    candidates = []
+    for base in (desktop_base, cli_base):
+        if base not in candidates:
+            candidates.append(base)
     profiles_dir = Path.home() / ".agy-profiles"
     if profiles_dir.is_dir():
         try:
@@ -253,11 +268,17 @@ def _resolve_agy_base(profile, sid):
                 if not child.is_dir() or child.name.startswith("."):
                     continue
                 candidate = (child / ".gemini/antigravity-cli").resolve()
-                if (candidate / "brain" / sid).exists():
-                    return candidate
+                if candidate not in candidates:
+                    candidates.append(candidate)
         except OSError:
             pass
-    return default_base
+    for base in candidates:
+        if _has_transcript(base, sid):
+            return base
+    for base in candidates:
+        if (base / "brain" / sid).exists():
+            return base
+    return cli_base
 
 
 def detect_agy_external_lock(sid, agy_base=None):

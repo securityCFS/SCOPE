@@ -231,6 +231,7 @@ export async function startProductionUiServer({
       response.end("SCOPE UI failed to render");
     }
   });
+  server.requestTimeout = 0;
   server.once("close", () => {
     rm(runtime.root, { recursive: true, force: true }).catch(() => {});
   });
@@ -251,7 +252,10 @@ if (pathToFileURL(process.argv[1] || "").href === import.meta.url) {
   const port = Number(argumentValue("--port", String(DEFAULT_PORT)));
   const server = await startProductionUiServer({ host, port });
   console.log(`[scope-ui] Production server running at http://${host}:${port}`);
-  const stop = () => server.close(() => process.exit(0));
+  const stop = () => {
+    server.closeIdleConnections?.();
+    server.close(() => process.exit(0));
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 }

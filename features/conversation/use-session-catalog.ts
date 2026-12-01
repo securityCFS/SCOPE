@@ -5,6 +5,7 @@ import type { WorkspaceController } from "@/features/workspace/use-workspace-con
 import type { ProjectEntry } from "@/components/project-sidebar";
 import type { Agent } from "@/features/workspace/types";
 import { projectIdentity } from "@/lib/projects";
+import { readJsonResponse } from "@/lib/http-json";
 import { activityTime, recentProjects } from "@/lib/session-activity";
 
 import type { ExternalLockInfo } from "./use-native-history";
@@ -13,7 +14,7 @@ export type CatalogEntry = { phase?: string; historyVersion?: string; key: strin
 type Scan = { host: string; count?: number; errors: string[]; stale?: boolean };
 export async function conversationRequest<T>(url: string, body?: unknown): Promise<T> {
   const response = await fetch(bridgeUrl(url), body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const value = await response.json();
+  const value = await readJsonResponse<T & { error?: string }>(response, "请求失败");
   if (!response.ok) throw new Error(value.error || "请求失败");
   return value;
 }
@@ -35,13 +36,14 @@ export function useSessionCatalog(workspace: WorkspaceController) {
         fetch(bridgeUrl("/api/cli-conversations"), { signal }),
       ]);
       if (response.status !== 304) {
-        const value = await response.json();
+        const value = await readJsonResponse(response, "无法扫描会话");
         if (!response.ok) throw new Error(value.error || "无法扫描会话");
         etag.current = response.headers.get("etag") || "";
         setEntries(value.entries); setScans(value.scans); setScanning(value.scanning);
       }
-      if (!jobs.ok) throw new Error("无法读取网页会话");
-      setManaged((await jobs.json()).entries); setError(""); setLoaded(true);
+      const jobsValue = await readJsonResponse<{ entries: CatalogEntry[]; error?: string }>(jobs, "无法读取网页会话");
+      if (!jobs.ok) throw new Error(jobsValue.error || "无法读取网页会话");
+      setManaged(jobsValue.entries); setError(""); setLoaded(true);
     } catch (cause) { if (!signal?.aborted) setError((cause as Error).message); }
   }, []);
   useEffect(() => {

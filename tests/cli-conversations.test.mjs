@@ -405,3 +405,75 @@ test("native controls support steer vs queue, queue promotion/cancel, and fast d
   assert.deepEqual(done.queue, []);
   assert.equal(done.steering, null);
 });
+
+test("CliConversations deduplicates concurrent sends, control retries, and send-to-control race retries by requestId", async (t) => {
+  let launches = 0;
+  let controlCalls = 0;
+  const { client } = await service(t, {
+    launch: async (task) => {
+      launches += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      return { sessionId: `sess-${task.id}` };
+    },
+    control: async () => {
+      controlCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+    },
+  });
+
+  const reqId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  // 1. Concurrent duplicate /send with same requestId only launches once.
+  const [first, second] = await Promise.all([
+    client.send({
+      host: "test-host",
+      cwd: "/workspace",
+      provider: "antigravity",
+      prompt: "run once",
+      requestId: reqId,
+    }),
+    client.send({
+      host: "test-host",
+      cwd: "/workspace",
+      provider: "antigravity",
+      prompt: "run once",
+      requestId: reqId,
+    }),
+  ]);
+  assert.equal(launches, 1);
+  assert.equal(first.key, second.key);
+  assert.equal(first.turns.length, 1);
+
+  // 2. Retry arriving via /control with the same id after /send transitioned to running is deduplicated.
+  const retryAsControl = await client.control({
+    key: first.key,
+    id: reqId,
+    action: "message",
+    mode: "queue",
+    prompt: "run once",
+  });
+  assert.equal(retryAsControl.deduplicated, true);
+  assert.equal(retryAsControl.status, "deduplicated");
+  assert.equal(controlCalls, 0);
+
+  // 3. Concurrent duplicate /control with same id only forwards once.
+  const ctrlId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const [c1, c2] = await Promise.all([
+    client.control({
+      key: first.key,
+      id: ctrlId,
+      action: "message",
+      mode: "queue",
+      prompt: "follow-up once",
+    }),
+    client.control({
+      key: first.key,
+      id: ctrlId,
+      action: "message",
+      mode: "queue",
+      prompt: "follow-up once",
+    }),
+  ]);
+  assert.equal(controlCalls, 1);
+  assert.equal(c1.controlId, ctrlId);
+  assert.equal(c2.controlId, ctrlId);
+});

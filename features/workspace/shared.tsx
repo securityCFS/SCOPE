@@ -1,5 +1,6 @@
 // Shared presentation helpers for the remote workspace.
 import { MarkdownContent } from "@/components/markdown-body";
+import { readJsonResponse } from "@/lib/http-json";
 import type {
   Agent,
   CapacityRecovery,
@@ -607,7 +608,7 @@ export async function requestVscodeOpen({
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ host, cwd, file, line, column }),
   });
-  const result = (await response.json()) as { error?: string };
+  const result = await readJsonResponse<{ error?: string }>(response);
   if (!response.ok) {
     throw new Error(result.error || `HTTP ${response.status}`);
   }
@@ -747,7 +748,10 @@ function RemoteMarkdownPortLink({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ host, remotePort: port }),
       });
-      const data = await response.json();
+      const data = await readJsonResponse(
+        response,
+        isLocalHost ? "端口代理开放失败" : "SSH 端口转发失败",
+      );
       if (!response.ok || !data?.forward?.localPort) {
         throw new Error(
           data?.error || (isLocalHost ? "端口代理开放失败" : "SSH 端口转发失败"),

@@ -1354,3 +1354,90 @@ test("allowSameOriginShare enables unauthenticated read-only /scope-share/<token
   // POST rejected with 405
   assert.equal((await rawRequest(`${gatewayUrl}/scope-share/${shareToken}/`, { method: "POST" })).status, 405);
 });
+
+test("private gateway returns 401 JSON for unauthenticated API paths, sets proxy-safe keepAlive timeouts, and streams SSE without premature timeout", async (t) => {
+  let upstreamClosed = false;
+  const bridge = http.createServer((req, res) => {
+    if (req.url === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write("data: first\n\n");
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) res.write("data: second\n\n");
+      }, 60);
+      res.once("close", () => {
+        clearTimeout(timer);
+        upstreamClosed = true;
+      });
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const ui = http.createServer((_req, res) => res.end("ui"));
+  const uiTarget = await listen(ui);
+  const bridgeTarget = await listen(bridge);
+  const token = "sse-and-json-401-regression-test-token-exceeding-32-chars";
+  const gateway = createPrivateGateway({ token, uiTarget, bridgeTarget });
+  const gatewayUrl = await listen(gateway);
+  t.after(async () => {
+    await Promise.all([close(gateway), close(ui), close(bridge)]);
+  });
+
+  // 1. Server timeouts exceed cloudflared's 90s keepAliveTimeout and disable requestTimeout for SSE.
+  assert.ok(gateway.keepAliveTimeout >= 120_000);
+  assert.ok(gateway.headersTimeout > gateway.keepAliveTimeout);
+  assert.equal(gateway.requestTimeout, 0);
+
+  // 2. Unauthenticated API calls get JSON 401 (never HTML login page), while browser navigation gets HTML 401.
+  const apiDenied = await fetch(`${gatewayUrl}/scope-api/api/auth/providers?host=%40local`);
+  assert.equal(apiDenied.status, 401);
+  assert.match(apiDenied.headers.get("content-type") || "", /application\/json/);
+  const apiDeniedBody = await apiDenied.json();
+  assert.equal(apiDeniedBody.code, "gateway_auth_required");
+
+  const authSessionDenied = await fetch(`${gatewayUrl}/scope-auth/session`);
+  assert.equal(authSessionDenied.status, 401);
+  assert.match(authSessionDenied.headers.get("content-type") || "", /application\/json/);
+
+  const pageDenied = await fetch(`${gatewayUrl}/`);
+  assert.equal(pageDenied.status, 401);
+  assert.match(pageDenied.headers.get("content-type") || "", /text\/html/);
+
+  // 3. Authenticated SSE stream proxies without buffering and cleans up upstream on client disconnect.
+  const loginRes = await fetch(`${gatewayUrl}/scope-auth`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }).toString(),
+  });
+  const cookie = loginRes.headers.get("set-cookie").split(";", 1)[0];
+  const gwPort = gateway.address().port;
+  const chunks = [];
+  const sseHeaders = await new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: "127.0.0.1", port: gwPort, path: "/scope-api/api/events", headers: { cookie } },
+      (res) => {
+        res.on("data", (chunk) => {
+          chunks.push(chunk.toString("utf8"));
+          if (chunks.join("").includes("data: second")) {
+            req.destroy();
+            resolve(res.headers);
+          }
+        });
+      },
+    );
+    req.on("error", (err) => {
+      if (chunks.join("").includes("data: second")) return;
+      reject(err);
+    });
+    req.end();
+  });
+  assert.equal(sseHeaders["x-accel-buffering"], "no");
+  assert.match(sseHeaders["content-type"] || "", /text\/event-stream/);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(upstreamClosed, true);
+});

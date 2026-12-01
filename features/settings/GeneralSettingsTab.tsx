@@ -7,6 +7,7 @@ import { TrustedDevicesCard } from "@/features/settings/TrustedDevicesCard";
 import type { WorkbenchConfig, WorkbenchState } from "@/features/command-center/types";
 import type { Host, ModelOption } from "@/features/workspace/types";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse, readJsonResponseSafe } from "@/lib/http-json";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
 import { EFFORT_LABELS } from "@/lib/model-effort";
 import { useLocale } from "@/lib/i18n";
@@ -66,7 +67,7 @@ export function GeneralSettingsTab({
         ),
         { cache: "no-store" },
       );
-      const data = await response.json();
+      const data = await readJsonResponse(response, tr("无法读取模型目录", "Failed to load models"));
       if (!response.ok) throw new Error(data.error || tr("无法读取模型目录", "Failed to load models"));
       setModels(Array.isArray(data.models) ? data.models : []);
     } catch (error) {
@@ -88,7 +89,7 @@ export function GeneralSettingsTab({
       cache: "no-store",
     })
       .then(async (response) => {
-        const data = await response.json();
+        const data = await readJsonResponse(response, "Failed to load models");
         if (!response.ok) throw new Error(data.error || "Failed to load models");
         if (!cancelled) {
           setModels(Array.isArray(data.models) ? data.models : []);
@@ -152,7 +153,7 @@ export function GeneralSettingsTab({
             }),
           });
           if (!response.ok) {
-            const err = await response.json().catch(() => ({}));
+            const err = await readJsonResponseSafe(response, {});
             throw new Error(err.error || `HTTP ${response.status}`);
           }
           okCount++;

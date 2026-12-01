@@ -222,6 +222,7 @@ export function useWorkspaceState() {
     key: string;
     signature: string;
     deliveryId: string;
+    inFlight?: boolean;
   } | null>(null);
   const instructionAttachmentOwnerRef = useRef("");
   const instructionAttachmentsRef = useRef<InstructionAttachment[]>([]);

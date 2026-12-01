@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { PluginSlotsResponse } from "./types";
 
 const EMPTY_SLOTS: PluginSlotsResponse = {
@@ -35,7 +36,7 @@ export function usePluginSlots(): PluginSlotsResponse {
     })
       .then(async (res) => {
         if (!res.ok) return;
-        const data = (await res.json()) as PluginSlotsResponse;
+        const data = await readJsonResponse<PluginSlotsResponse>(res);
         if (!abort.signal.aborted && data && typeof data === "object") {
           setSlots({
             protocolVersion: data.protocolVersion || 2,

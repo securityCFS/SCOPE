@@ -4,6 +4,7 @@ import { Check, RefreshCw, Rocket, Save, Server, Terminal, Trash2 } from "lucide
 import { ChoiceMenu } from "@/components/choice-menu";
 import { AgentMaintenance } from "@/features/command-center/AgentMaintenance";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type { Host } from "@/features/workspace/types";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
 import { useLocale } from "@/lib/i18n";
@@ -96,7 +97,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
       signal: controller.signal,
       cache: "no-store",
     })
-      .then((r) => r.json())
+      .then((r) => readJsonResponse(r))
       .then((data) => {
         if (!cancelled && data?.config) {
           setPreLaunchCommand(data.config.preLaunchCommand || "");
@@ -116,7 +117,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
       signal: controller.signal,
       cache: "no-store",
     })
-      .then((r) => r.json())
+      .then((r) => readJsonResponse<BootstrapState>(r))
       .then((data: BootstrapState) => {
         if (cancelled) return;
         setBootstrap(data);
@@ -131,7 +132,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
             body: JSON.stringify({ host: activeHost, action: "inspect" }),
             signal: controller.signal,
           })
-            .then((r) => r.json().then((body) => ({ ok: r.ok, body })))
+            .then((r) => readJsonResponse(r).then((body) => ({ ok: r.ok, body })))
             .then(({ ok, body }) => {
               if (!cancelled && ok) setBootstrap(body);
             })
@@ -168,7 +169,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
               : Number(residentLimitDraft.trim()),
         }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, tr("保存失败", "Save failed"));
       if (!response.ok) throw new Error(result.error || tr("保存失败", "Save failed"));
       setRuntimeNotice({
         kind: "success",
@@ -196,7 +197,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
           registerMcp,
         }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, tr("操作失败", "Operation failed"));
       if (!response.ok) throw new Error(result.error || tr("操作失败", "Operation failed"));
       setBootstrap(result);
       setBootstrapNotice({

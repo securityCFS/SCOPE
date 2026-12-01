@@ -372,8 +372,25 @@ def detect_claude_external_locks(tmux_ttys, target_sid=None):
                     }
     return locks
 
+def agy_desktop_root():
+    override = os.environ.get("SCOPE_ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    return Path.home() / ".gemini/antigravity"
+
 def agy_roots():
-    items = [("", Path(roots["antigravity"]))]
+    items = []
+    seen = set()
+    for candidate in (agy_desktop_root(), Path(roots["antigravity"])):
+        try:
+            resolved = str(candidate.resolve())
+        except OSError:
+            resolved = str(candidate)
+        if resolved not in seen and candidate.is_dir():
+            seen.add(resolved)
+            items.append(("", candidate))
+    if not items:
+        items.append(("", Path(roots["antigravity"])))
     profiles_dir = Path.home() / ".agy-profiles"
     if profiles_dir.is_dir():
         try:
@@ -850,17 +867,35 @@ def agy_active_subagents(brain_root, transcript_file, now_ts):
         return 0
 
 def agy_entries():
-    result = []
+    by_key = {}
     now_ts = time.time()
+    desktop_resolved = str(agy_desktop_root().resolve())
     for profile_name, agy_root in agy_roots():
         filename = str(agy_root / "conversation_summaries.db")
         if not os.path.exists(filename):
             continue
+        is_desktop = not profile_name and str(agy_root.resolve()) == desktop_resolved
         connection = sqlite3.connect(Path(filename).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
         try:
-            rows = connection.execute("SELECT conversation_id,title,preview,workspace_uris,last_modified_time FROM conversation_summaries").fetchall()
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(conversation_summaries)")}
+            has_project = "project_id" in columns
+            has_parent = "parent_conversation_id" in columns
+            select_cols = ["conversation_id", "title", "preview", "workspace_uris", "last_modified_time"]
+            if has_project:
+                select_cols.append("project_id")
+            if has_parent:
+                select_cols.append("parent_conversation_id")
+            rows = connection.execute("SELECT " + ",".join(select_cols) + " FROM conversation_summaries").fetchall()
             brain_root = (agy_root / "brain").resolve()
-            for sid, title, preview, workspaces, updated in rows:
+            for row in rows:
+                sid, title, preview, workspaces, updated = row[:5]
+                idx = 5
+                project_id = row[idx] if has_project else ""
+                if has_project:
+                    idx += 1
+                parent_id = row[idx] if has_parent else ""
+                if isinstance(parent_id, str) and parent_id.strip():
+                    continue
                 try:
                     workspaces = json.loads(workspaces or "[]")
                 except ValueError:
@@ -870,10 +905,16 @@ def agy_entries():
                 workspace = next((value for value in workspaces if isinstance(value, str)), "")
                 cwd = unquote(urlparse(workspace).path) if workspace.startswith("file:") else workspace
                 if os.name == "nt" and len(cwd) > 2 and cwd[0] == "/" and cwd[2] == ":":
-                    cwd = cwd[1:]
+                    cwd = cwd[1].upper() + cwd[2:]
+                elif os.name == "nt" and len(cwd) > 1 and cwd[1] == ":":
+                    cwd = cwd[0].upper() + cwd[1:]
                 item = {"provider": "antigravity", "sessionId": sid, "cwd": cwd, "title": (title or preview or sid)[:160], "preview": (preview or "")[:1000], "model": "", "updatedAt": str(updated or ""), "path": filename}
                 if profile_name:
                     item["profile"] = profile_name
+                if isinstance(project_id, str) and project_id.strip() and project_id.strip() != "outside-of-project":
+                    item["projectId"] = project_id.strip()
+                if is_desktop:
+                    item["desktop"] = True
                 # Metadata only: scans never transfer conversation bodies.
                 if isinstance(sid, str) and sid and all(c.isalnum() or c in "-_" for c in sid):
                     folder = agy_root / "brain" / sid / ".system_generated/logs"
@@ -889,10 +930,18 @@ def agy_entries():
                             break
                         except OSError:
                             continue
-                result.append(item)
+                dedup_key = (profile_name, sid)
+                prev = by_key.get(dedup_key)
+                if prev is None:
+                    by_key[dedup_key] = item
+                else:
+                    prev_has_hist = bool(prev.get("historyVersion"))
+                    cur_has_hist = bool(item.get("historyVersion"))
+                    if (cur_has_hist and not prev_has_hist) or (cur_has_hist == prev_has_hist and item["updatedAt"] > prev["updatedAt"]):
+                        by_key[dedup_key] = item
         finally:
             connection.close()
-    return result
+    return list(by_key.values())
 
 def codex_labels():
     root = Path(roots["codex"]).parent

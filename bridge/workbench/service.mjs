@@ -10,12 +10,20 @@ import { formatUserPromptPreview } from "../session-attachments.mjs";
 
 const timestamp = () => new Date().toISOString();
 export class WorkbenchService {
-  constructor({ store, snapshot, adapters, taskQueueEnabled = true, resolveAttachments = null }) {
+  constructor({
+    store,
+    snapshot,
+    adapters,
+    taskQueueEnabled = true,
+    resolveAttachments = null,
+    allowedLocalProviders = ["codex"],
+  }) {
     this.taskQueueEnabled = taskQueueEnabled;
     this.store = store;
     this.snapshot = snapshot;
     this.adapters = adapters;
     this.resolveAttachments = resolveAttachments;
+    this.allowedLocalProviders = allowedLocalProviders;
     this.archiveTask = taskArchiveActions({ store, adapters });
     this.launching = new Set();
     this.ticking = false;
@@ -98,7 +106,11 @@ export class WorkbenchService {
             ...body,
             ...(attachments.length ? { attachments } : {}),
           };
-    const taskInput = validateTask(input);
+    const allowedLocalProviders =
+      typeof this.allowedLocalProviders === "function"
+        ? this.allowedLocalProviders()
+        : this.allowedLocalProviders;
+    const taskInput = validateTask(input, { allowedLocalProviders });
     const signature = JSON.stringify({ ...taskInput, kind });
     if (existing) {
       if (existing.signature !== signature)

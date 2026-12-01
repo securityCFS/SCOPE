@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { readJsonResponse, readJsonResponseSafe } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
 
 type TrustedDevice = {
@@ -70,7 +71,7 @@ async function fetchGatewaySession(
   if (!response.ok) return null;
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) return null;
-  const data = (await response.json()) as Partial<GatewaySession>;
+  const data = await readJsonResponse<Partial<GatewaySession>>(response);
   if (!data?.gateway) return null;
   return {
     gateway: true,
@@ -134,7 +135,11 @@ export function TrustedDevicesCard() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: trustName.trim() }),
       });
-      const data = await response.json().catch(() => ({}));
+      const data = await readJsonResponseSafe<{
+        error?: string;
+        revokedCurrent?: boolean;
+        removedCount?: number;
+      }>(response, {});
       if (!response.ok) {
         throw new Error(data.error || `HTTP ${response.status}`);
       }
@@ -169,7 +174,11 @@ export function TrustedDevicesCard() {
           body: JSON.stringify({ name: trimmed }),
         },
       );
-      const data = await response.json().catch(() => ({}));
+      const data = await readJsonResponseSafe<{
+        error?: string;
+        revokedCurrent?: boolean;
+        removedCount?: number;
+      }>(response, {});
       if (!response.ok) {
         throw new Error(data.error || `HTTP ${response.status}`);
       }
@@ -194,7 +203,11 @@ export function TrustedDevicesCard() {
           credentials: "same-origin",
         },
       );
-      const data = await response.json().catch(() => ({}));
+      const data = await readJsonResponseSafe<{
+        error?: string;
+        revokedCurrent?: boolean;
+        removedCount?: number;
+      }>(response, {});
       if (!response.ok) {
         throw new Error(data.error || `HTTP ${response.status}`);
       }
@@ -225,7 +238,11 @@ export function TrustedDevicesCard() {
         method: "POST",
         credentials: "same-origin",
       });
-      const data = await response.json().catch(() => ({}));
+      const data = await readJsonResponseSafe<{
+        error?: string;
+        revokedCurrent?: boolean;
+        removedCount?: number;
+      }>(response, {});
       if (!response.ok) {
         throw new Error(data.error || `HTTP ${response.status}`);
       }

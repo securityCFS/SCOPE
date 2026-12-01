@@ -40,11 +40,13 @@ export function TaskComposer({
     onError: setAttachError,
   });
   const attempt = useRef({ signature: "", id: "" });
+  const submittingRef = useRef(false);
   async function submit() {
-    if (busy || attach.hasUnready) return;
+    if (submittingRef.current || busy || attach.hasUnready) return;
     const signature = JSON.stringify({ draft, attachments: attach.readyTokens });
     if (attempt.current.signature !== signature)
       attempt.current = { signature, id: crypto.randomUUID() };
+    submittingRef.current = true;
     setAttachError("");
     try {
       await mutate("tasks", {
@@ -56,6 +58,8 @@ export function TaskComposer({
       onClose();
     } catch {
       /* shared error region */
+    } finally {
+      submittingRef.current = false;
     }
   }
   return (
@@ -114,16 +118,31 @@ export function TaskComposer({
           <ChoiceMenu
             label="Agent"
             value={draft.provider}
-            options={Object.entries(PROVIDERS).map(([id, p]) => ({
-              value: id,
-              label: p.name,
-              description: !state.config.providers[id as TaskDraft["provider"]].enabled
-                ? tr("未启用", "Disabled")
-                : undefined,
-              disabled:
-                !state.config.providers[id as TaskDraft["provider"]].enabled ||
-                (draft.host === LOCAL_HOST && id !== "codex"),
-            }))}
+            options={Object.entries(PROVIDERS).map(([id, p]) => {
+              const localHost = hosts.find((h) => h.alias === LOCAL_HOST);
+              const localAllowed =
+                id === "codex" ||
+                (id === "antigravity" &&
+                  Boolean(
+                    localHost?.localProviders?.antigravity ??
+                      localHost?.nativeCliSupported,
+                  )) ||
+                (id === "claude" &&
+                  Boolean(
+                    localHost?.localProviders?.claude ??
+                      localHost?.nativeCliSupported,
+                  ));
+              return {
+                value: id,
+                label: p.name,
+                description: !state.config.providers[id as TaskDraft["provider"]].enabled
+                  ? tr("未启用", "Disabled")
+                  : undefined,
+                disabled:
+                  !state.config.providers[id as TaskDraft["provider"]].enabled ||
+                  (draft.host === LOCAL_HOST && !localAllowed),
+              };
+            })}
             onChange={(nextProvider) =>
               setDraft({
                 ...draft,
@@ -146,14 +165,30 @@ export function TaskComposer({
                 description: h.reachable ? tr("在线", "Online") : tr("离线", "Offline"),
               })),
             ]}
-            onChange={(nextHost) =>
+            onChange={(nextHost) => {
+              const target = hosts.find((h) => h.alias === nextHost);
+              const keepOnLocal =
+                draft.provider === "codex" ||
+                (draft.provider === "antigravity" &&
+                  Boolean(
+                    target?.localProviders?.antigravity ??
+                      target?.nativeCliSupported,
+                  )) ||
+                (draft.provider === "claude" &&
+                  Boolean(
+                    target?.localProviders?.claude ??
+                      target?.nativeCliSupported,
+                  ));
               setDraft({
                 ...draft,
                 host: nextHost,
-                cwd: hosts.find((h) => h.alias === nextHost)?.defaultCwd || "",
-                provider: nextHost === LOCAL_HOST ? "codex" : draft.provider,
-              })
-            }
+                cwd: target?.defaultCwd || "",
+                provider:
+                  nextHost === LOCAL_HOST && !keepOnLocal
+                    ? "codex"
+                    : draft.provider,
+              });
+            }}
           />
         </div>
       </div>

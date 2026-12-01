@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { pythonExecutable } from "../bridge/local/python-probe.mjs";
 import {
   historyContainsTurn,
+  historyContainsUserPrompt,
   historyContainsUserTurn,
   visibleSpoolTurns,
 } from "../lib/native-history.js";
@@ -323,4 +324,31 @@ test("AGY extracts working and completed background subagents without leaking ra
   );
   const done = f.probe();
   assert.equal(done.subagents[0].status, "completed");
+});
+
+test("historyContainsTurn and historyContainsUserPrompt deduplicate multi-prompt (steered/queued) turns and running prompts", () => {
+  const baseMs = Date.parse("2026-12-01T04:11:08Z");
+  const messages = [
+    { role: "user", text: "少写黑话，给出参考", createdAt: "2026-12-01T04:11:22Z" },
+    { role: "assistant", text: "", createdAt: "2026-12-01T04:11:24Z" },
+    { role: "user", text: "让 claude 参与审核", createdAt: "2026-12-01T04:12:16Z" },
+    { role: "assistant", text: "已完成 6 个核心落地问题的修订。", createdAt: "2026-12-01T04:14:00Z" },
+  ];
+  const multiPromptCompletedTurn = {
+    id: "turn-12",
+    status: "completed",
+    prompt: "少写黑话，给出参考",
+    text: "已完成 6 个核心落地问题的修订。",
+    createdAt: baseMs,
+    events: [
+      { kind: "user", text: "让 claude 参与审核" },
+      { kind: "assistant", text: "已完成 6 个核心落地问题的修订。" },
+    ],
+  };
+
+  assert.equal(historyContainsUserTurn(messages, multiPromptCompletedTurn), true);
+  assert.equal(historyContainsUserPrompt(messages, "让 claude 参与审核", baseMs), true);
+  assert.equal(historyContainsUserPrompt(messages, "未出现的新消息", baseMs), false);
+  assert.equal(historyContainsTurn(messages, multiPromptCompletedTurn), true);
+  assert.deepEqual(visibleSpoolTurns(messages, [multiPromptCompletedTurn]), []);
 });

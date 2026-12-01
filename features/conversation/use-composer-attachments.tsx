@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, ImageIcon, LoaderCircle, Paperclip, X } from "lucide-react";
 import { bridgeUrl, formatAttachmentSize } from "@/features/workspace/shared";
+import { readJsonResponseSafe } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
 
 export const MAX_COMPOSER_ATTACHMENTS = 8;
@@ -180,7 +181,7 @@ export function useComposerAttachments({
             body: file,
           },
         );
-        const result = (await response.json().catch(() => ({}))) as {
+        const result = await readJsonResponseSafe<{
           error?: string;
           attachment?: {
             token: string;
@@ -190,7 +191,7 @@ export function useComposerAttachments({
             size: number;
             remotePath: string;
           };
-        };
+        }>(response, {});
         if (!response.ok || !result.attachment) {
           throw new Error(result.error || `HTTP ${response.status}`);
         }

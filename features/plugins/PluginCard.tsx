@@ -4,6 +4,7 @@ import { Check, Save } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
 import type { Host } from "@/features/workspace/types";
 import { LOCAL_HOST } from "@/lib/execution-host";
+import { readJsonResponse } from "@/lib/http-json";
 import type { PluginDescriptor } from "./types";
 import { notifyPluginsChanged } from "./use-plugin-slots";
 
@@ -23,7 +24,7 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
         cache: "no-store",
       })
         .then(async (response) => {
-          const value = await response.json();
+          const value = await readJsonResponse(response, "无法读取插件状态");
           if (!response.ok) throw new Error(value.error || "无法读取插件状态");
           if (!abort.signal.aborted) setDraft(value);
         })
@@ -60,7 +61,7 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
           revision: draft.revision,
         }),
       });
-      const res = await response.json();
+      const res = await readJsonResponse(response, "保存失败");
       if (!response.ok) throw new Error(res.error || "保存失败");
       setDraft(res);
       setSaved(true);
@@ -82,7 +83,7 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
-      const value = await response.json();
+      const value = await readJsonResponse(response, "操作失败");
       if (!response.ok) throw new Error(value.error || "操作失败");
       setResult(JSON.stringify(value, null, 2));
     } catch (cause) {

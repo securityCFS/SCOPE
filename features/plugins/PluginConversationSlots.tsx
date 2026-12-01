@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 import type {
   PluginConversationPanelSlot,
   PluginPanelAction,
@@ -189,7 +190,7 @@ function PluginPanelModal({
             body: JSON.stringify({ ...context, ...extraInput }),
           },
         );
-        const body = await res.json();
+        const body = await readJsonResponse(res);
         if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
         if (body && typeof body === "object" && (body.resultType === "panel/v1" || Array.isArray(body.sections))) {
           setPayload(body as PluginPanelPayload);
@@ -238,7 +239,7 @@ function PluginPanelModal({
       },
     )
       .then(async (res) => {
-        const body = await res.json();
+        const body = await readJsonResponse(res);
         if (abort.signal.aborted) return;
         if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
         if (

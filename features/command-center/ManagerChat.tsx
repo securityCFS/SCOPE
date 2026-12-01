@@ -45,6 +45,7 @@ export function ManagerChat({
   const [setup, setSetup] = useState(false);
   const [sendAfterSetup, setSendAfterSetup] = useState(false);
   const request = useRef({ text: "", id: "" });
+  const submittingRef = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [newBelow, setNewBelow] = useState(false);
@@ -72,6 +73,7 @@ export function ManagerChat({
     }
   }, [state.messages.length]);
   async function send(ready = false) {
+    if (submittingRef.current) return;
     const text = draft.trim();
     const hasContent = Boolean(text || attach.readyTokens.length > 0);
     if (!hasContent || attach.hasUnready || (busy && !ready)) return;
@@ -83,6 +85,7 @@ export function ManagerChat({
     const sig = JSON.stringify({ text, tokens: attach.readyTokens });
     if (request.current.text !== sig)
       request.current = { text: sig, id: crypto.randomUUID() };
+    submittingRef.current = true;
     setAttachError("");
     try {
       await mutate("messages", {
@@ -95,6 +98,8 @@ export function ManagerChat({
       request.current = { text: "", id: "" };
     } catch {
       /* shown by the shared error region */
+    } finally {
+      submittingRef.current = false;
     }
   }
   return (
@@ -319,7 +324,8 @@ export function ManagerChat({
               if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
-                !event.nativeEvent.isComposing
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
               ) {
                 event.preventDefault();
                 void send();

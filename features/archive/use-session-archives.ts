@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { readJsonResponse } from "@/lib/http-json";
 
 export type ArchiveRecord = {
   host: string;
@@ -30,7 +31,7 @@ export function useSessionArchives(
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ host, sessionId, action }),
       });
-      const data = await response.json();
+      const data = await readJsonResponse(response, "归档操作失败");
       if (!response.ok) throw new Error(data.error || "归档操作失败");
       if (action === "archive") onArchived(host, sessionId);
     } catch (e) {

@@ -1,5 +1,6 @@
 "use client";
 import { hostLabel } from "@/lib/execution-host";
+import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
 import { Bot, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
@@ -130,7 +131,7 @@ export function SessionConversation({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ host: agent.host, sessionId: agent.rollout.id }),
       });
-      const result = await response.json();
+      const result = await readJsonResponse(response, "停止失败");
       if (!response.ok) throw new Error(result.error || "停止失败");
       workspace.setPendingInstruction(null);
       workspace.setActionNotice({

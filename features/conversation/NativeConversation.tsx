@@ -1,8 +1,13 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
-import { visibleSpoolTurns } from "@/lib/native-history";
+import {
+  historyContainsUserPrompt,
+  historyContainsUserTurn,
+  visibleSpoolTurns,
+} from "@/lib/native-history";
 import { isDuplicateErrorText } from "@/lib/claude-error";
+import { readJsonResponse } from "@/lib/http-json";
 import { useNativeHistory, type NativeSubagent } from "./use-native-history";
 import { InlineTaskSubagentGroup, NativeHistoryView } from "./NativeHistoryView";
 import { NativeErrorCard } from "./NativeErrorCard";
@@ -300,6 +305,12 @@ export function NativeConversation({
     useState<NativePermission>(entry.provider === "claude" ? "auto" : "default");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const sendLockRef = useRef(false);
+  const sendAttemptRef = useRef<{
+    key: string;
+    signature: string;
+    id: string;
+  } | null>(null);
   const [loading, setLoading] = useState(Boolean(entry.managed));
   const [openSubagent, setOpenSubagent] = useState<{
     entryKey: string;
@@ -568,11 +579,26 @@ export function NativeConversation({
     const badge = `[附件: ${names.join(", ")}]`;
     return trimmed ? `${trimmed}\n${badge}` : badge;
   }
+  function resolveAttemptId(rawText: string, tokens: Array<{ token: string }>) {
+    const signature = JSON.stringify({
+      text: rawText.trim(),
+      tokens: tokens.map((item) => item.token),
+    });
+    const prev = sendAttemptRef.current;
+    if (prev && prev.key === entry.key && prev.signature === signature) {
+      return prev.id;
+    }
+    const id = crypto.randomUUID();
+    sendAttemptRef.current = { key: entry.key, signature, id };
+    return id;
+  }
   async function sendLiveControl(mode: DeliveryMode) {
+    if (sendLockRef.current) return;
     const rawDraft = draft;
     const preview = formatOptimisticPreview(rawDraft);
     const tokens = attach.readyTokens;
-    const id = crypto.randomUUID();
+    const id = resolveAttemptId(rawDraft, tokens);
+    sendLockRef.current = true;
     setError("");
     // Instant mobile-first feedback: clear composer and surface the item immediately.
     setDraft("");
@@ -589,22 +615,32 @@ export function NativeConversation({
     updateOptimisticControls((prev) => [...prev, optimistic]);
     toBottom();
     try {
-      await conversationRequest("/api/cli-conversations/control", {
-        key: entry.key,
-        id,
-        action: "message",
-        mode,
-        prompt: rawDraft,
-        attachments: tokens,
-      });
-      updateOptimisticControls((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, inFlight: false } : item)),
+      const result = await conversationRequest<{ status?: string; deduplicated?: boolean }>(
+        "/api/cli-conversations/control",
+        {
+          key: entry.key,
+          id,
+          action: "message",
+          mode,
+          prompt: rawDraft,
+          attachments: tokens,
+        },
       );
+      sendAttemptRef.current = null;
+      if (result?.deduplicated || result?.status === "deduplicated") {
+        updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
+      } else {
+        updateOptimisticControls((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, inFlight: false } : item)),
+        );
+      }
       triggerPollRef.current?.(150);
     } catch (cause) {
       updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
       setError((cause as Error).message);
       if (rawDraft) setDraft((cur) => (cur ? cur : rawDraft));
+    } finally {
+      sendLockRef.current = false;
     }
   }
   async function steerQueued(queueId: string) {
@@ -656,6 +692,7 @@ export function NativeConversation({
     }
   }
   async function send(modeOverride?: DeliveryMode) {
+    if (sendLockRef.current || sending) return;
     if (slash.handleLocal()) return;
     const hasContent = Boolean(draft.trim() || attach.readyTokens.length > 0);
     if (!hasContent || attach.hasUnready || (working && !canControl) || isComposerReadOnly || !entry.cwd)
@@ -665,10 +702,12 @@ export function NativeConversation({
       return;
     }
     if (controlBusy || pendingControl) return;
+    sendLockRef.current = true;
     const prevDraft = draft;
     const preview = formatOptimisticPreview(prevDraft);
     const tokens = attach.readyTokens;
-    const optId = `opt-${crypto.randomUUID()}`;
+    const requestId = resolveAttemptId(prevDraft, tokens);
+    const optId = `opt-${requestId}`;
     setSending(true);
     setError("");
     // Instant mobile feedback: clear input and display user bubble before network roundtrip.
@@ -681,6 +720,7 @@ export function NativeConversation({
         "/api/cli-conversations/send",
         {
           key: entry.key,
+          requestId,
           prompt: prevDraft,
           attachments: tokens,
           model,
@@ -689,6 +729,7 @@ export function NativeConversation({
           ...(activeAgyProfile ? { agyProfile: activeAgyProfile } : {}),
         },
       );
+      sendAttemptRef.current = null;
       setConversation(result);
       setOptimisticTurn(null);
       toBottom();
@@ -698,6 +739,7 @@ export function NativeConversation({
       if (prevDraft) setDraft((cur) => (cur ? cur : prevDraft));
       setError((cause as Error).message);
     } finally {
+      sendLockRef.current = false;
       setSending(false);
     }
   }
@@ -756,7 +798,7 @@ export function NativeConversation({
     )
       .then(async (response) => {
         if (!response.ok) return;
-        const data = (await response.json()) as ProviderAuthStatusesResponse;
+        const data = await readJsonResponse<ProviderAuthStatusesResponse>(response);
         if (controller.signal.aborted) return;
         const matchedAgy =
           activeAgyProfile
@@ -902,25 +944,46 @@ export function NativeConversation({
               earlier: () => older(nativeHistory.earlier),
             }}
           />
-          {visibleSpoolTurns(
-            nativeHistory.history?.messages || [],
-            conversation?.turns || [],
-          ).map((turn) => (
+          {(() => {
+            const historyMessages = nativeHistory.history?.messages || [];
+            return visibleSpoolTurns(
+              historyMessages,
+              conversation?.turns || [],
+            ).map((turn) => {
+              const promptAlreadyInHistory = historyContainsUserTurn(
+                historyMessages,
+                turn,
+              );
+              const visibleEvents = (turn.events || []).filter(
+                (event) =>
+                  !(
+                    event.kind === "user" &&
+                    event.text &&
+                    historyContainsUserPrompt(
+                      historyMessages,
+                      event.text,
+                      turn.createdAt || 0,
+                    )
+                  ),
+              );
+              return (
               <div className="native-turn" key={turn.id}>
-                <div className="native-message-block is-user">
-                  <div className="native-message user">
-                    <CollapsibleUserMessage
-                      value={turn.prompt}
-                      remoteHost={entry.host}
-                      remoteCwd={entry.cwd}
-                      surface="hover"
-                    />
+                {!promptAlreadyInHistory && (
+                  <div className="native-message-block is-user">
+                    <div className="native-message user">
+                      <CollapsibleUserMessage
+                        value={turn.prompt}
+                        remoteHost={entry.host}
+                        remoteCwd={entry.cwd}
+                        surface="hover"
+                      />
+                    </div>
+                    <MessageCopyButton text={turn.prompt} align="end" />
                   </div>
-                  <MessageCopyButton text={turn.prompt} align="end" />
-                </div>
+                )}
                 {turn.truncated && <p className="native-note">过程记录较长，仅显示最近部分；完整记录保留在原生会话中。</p>}
                 <NativeLiveEvents
-                  events={turn.events || []}
+                  events={visibleEvents}
                   partial={turn.partial}
                   host={entry.host}
                   cwd={entry.cwd}
@@ -968,8 +1031,15 @@ export function NativeConversation({
                   />
                 )}
               </div>
-            ))}
-          {optimisticTurn && (
+              );
+            });
+          })()}
+          {optimisticTurn &&
+            !historyContainsUserPrompt(
+              nativeHistory.history?.messages || [],
+              optimisticTurn.prompt,
+              optimisticTurn.createdAt,
+            ) && (
             <div className="native-turn is-optimistic" key={optimisticTurn.id}>
               <div className="native-message-block is-user">
                 <div className="native-message user is-optimistic">
@@ -1159,7 +1229,8 @@ export function NativeConversation({
               if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
-                !event.nativeEvent.isComposing
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
               ) {
                 event.preventDefault();
                 const forceSteer =
@@ -1222,6 +1293,7 @@ export function NativeConversation({
                   : tr("发送消息 (Enter)", "Send (Enter)")
               }
               disabled={
+                sending ||
                 (working && !canControl) ||
                 (!working && (controlBusy || Boolean(pendingControl))) ||
                 (!draft.trim() && attach.attachments.length === 0) ||
