@@ -2,6 +2,32 @@
 
 All notable changes to **SCOPE** (`@godchaser/scope`, formerly `scope-agent-workbench`) are documented in this file.
 
+## [0.2.7] — 2026-12-01
+
+### Added
+
+- **Same-Task Session Context Handoff (Skill) & Multi-Agent Task Orchestration**:
+  - Shipped portable `skills/scope-session-handoff/SKILL.md` (included in npm package) with automatic installation into `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, and `~/.agents/skills`.
+  - Added `bridge/session-handoff.mjs`, `/api/task-handoff/*` routes (`groups`, `install-skill`, `preview`, `dispatch`, `link`, `message`), persisted `managementState.taskGroups`, and `TaskHandoffModal` (`换 Session / 协作` / `任务协作 · N` header button) to extract workspace Git ground truth + recent dialogue, write portable handoff capsules (`~/.local/state/scope/handoffs/<groupId>/`), switch sessions or dispatch sibling agents across Codex, Claude Code, and Antigravity (with explicit AGY profile selection), link existing sessions, and send direct coordination messages to sibling agents.
+- **Antigravity Internal Execution Visibility & Subagent Workflow Drawer**:
+  - Exposed Antigravity internal thinking/reasoning blocks, structured tool calls & outputs, parent ↔ subagent interaction cards, and complete step-by-step subagent workflow inspection via `GET /api/session-catalog/subagent-workflow`.
+  - Recovered 100% of subagents on long (>1 MB) AGY sessions by querying `conversation_summaries.db` (`parent_conversation_id`) alongside transcript scanning.
+- **Isolated AGY Profile Activation & Switching**:
+  - Added host-level `defaultAgyProfile` persistence (`POST /api/auth/agy-profiles/activate`), `当前启用` badges, `启用 / 切换此账号` controls, and SSH terminal login buttons for both default and isolated AGY profiles (`~/.agy-profiles/*`) in **Accounts**, automatically inherited by new AGY sessions and handoffs without altering existing sessions.
+- **Plugin Protocol v2 & v3 + Built-In Opt-In Plugins**:
+  - Upgraded the Plugin Protocol to v2 and v3 with capability-gated host services (`hosts:read`, `ssh:exec`, `sessions:read`, `sessions:spawn`, `sessions:send`, `coordinator:read`, `events:publish`, `plugins:call`), encrypted plugin secrets, SSE event streaming, topbar slots, and opt-in `git-worktree` and `agent-collab` plugins.
+- **Opt-In Read-Only Public Static Sharing & Live Steer/Queue UX**:
+  - Added hardened read-only public static document sharing via port forwards and Cloudflare rules, instant optimistic message rendering, and live `steer` vs `queue` delivery controls.
+
+### Fixed
+
+- **Antigravity Subagent Drawer & System Notification Hygiene**:
+  - Classified `sender=system` messages as `notification` cards instead of rendering broken `查看工作流` buttons for nonexistent subagents, added retry handling for mid-write AGY transcript reads, fixed directory card click occlusion (`z-index` + child `pointer-events: none`), added capture-phase `Escape` dismissal, and added inline `查看工作流` buttons directly on `invoke_subagent` / `swarm` tool calls.
+- **Gateway Stability, Duplicate Send Prevention & Windows `@local` AGY**:
+  - Hardened gateway SSE/JSON error handling (eliminating `Unexpected token '<'` and frequent disconnects / `string not match` errors over custom domains), prevented duplicate command submissions with request deduplication, fixed local Windows Antigravity discovery/auth detection, and resolved Windows 8.3 short paths in `git-worktree`.
+- **Claude Error Classification & Port-Forward Resilience**:
+  - Classified Claude risk-control, refusal, rate-limit, and auth errors with actionable messages; eliminated 75-second gateway restart `502`s, sanitized Markdown port URLs, preserved `/cdn-cgi`, and hardened static share path traversal protection.
+
 ## [0.2.6] — 2026-11-27
 
 ### Security
