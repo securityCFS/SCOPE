@@ -1056,7 +1056,29 @@ elif config.get("operation") == "dialogue":
             return "claude_context_limit"
         return "claude_execution_error"
 
-    for row in records(filename, full=True, max_bytes=max_tail):
+    tail_rows = list(records(filename, full=True, max_bytes=max_tail))
+    failed_tool_use_ids = set()
+    succeeded_tool_use_ids = set()
+    if provider == "claude":
+        for row in tail_rows:
+            msg = row.get("message")
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            c = msg.get("content")
+            if not isinstance(c, list):
+                continue
+            for blk in c:
+                if not isinstance(blk, dict) or blk.get("type") != "tool_result":
+                    continue
+                tid = str(blk.get("tool_use_id") or "")
+                if not tid:
+                    continue
+                if blk.get("is_error"):
+                    failed_tool_use_ids.add(tid)
+                else:
+                    succeeded_tool_use_ids.add(tid)
+
+    for row in tail_rows:
         if provider == "claude" and isinstance(row.get("sessionId"), str) and row.get("sessionId"):
             session_id = row["sessionId"]
         ts = row.get("timestamp")
@@ -1125,6 +1147,8 @@ elif config.get("operation") == "dialogue":
                             continue
                         tid = str(blk.get("tool_use_id") or "")
                         if tid not in spawned_tool_meta and tid not in subs_by_tool:
+                            continue
+                        if tid in failed_tool_use_ids and tid not in subs_by_tool:
                             continue
                         out_txt, _ = extract_tool_result_text(blk.get("content"), 12_000)
                         if not out_txt.strip():
@@ -1229,9 +1253,9 @@ elif config.get("operation") == "dialogue":
                         spawned.append(item_ref)
                         if tid:
                             spawned_tool_meta[tid] = item_ref
-                    elif tid or s_name:
+                    elif tid and tid not in failed_tool_use_ids and tid in succeeded_tool_use_ids:
                         item_ref = {
-                            "id": tid or f"spawn-{turn_index}-{len(spawned)}",
+                            "id": tid,
                             "toolUseId": tid,
                             "role": s_name or "Subagent",
                             "typeName": s_type,
@@ -1239,15 +1263,14 @@ elif config.get("operation") == "dialogue":
                             "background": bool(inp.get("run_in_background", True)),
                             "status": "completed",
                             "lastAction": "已完成",
-                            "hasWorkflow": bool(tid),
+                            "hasWorkflow": False,
                             "taskTitle": current_task,
                             "turnIndex": turn_index,
                             "spawnedAt": ts,
                             **({"promptPreview": s_prompt} if s_prompt else {}),
                         }
                         spawned.append(item_ref)
-                        if tid:
-                            spawned_tool_meta[tid] = item_ref
+                        spawned_tool_meta[tid] = item_ref
                 if spawned:
                     if messages and messages[-1].get("role") == "subagent_group" and messages[-1].get("turnIndex") == turn_index:
                         existing_ids = {s.get("toolUseId") or s.get("id") for s in messages[-1]["subagents"]}

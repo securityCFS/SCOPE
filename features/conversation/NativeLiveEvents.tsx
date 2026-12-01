@@ -33,6 +33,7 @@ export type LiveEvent = {
   delivery?: string;
   queued?: boolean;
   steered?: boolean;
+  isError?: boolean;
 };
 
 function extractAgentIdFromResult(text?: string): string {
@@ -198,7 +199,6 @@ export function NativeLiveEvents({
             Boolean(toolArgs && "Role" in toolArgs && "TypeName" in toolArgs);
 
           if (event.name === "Agent" || event.name === "Task" || isAgySpawn) {
-            if (!prefs.showInteractions) return null;
             const desc = String(
               toolArgs?.Role ||
                 toolArgs?.name ||
@@ -215,68 +215,86 @@ export function NativeLiveEvents({
                     s.agentId === event.childId ||
                     s.id === event.childId)) ||
                 (event.id && s.toolUseId === event.id) ||
-                (event.id && s.id === event.id) ||
-                s.role === desc,
+                (event.id && s.id === event.id),
             );
-            const jumpId =
+            const createdChildId =
               event.childId ||
               matched?.childId ||
               matched?.agentId ||
-              matched?.id ||
               extractAgyChildId(inp, resultText) ||
               extractAgentIdFromResult(resultText) ||
-              event.id ||
               "";
-            return (
-              <details
-                className="agent-interaction-card is-outbound"
-                key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
-                open={prefs.autoExpandInteractions}
-              >
-                <summary>
-                  <span className="agent-interaction-badge">
-                    <ArrowUpRight size={11} />
-                    {tr("主会话 → 新建子代理", "Main → Spawn")}
-                  </span>
-                  <span className="agent-interaction-copy">
-                    <span className="agent-interaction-peer" title={desc}>
-                      {desc}
+            const acpStatus = String(inp?.status || "").toLowerCase();
+            const spawnFailed =
+              acpStatus === "failed" ||
+              acpStatus === "error" ||
+              acpStatus === "cancelled" ||
+              results.some((r) => Boolean(r.isError)) ||
+              (!createdChildId &&
+                /permission check failed|user denied|permission denied|not allowed|rejected/i.test(
+                  resultText,
+                ));
+            const hasEstablishedSubagent =
+              !spawnFailed &&
+              Boolean(
+                createdChildId ||
+                  (matched && matched.status !== "failed") ||
+                  (results.length > 0 && /Async agent launched/i.test(resultText)),
+              );
+            if (hasEstablishedSubagent) {
+              if (!prefs.showInteractions) return null;
+              const jumpId = createdChildId || matched?.id || "";
+              return (
+                <details
+                  className="agent-interaction-card is-outbound"
+                  key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                  open={prefs.autoExpandInteractions}
+                >
+                  <summary>
+                    <span className="agent-interaction-badge">
+                      <ArrowUpRight size={11} />
+                      {tr("主会话 → 新建子代理", "Main → Spawn")}
                     </span>
-                    {prompt && (
-                      <span className="agent-interaction-preview" title={prompt}>
-                        {prompt.split(/\r?\n/)[0]}
+                    <span className="agent-interaction-copy">
+                      <span className="agent-interaction-peer" title={desc}>
+                        {desc}
                       </span>
-                    )}
-                  </span>
-                  <span className="agent-interaction-right">
-                    {canInspectSubagent && jumpId && onInspectSubagent && (
-                      <button
-                        type="button"
-                        className="agent-interaction-jump"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onInspectSubagent(jumpId);
-                        }}
-                      >
-                        {tr("查看工作流", "Workflow")}
-                        <ChevronRight size={11} />
-                      </button>
-                    )}
-                    <ChevronRight size={13} />
-                  </span>
-                </summary>
-                {prompt && (
-                  <div className="agent-interaction-body">
-                    <MarkdownBody
-                      value={prompt}
-                      remoteHost={host}
-                      remoteCwd={cwd}
-                    />
-                  </div>
-                )}
-              </details>
-            );
+                      {prompt && (
+                        <span className="agent-interaction-preview" title={prompt}>
+                          {prompt.split(/\r?\n/)[0]}
+                        </span>
+                      )}
+                    </span>
+                    <span className="agent-interaction-right">
+                      {canInspectSubagent && jumpId && onInspectSubagent && (
+                        <button
+                          type="button"
+                          className="agent-interaction-jump"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onInspectSubagent(jumpId);
+                          }}
+                        >
+                          {tr("查看工作流", "Workflow")}
+                          <ChevronRight size={11} />
+                        </button>
+                      )}
+                      <ChevronRight size={13} />
+                    </span>
+                  </summary>
+                  {prompt && (
+                    <div className="agent-interaction-body">
+                      <MarkdownBody
+                        value={prompt}
+                        remoteHost={host}
+                        remoteCwd={cwd}
+                      />
+                    </div>
+                  )}
+                </details>
+              );
+            }
           }
 
           if (event.name === "SendMessage" || baseName === "send_message") {

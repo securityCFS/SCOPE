@@ -25,11 +25,42 @@ const CODEX_SUBAGENT_TOOLS = new Set([
   "close_agent",
 ]);
 
-function isCodexSubagentInteraction(event: DialogueEvent): boolean {
-  return (
-    event.category === "subagent" ||
-    (event.kind === "tool" && CODEX_SUBAGENT_TOOLS.has(event.toolName || ""))
-  );
+function isCodexSubagentInteraction(
+  event: DialogueEvent,
+  subagents: Rollout[],
+): boolean {
+  if (event.category === "subagent") return true;
+  if (event.kind !== "tool" || !CODEX_SUBAGENT_TOOLS.has(event.toolName || "")) {
+    return false;
+  }
+  if (event.toolName !== "spawn_agent") return true;
+  let targetHint = event.agentPath || "";
+  if (event.text) {
+    try {
+      const parsed = JSON.parse(event.text) as Record<string, unknown>;
+      targetHint = String(
+        parsed.target ||
+          parsed.task_name ||
+          parsed.agent_path ||
+          parsed.nickname ||
+          parsed.id ||
+          targetHint,
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+  if (matchCodexSubagent(subagents, targetHint)) return true;
+  const out = String(event.output || "").trim();
+  if (!out) return false;
+  if (
+    /permission|denied|rejected|failed|error:|cannot spawn|limit reached/i.test(
+      out,
+    )
+  ) {
+    return false;
+  }
+  return /"agent_id"|"thread_id"|"nickname"|agent_id:|spawned/i.test(out);
 }
 
 function matchCodexSubagent(
@@ -338,7 +369,7 @@ export function ConversationFeed({
               | { kind: "activity"; events: DialogueEvent[] }
             > = [];
             for (const ev of entry.events as DialogueEvent[]) {
-              if (isCodexSubagentInteraction(ev)) {
+              if (isCodexSubagentInteraction(ev, subagents)) {
                 segments.push({ kind: "interaction", event: ev });
               } else {
                 const prev = segments.at(-1);

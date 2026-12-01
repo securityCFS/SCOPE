@@ -373,6 +373,39 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.topbar-plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.topbar-plugin-badge.is-success {
+  color: var(--ok, #16a34a);
+  border-color: color-mix(in srgb, var(--ok, #16a34a) 35%, var(--line));
+  background: color-mix(in srgb, var(--ok, #16a34a) 10%, var(--panel));
+}
+.topbar-plugin-badge.is-accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+.topbar-plugin-badge.is-warning {
+  color: var(--warn, #d97706);
+  border-color: color-mix(in srgb, var(--warn, #d97706) 40%, var(--line));
+  background: color-mix(in srgb, var(--warn, #d97706) 10%, var(--panel));
+}
+.topbar-plugin-badge.is-danger {
+  color: var(--danger, #dc2626);
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 40%, var(--line));
+  background: color-mix(in srgb, var(--danger, #dc2626) 10%, var(--panel));
+}
 @media (max-width: 720px) {
   .plugin-panel-sheet {
     top: auto;

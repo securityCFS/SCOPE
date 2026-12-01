@@ -48,6 +48,8 @@ export type PluginTopbarPanelSlot = {
   action: string;
   description?: string;
   live?: boolean;
+  badge?: string;
+  badgeTone?: "neutral" | "accent" | "success" | "warning" | "danger";
 };
 
 export type PluginSlotsResponse = {

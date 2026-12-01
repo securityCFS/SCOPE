@@ -9,6 +9,7 @@ import { createBridgePluginServices } from "./plugins/bridge-services.mjs";
 import { createAliyunDlcPlugin } from "./plugins/aliyun-dlc/index.mjs";
 import { createGitWorktreePlugin } from "./plugins/git-worktree/index.mjs";
 import { createAgentCollabPlugin } from "./plugins/agent-collab/index.mjs";
+import { createGoogleColabPlugin } from "./plugins/google-colab/index.mjs";
 const deployment = loadDeploymentProfile();
 import { SessionCatalog } from "./session-catalog/catalog.mjs";
 import { catalogRoutes } from "./session-catalog/routes.mjs";
@@ -3248,6 +3249,13 @@ plugins.register(
   createAgentCollabPlugin({
     stateDirectory: STATE_DIR,
     hostServices: pluginHostServices,
+  }),
+);
+plugins.register(
+  createGoogleColabPlugin({
+    stateDirectory: STATE_DIR,
+    hostServices: pluginHostServices,
+    notify: notifyClients,
   }),
 );
 loadExternalPlugins(plugins, STATE_DIR, pluginHostServices);
