@@ -13,6 +13,8 @@ const RESERVED_LOCAL_PORTS = new Set([2019, 3000, 4815, 4820, 4822, 4880]);
 const MAX_AUTO_FORWARDS_PER_HOST = 8;
 const DEFAULT_SHARE_TTL_HOURS = 168;
 const MAX_SHARE_TTL_HOURS = 24 * 365;
+const PUBLIC_SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const RESTORE_SHARES_COOLDOWN_MS = 3_000;
 
 function envPort(name) {
   const value = Number(process.env[name]);
@@ -143,6 +145,8 @@ export class PortForwardManager {
 
     /** @type {Set<string>} */
     this.autoForwardHosts = new Set();
+    /** @type {Map<string, any>} */
+    this.persistedShares = new Map();
     /** @type {Map<string, Set<number>>} */
     this.dismissedPorts = new Map();
     /** @type {Map<string, any>} */
@@ -151,9 +155,67 @@ export class PortForwardManager {
     this.discoveryCache = new Map();
     /** @type {Map<string, Promise<any>>} */
     this.scanInFlight = new Map();
+    /** @type {Promise<any> | null} */
+    this.restoreInFlight = null;
+    this.lastRestoreAt = 0;
 
     this.stopping = false;
     this.writes = Promise.resolve();
+  }
+
+  #normalizePersistedShare(raw, nowMs = Date.now()) {
+    if (!raw || typeof raw !== "object") return null;
+    const host = String(raw.host || "").trim();
+    if (!(validHostAlias(host) || (this.allowLocal && host === LOCAL_HOST))) {
+      return null;
+    }
+    const remotePort = Number(raw.remotePort);
+    if (!validRemotePort(remotePort)) return null;
+    if (host === LOCAL_HOST && this.blockedLocalPorts.has(remotePort)) {
+      return null;
+    }
+    const token = String(raw.token || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_RE.test(token)) return null;
+    let expiresAt = null;
+    if (raw.expiresAt) {
+      const expMs = Date.parse(String(raw.expiresAt));
+      if (!Number.isFinite(expMs) || expMs <= nowMs) return null;
+      expiresAt = new Date(expMs).toISOString();
+    }
+    const parsedLocal = Number(raw.localPort);
+    const localPort = validLocalPort(parsedLocal) ? parsedLocal : null;
+    return {
+      host,
+      remotePort,
+      localPort,
+      label: typeof raw.label === "string" ? raw.label.trim().slice(0, 120) : "",
+      token,
+      createdAt:
+        typeof raw.createdAt === "string" && raw.createdAt
+          ? raw.createdAt
+          : new Date(nowMs).toISOString(),
+      expiresAt,
+      mode: "readonly-static",
+    };
+  }
+
+  #activePersistedShare(key, nowMs = Date.now()) {
+    const rec = this.persistedShares.get(key);
+    if (!rec) return null;
+    if (rec.expiresAt) {
+      const expMs = Date.parse(rec.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= nowMs) {
+        this.persistedShares.delete(key);
+        void this.save();
+        return null;
+      }
+    }
+    return {
+      token: rec.token,
+      createdAt: rec.createdAt || null,
+      expiresAt: rec.expiresAt || null,
+      mode: "readonly-static",
+    };
   }
 
   async load() {
@@ -171,13 +233,48 @@ export class PortForwardManager {
         }
       }
     }
+    this.persistedShares.clear();
+    const nowMs = Date.now();
+    let prunedExpired = false;
+    if (Array.isArray(loaded?.publicShares)) {
+      for (const raw of loaded.publicShares) {
+        const normalized = this.#normalizePersistedShare(raw, nowMs);
+        if (normalized) {
+          this.persistedShares.set(
+            forwardKey(normalized.host, normalized.remotePort),
+            normalized,
+          );
+        } else {
+          prunedExpired = true;
+        }
+      }
+    }
+    if (prunedExpired) {
+      await this.save();
+    }
     return this;
   }
 
   save() {
+    const nowMs = Date.now();
+    const publicShares = [];
+    for (const [key, rec] of [...this.persistedShares.entries()]) {
+      const normalized = this.#normalizePersistedShare(rec, nowMs);
+      if (!normalized) {
+        this.persistedShares.delete(key);
+        continue;
+      }
+      publicShares.push(normalized);
+    }
+    publicShares.sort((a, b) =>
+      a.host === b.host
+        ? a.remotePort - b.remotePort
+        : a.host.localeCompare(b.host),
+    );
     const payload = {
-      version: 1,
+      version: 2,
       autoForwardHosts: [...this.autoForwardHosts].sort(),
+      publicShares,
     };
     this.writes = this.writes
       .catch(() => {})
@@ -191,6 +288,85 @@ export class PortForwardManager {
         await rename(temporary, this.configFile);
       });
     return this.writes;
+  }
+
+  async restorePersistedShares({ force = false } = {}) {
+    if (this.stopping || this.persistedShares.size === 0) {
+      return { restored: 0, total: 0 };
+    }
+    const nowMs = Date.now();
+    const pending = [];
+    let pruned = false;
+    for (const [key, rec] of [...this.persistedShares.entries()]) {
+      if (rec.expiresAt) {
+        const expMs = Date.parse(rec.expiresAt);
+        if (!Number.isFinite(expMs) || expMs <= nowMs) {
+          this.persistedShares.delete(key);
+          pruned = true;
+          continue;
+        }
+      }
+      const existing = this.forwards.get(key);
+      if (existing && existing.status === "connected") {
+        if (!existing.publicShare) {
+          existing.publicShare = this.#activePersistedShare(key, nowMs);
+        }
+        continue;
+      }
+      if (rec.host !== LOCAL_HOST) {
+        const candidate = this.getHost?.(rec.host);
+        if (!candidate || candidate.reachable === false) continue;
+      }
+      pending.push(rec);
+    }
+    if (pruned) {
+      void this.save();
+    }
+    if (pending.length === 0) {
+      return { restored: 0, total: this.persistedShares.size };
+    }
+    if (
+      !force &&
+      this.lastRestoreAt > 0 &&
+      nowMs - this.lastRestoreAt < RESTORE_SHARES_COOLDOWN_MS &&
+      !this.restoreInFlight
+    ) {
+      return { restored: 0, total: this.persistedShares.size };
+    }
+    if (!this.restoreInFlight) {
+      this.restoreInFlight = (async () => {
+        let restored = 0;
+        this.lastRestoreAt = Date.now();
+        for (const rec of pending) {
+          if (this.stopping) break;
+          const key = forwardKey(rec.host, rec.remotePort);
+          if (!this.persistedShares.has(key)) continue;
+          const existing = this.forwards.get(key);
+          if (existing && existing.status === "connected") {
+            if (!existing.publicShare) {
+              existing.publicShare = this.#activePersistedShare(key);
+            }
+            continue;
+          }
+          try {
+            await this.forward({
+              host: rec.host,
+              remotePort: rec.remotePort,
+              localPort: rec.host === LOCAL_HOST ? null : rec.localPort,
+              label: rec.label || "",
+              auto: false,
+            });
+            restored += 1;
+          } catch {
+            /* backend port may not be listening yet; keep persisted share for retry */
+          }
+        }
+        return { restored, total: this.persistedShares.size };
+      })().finally(() => {
+        this.restoreInFlight = null;
+      });
+    }
+    return this.restoreInFlight;
   }
 
   #requireHost(host) {
@@ -492,6 +668,9 @@ export class PortForwardManager {
       if (existing && existing.localOnly && existing.status === "connected") {
         existing.localHost = listeningHost;
         if (label && !existing.label) existing.label = label;
+        if (!existing.publicShare) {
+          existing.publicShare = this.#activePersistedShare(key);
+        }
         return { alreadyActive: true, forward: this.publicForward(existing) };
       }
       const discoveredMatch = this.discoveryCache
@@ -513,6 +692,7 @@ export class PortForwardManager {
         child: null,
         timer: null,
         manualStop: false,
+        publicShare: this.#activePersistedShare(key),
       };
       this.forwards.set(key, entry);
       return { alreadyActive: false, forward: this.publicForward(entry) };
@@ -561,12 +741,20 @@ export class PortForwardManager {
       child: null,
       timer: null,
       manualStop: false,
+      publicShare: this.#activePersistedShare(key),
     };
     this.forwards.set(key, entry);
     await this.#spawnForward(entry, { waitForReady: true });
     if (entry.status === "error" || entry.status === "stopped") {
       this.forwards.delete(key);
       throw new Error(entry.lastError || "SSH 端口转发启动失败");
+    }
+    if (entry.publicShare && this.persistedShares.has(key)) {
+      const rec = this.persistedShares.get(key);
+      if (rec && rec.localPort !== entry.localPort) {
+        rec.localPort = entry.localPort;
+        void this.save();
+      }
     }
     return { alreadyActive: false, forward: this.publicForward(entry) };
   }
@@ -745,6 +933,14 @@ export class PortForwardManager {
       expiresAt,
       mode: "readonly-static",
     };
+    this.persistedShares.set(key, {
+      host,
+      remotePort: parsedRemote,
+      localPort: entry.localPort,
+      label: entry.label || "",
+      ...entry.publicShare,
+    });
+    void this.save();
 
     return {
       share: this.#activePublicShare(entry, nowMs),
@@ -760,6 +956,9 @@ export class PortForwardManager {
     const entry = this.forwards.get(key);
     if (entry) {
       entry.publicShare = null;
+    }
+    if (this.persistedShares.delete(key)) {
+      void this.save();
     }
     return this.state(host);
   }
@@ -779,6 +978,9 @@ export class PortForwardManager {
       }
       this.#stopEntry(entry);
       this.forwards.delete(key);
+    }
+    if (this.persistedShares.delete(key)) {
+      void this.save();
     }
     return this.state(host);
   }

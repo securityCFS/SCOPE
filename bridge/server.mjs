@@ -3493,12 +3493,14 @@ server.listen(PORT, HOST, () => {
       if (!client.blocked) writeEventClient(client, ": keepalive\n\n");
     }
   }, 25_000).unref();
+  void portForwardManager.restorePersistedShares({ force: true }).catch(() => {});
   setInterval(() => {
     for (const host of portForwardManager.autoForwardHosts) {
       if (snapshot.hosts.find((item) => item.alias === host && item.reachable)) {
         portForwardManager.scan(host).catch(() => {});
       }
     }
+    portForwardManager.restorePersistedShares().catch(() => {});
   }, 15_000).unref();
   startIdleSessionReaper(appServerManager, {
     timeoutMs: () => {
