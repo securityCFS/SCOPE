@@ -724,7 +724,7 @@ def claude_subagent_workflow(parent_filename, subagent_id, known_version=None):
                             })
             elif rtype == "assistant" and isinstance(content, list):
                 thinking_ms = row.get("thinkingDurationMs") if isinstance(row.get("thinkingDurationMs"), (int, float)) else None
-                row_is_api_err = bool(row.get("isApiErrorMessage") or row.get("error") or msg.get("stop_reason") == "refusal" or str(msg.get("model") or "") == "<synthetic>")
+                row_is_api_err = bool(row.get("isApiErrorMessage") or row.get("error") or msg.get("stop_reason") == "refusal")
                 for blk in content:
                     if not isinstance(blk, dict):
                         continue
@@ -1042,15 +1042,15 @@ elif config.get("operation") == "dialogue":
             return "claude_account_restricted"
         if stop == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal") or re.search(r"violat(?:e|es|ing)\s+our\s+usage\s+policy|content\s+filtering\s+policy|unable\s+to\s+respond\s+to\s+this\s+request|usage_policy", blob, re.I):
             return "claude_policy_refusal"
-        if api_err == "billing_error" or re.search(r"credit\s+balance\s+is\s+too\s+low|insufficient[_\s]+(?:quota|credits|balance)|billing[_\s]+error|\b402\b", blob, re.I):
+        if api_err == "billing_error" or re.search(r"credit\s+balance\s+is\s+too\s+low|insufficient[_\s]+(?:quota|credits|balance)|billing[_\s]+error|(?:API\s+Error:|HTTP(?:/[\d.]+)?|status(?:\s+code)?[\s:=]+)\s*402\b", blob, re.I):
             return "claude_billing_error"
-        if api_err == "authentication_failed" or re.search(r"\b401\b|authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|not\s+logged\s+in", blob, re.I):
+        if api_err == "authentication_failed" or re.search(r"(?:API\s+Error:|HTTP(?:/[\d.]+)?|status(?:\s+code)?[\s:=]+)\s*401\b|authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|not\s+logged\s+in", blob, re.I):
             return "claude_auth_error"
-        if api_err == "rate_limit" or re.search(r"\b429\b|rate_limit|too\s+many\s+requests|hit\s+your\s+limit|extra\s+usage|usage\s+limit", blob, re.I):
+        if api_err == "rate_limit" or re.search(r"(?:API\s+Error:|HTTP(?:/[\d.]+)?|status(?:\s+code)?[\s:=]+)\s*429\b|rate_limit|too\s+many\s+requests|hit\s+your\s+limit|extra\s+usage\s+(?:is\s+)?(?:required|not\s+enabled|disabled|limit)|usage\s+limit\s+reached", blob, re.I):
             return "claude_rate_limit"
-        if re.search(r"\b403\b|request\s+not\s+allowed|\"type\"\s*:\s*\"forbidden\"|permission_error|cf-mitigated|attention\s+required!\s*\|\s*cloudflare|unsupported\s+(?:country|region)", blob, re.I):
+        if re.search(r"(?:API\s+Error:|HTTP(?:/[\d.]+)?|status(?:\s+code)?[\s:=]+)\s*403\b|request\s+not\s+allowed|\"type\"\s*:\s*\"forbidden\"|permission_error|cf-mitigated|attention\s+required!\s*\|\s*cloudflare|unsupported\s+(?:country|region)", blob, re.I):
             return "claude_risk_control"
-        if api_err == "server_error" or re.search(r"\b529\b|\b503\b|overloaded_error|experiencing\s+high\s+load", blob, re.I):
+        if api_err == "server_error" or re.search(r"(?:API\s+Error:|HTTP(?:/[\d.]+)?|status(?:\s+code)?[\s:=]+)\s*(?:529|503)\b|overloaded_error|experiencing\s+high\s+load", blob, re.I):
             return "claude_overloaded"
         if api_err == "max_output_tokens" or stop == "model_context_window_exceeded" or re.search(r"prompt\s+is\s+too\s+long|model_context_window_exceeded|maximum\s+context\s+length", blob, re.I):
             return "claude_context_limit"
@@ -1178,10 +1178,10 @@ elif config.get("operation") == "dialogue":
                     current_task = value.strip().splitlines()[0][:90]
                 messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
         elif role == "assistant":
+            is_claude_synthetic = provider == "claude" and str(message.get("model") or "") == "<synthetic>"
             is_claude_api_err = provider == "claude" and bool(
                 row.get("isApiErrorMessage")
                 or row.get("error")
-                or str(message.get("model") or "") == "<synthetic>"
                 or message.get("stop_reason") == "refusal"
                 or (isinstance(message.get("stop_details"), dict) and message.get("stop_details", {}).get("type") == "refusal")
             )
@@ -1201,8 +1201,13 @@ elif config.get("operation") == "dialogue":
                     **({"stopDetails": stop_d} if stop_d else {}),
                     **({"createdAt": ts} if ts else {}),
                 })
-            elif value:
-                messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
+            elif not is_claude_synthetic:
+                # A healthy assistant reply following transient system/api_retry rows means the retry recovered;
+                # remove trailing transient retry error cards so recovered turns don't show red errors.
+                while messages and messages[-1].get("role") == "error" and str(messages[-1].get("id") or "").startswith("sys-err-"):
+                    messages.pop()
+                if value:
+                    messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
             if provider == "claude" and isinstance(content, list):
                 spawned = []
                 outbound_msgs = []

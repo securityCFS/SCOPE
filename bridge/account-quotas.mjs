@@ -165,13 +165,13 @@ def classify_claude_usage_error(text):
     low = raw.lower()
     if re.search(r"your\\s+account\\s+(?:has\\s+been\\s+)?(?:disabled|suspended|banned|restricted)|organization\\s+(?:has\\s+been\\s+)?(?:disabled|suspended)|account_on_hold|oauth_org_not_allowed|can't\\s+receive\\s+replies|verify\\s+your\\s+identity", low):
         return f"Claude 账号或组织已被风控限制，请前往 claude.ai 查看状态（{raw[:120]}）"
-    if re.search(r'\\b403\\b|request\\s+not\\s+allowed|"type"\\s*:\\s*"forbidden"|permission_error|cf-mitigated|attention\\s+required!\\s*\\|\\s*cloudflare|unsupported\\s+(?:country|region)', low):
+    if re.search(r'(?:api\\s+error:|http(?:/[\\d.]+)?|status(?:\\s+code)?[\\s:=]+)\\s*403\\b|request\\s+not\\s+allowed|"type"\\s*:\\s*"forbidden"|permission_error|cf-mitigated|attention\\s+required!\\s*\\|\\s*cloudflare|unsupported\\s+(?:country|region)', low):
         return f"查询 Claude /usage 触发风控拦截 (403)，请检查主机代理与地区配置（{raw[:120]}）"
-    if re.search(r"\\b401\\b|authentication_failed|authentication_error|invalid\\s+bearer\\s+token|token\\s+(?:has\\s+)?expired|not\\s+logged\\s+in|please\\s+run\\s+/?login", low):
+    if re.search(r"(?:api\\s+error:|http(?:/[\\d.]+)?|status(?:\\s+code)?[\\s:=]+)\\s*401\\b|authentication_failed|authentication_error|invalid\\s+bearer\\s+token|token\\s+(?:has\\s+)?expired|not\\s+logged\\s+in|please\\s+run\\s+/?login", low):
         return f"Claude 登录凭据已失效 (401)，请在主机终端重新执行 claude auth login（{raw[:120]}）"
-    if re.search(r"\\b429\\b|rate_limit|too\\s+many\\s+requests|hit\\s+your\\s+limit|extra\\s+usage", low):
+    if re.search(r"(?:api\\s+error:|http(?:/[\\d.]+)?|status(?:\\s+code)?[\\s:=]+)\\s*429\\b|rate_limit|too\\s+many\\s+requests|hit\\s+your\\s+limit|extra\\s+usage\\s+(?:is\\s+)?(?:required|not\\s+enabled|disabled|limit)", low):
         return f"查询 Claude /usage 触发频率或额度限制 (429)（{raw[:120]}）"
-    if re.search(r"\\b529\\b|\\b503\\b|overloaded_error|experiencing\\s+high\\s+load", low):
+    if re.search(r"(?:api\\s+error:|http(?:/[\\d.]+)?|status(?:\\s+code)?[\\s:=]+)\\s*(?:529|503)\\b|overloaded_error|experiencing\\s+high\\s+load", low):
         return f"Anthropic 服务端过载 (529/503)，请稍后刷新（{raw[:120]}）"
     return None
 
