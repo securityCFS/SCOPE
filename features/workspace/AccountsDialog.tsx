@@ -20,7 +20,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
-import { bridgeUrl } from "./shared";
+import { bridgeUrl, hostRuntimeConfig } from "./shared";
 import type {
   HostQuotasResponse,
   ProviderAuthStatusesResponse,
@@ -122,6 +122,12 @@ export function AccountsDialog({
     error: string;
   } | null>(null);
   const [quotaRefreshSeq, setQuotaRefreshSeq] = useState(0);
+  const [agySwitchBusy, setAgySwitchBusy] = useState<string | null>(null);
+  const [agySwitchStatus, setAgySwitchStatus] = useState<{
+    host: string;
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const dialogSessionKey = `${accountProfilesOpen ? "open" : "closed"}:${defaultProvider}`;
   const activeTab: AccountProviderTab =
     tabOverride?.sessionKey === dialogSessionKey
@@ -218,10 +224,69 @@ export function AccountsDialog({
     providersState?.requestKey === quotaRequestKey ? providersState.error : "";
   const claudeAuth = activeProviders?.claude || null;
   const agyAuth = activeProviders?.antigravity || null;
+  const activeAgyProfile =
+    hostRuntimeConfig(snapshot.management, accountHost).defaultAgyProfile ||
+    agyAuth?.activeProfile ||
+    "";
+  const effectiveAgyAuth = activeAgyProfile
+    ? agyAuth?.profiles?.find((p) => p.profile === activeAgyProfile) || agyAuth
+    : agyAuth;
   const isLocalHost =
     accountHost === LOCAL_HOST || Boolean(accountProfiles?.local);
   const refreshingAny =
     accountProfilesLoading || quotasLoading || providersLoading;
+  async function activateAgyProfile(profile: string) {
+    if (!accountHost || agySwitchBusy !== null) return;
+    setAgySwitchBusy(profile || "__default__");
+    setAgySwitchStatus(null);
+    try {
+      const response = await fetch(bridgeUrl("/api/auth/agy-profiles/activate"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: accountHost, profile }),
+      });
+      const result = await readJsonResponse<{
+        ok?: boolean;
+        activeProfile?: string;
+        error?: string;
+      }>(response, "切换 Antigravity 账号失败");
+      if (!response.ok) {
+        throw new Error(result.error || "切换 Antigravity 账号失败");
+      }
+      const matched = profile
+        ? agyAuth?.profiles?.find((p) => p.profile === profile)
+        : agyAuth;
+      const label = profile
+        ? `${profile}${matched?.email ? ` (${matched.email})` : ""}`
+        : `${tr("默认账号", "Default")}${matched?.email ? ` (${matched.email})` : ""}`;
+      const msg = tr(
+        `已启用 ${hostLabel(accountHost, locale)} 的 Antigravity 账号：${label}。新建 AGY 会话与工作台任务将默认使用此凭据（已有会话保持原凭据不变）。`,
+        `Active Antigravity profile on ${hostLabel(accountHost, locale)} set to ${label}. New AGY sessions and workbench tasks will use it by default.`,
+      );
+      setAgySwitchStatus({ host: accountHost, kind: "success", text: msg });
+      setActionNotice({ kind: "success", text: msg });
+      setProvidersState((prev) =>
+        prev?.data?.host === accountHost && prev.data.antigravity
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                antigravity: {
+                  ...prev.data.antigravity,
+                  activeProfile: profile,
+                },
+              },
+            }
+          : prev,
+      );
+    } catch (cause) {
+      const msg = (cause as Error).message || "切换 Antigravity 账号失败";
+      setAgySwitchStatus({ host: accountHost, kind: "error", text: msg });
+      setActionNotice({ kind: "error", text: msg });
+    } finally {
+      setAgySwitchBusy(null);
+    }
+  }
   function openProviderLoginTerminal(providerLabel: string, command: string) {
     if (!accountHost || isLocalHost) return;
     void copy(command, `login:${command}`);
@@ -353,11 +418,11 @@ export function AccountsDialog({
                     tag:
                       providersLoading && !agyAuth
                         ? "…"
-                        : agyAuth?.loggedIn
-                          ? quotaHeadline(agyAuth.quota)
+                        : effectiveAgyAuth?.loggedIn
+                          ? quotaHeadline(effectiveAgyAuth.quota)
                             ? tr(
-                                `剩 ${quotaHeadline(agyAuth.quota)!.remainingPercent}%`,
-                                `${quotaHeadline(agyAuth.quota)!.remainingPercent}% left`,
+                                `剩 ${quotaHeadline(effectiveAgyAuth.quota)!.remainingPercent}%`,
+                                `${quotaHeadline(effectiveAgyAuth.quota)!.remainingPercent}% left`,
                               )
                             : tr("已登录", "Signed in")
                           : agyAuth?.installed
@@ -509,13 +574,47 @@ export function AccountsDialog({
 
             {activeTab === "antigravity" && (
               <>
-                <div className="current-account-card">
-                  <span>
-                    {tr(
-                      `Antigravity (AGY) 当前登录（${hostLabel(accountHost, locale)}）`,
-                      `Antigravity (AGY) Active Login (${hostLabel(accountHost, locale)})`,
-                    )}
-                  </span>
+                {agySwitchStatus?.host === accountHost && (
+                  <div
+                    className={`agy-profile-notice is-${agySwitchStatus.kind}`}
+                    role="status"
+                  >
+                    {agySwitchStatus.text}
+                  </div>
+                )}
+                <div
+                  className={`current-account-card${!activeAgyProfile ? " is-active-profile" : ""}`}
+                >
+                  <div className="agy-profile-card-head">
+                    <span>
+                      {tr(
+                        `Antigravity (AGY) 默认账号（${hostLabel(accountHost, locale)}）`,
+                        `Antigravity (AGY) Default Login (${hostLabel(accountHost, locale)})`,
+                      )}
+                    </span>
+                    <div className="agy-profile-card-actions">
+                      {!activeAgyProfile ? (
+                        <span className="agy-profile-active-badge">
+                          <Check size={12} />
+                          {tr("当前启用", "Active")}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary-action"
+                          disabled={agySwitchBusy !== null || !agyAuth?.loggedIn}
+                          onClick={() => void activateAgyProfile("")}
+                        >
+                          {agySwitchBusy === "__default__" ? (
+                            <LoaderCircle size={13} className="is-spinning" />
+                          ) : (
+                            <Check size={13} />
+                          )}
+                          {tr("启用 / 切换此账号", "Enable & Switch")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <strong>
                     {providersLoading && !agyAuth
                       ? tr("正在读取…", "Loading…")
@@ -563,47 +662,106 @@ export function AccountsDialog({
                   />
                 </div>
 
-                {(agyAuth?.profiles || []).map((prof) => (
-                  <div key={prof.profile || "extra"} className="current-account-card">
-                    <span>
-                      {tr(
-                        `Antigravity 独立账号 · ${prof.profile}（${hostLabel(accountHost, locale)}）`,
-                        `Antigravity Isolated Profile · ${prof.profile} (${hostLabel(accountHost, locale)})`,
+                {(agyAuth?.profiles || []).map((prof) => {
+                  const profName = prof.profile || "";
+                  const isActive = Boolean(profName && activeAgyProfile === profName);
+                  const loginCmd =
+                    profName === "acc2"
+                      ? "agy2"
+                      : `HOME="$HOME/.agy-profiles/${profName}" agy`;
+                  return (
+                    <div
+                      key={profName || "extra"}
+                      className={`current-account-card${isActive ? " is-active-profile" : ""}`}
+                    >
+                      <div className="agy-profile-card-head">
+                        <span>
+                          {tr(
+                            `Antigravity 独立账号 · ${profName}（${hostLabel(accountHost, locale)}）`,
+                            `Antigravity Isolated Profile · ${profName} (${hostLabel(accountHost, locale)})`,
+                          )}
+                        </span>
+                        <div className="agy-profile-card-actions">
+                          {isActive ? (
+                            <span className="agy-profile-active-badge">
+                              <Check size={12} />
+                              {tr("当前启用", "Active")}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="primary-action"
+                              disabled={
+                                agySwitchBusy !== null || !profName || !prof.loggedIn
+                              }
+                              title={
+                                !prof.loggedIn
+                                  ? tr("请先登录该独立账号", "Sign in to this profile first")
+                                  : tr(
+                                      `将 ${profName} 设为当前设备的默认 Antigravity 账号`,
+                                      `Set ${profName} as default Antigravity account on this host`,
+                                    )
+                              }
+                              onClick={() => void activateAgyProfile(profName)}
+                            >
+                              {agySwitchBusy === profName ? (
+                                <LoaderCircle size={13} className="is-spinning" />
+                              ) : (
+                                <Check size={13} />
+                              )}
+                              {tr("启用 / 切换此账号", "Enable & Switch")}
+                            </button>
+                          )}
+                          {!isLocalHost && profName && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openProviderLoginTerminal(
+                                  `Antigravity (${profName})`,
+                                  loginCmd,
+                                )
+                              }
+                            >
+                              <SquareTerminal size={13} />
+                              {tr("终端登录", "Terminal")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <strong>
+                        {prof.loggedIn
+                          ? prof.email || tr(`已登录 (${profName})`, `Signed in (${profName})`)
+                          : tr("尚未登录", "Signed out")}
+                      </strong>
+                      <small>
+                        {[
+                          prof.authMethod || "Google OAuth",
+                          prof.defaultModel
+                            ? tr(`默认模型 ${prof.defaultModel}`, `Default ${prof.defaultModel}`)
+                            : "",
+                          prof.useG1Credits ? tr("已启用 G1 Credits", "G1 Credits enabled") : "",
+                          profName === "acc2" ? "agy2" : `agy-profile ${profName}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                      {prof.error && (
+                        <small className="account-mismatch">{prof.error}</small>
                       )}
-                    </span>
-                    <strong>
-                      {prof.loggedIn
-                        ? prof.email || tr(`已登录 (${prof.profile})`, `Signed in (${prof.profile})`)
-                        : tr("尚未登录", "Signed out")}
-                    </strong>
-                    <small>
-                      {[
-                        prof.authMethod || "Google OAuth",
-                        prof.defaultModel
-                          ? tr(`默认模型 ${prof.defaultModel}`, `Default ${prof.defaultModel}`)
-                          : "",
-                        prof.useG1Credits ? tr("已启用 G1 Credits", "G1 Credits enabled") : "",
-                        prof.profile === "acc2" ? "agy2" : `agy-profile ${prof.profile}`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                    {prof.error && (
-                      <small className="account-mismatch">{prof.error}</small>
-                    )}
-                    <QuotaMeterCard
-                      quota={prof.quota || null}
-                      loading={providersLoading}
-                      error={prof.quotaError || null}
-                      compact
-                      onRefresh={() => setQuotaRefreshSeq((value) => value + 1)}
-                      emptyNote={tr(
-                        `独立配置 ${prof.profile} 暂未返回额度`,
-                        `No quota returned for profile ${prof.profile}.`,
-                      )}
-                    />
-                  </div>
-                ))}
+                      <QuotaMeterCard
+                        quota={prof.quota || null}
+                        loading={providersLoading}
+                        error={prof.quotaError || null}
+                        compact
+                        onRefresh={() => setQuotaRefreshSeq((value) => value + 1)}
+                        emptyNote={tr(
+                          `独立配置 ${profName} 暂未返回额度`,
+                          `No quota returned for profile ${profName}.`,
+                        )}
+                      />
+                    </div>
+                  );
+                })}
 
                 <div className="provider-auth-guide">
                   <strong>{tr("登录 / 切换 Antigravity 账号", "Sign in / switch Antigravity account")}</strong>

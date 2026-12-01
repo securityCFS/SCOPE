@@ -35,6 +35,7 @@ SYS_MSG_RE = re.compile(
 TIMESTAMP_LINE_RE = re.compile(r"^(Created At|Completed At):\s*(\S+)\s*$")
 COMMAND_TOOLS = {"run_command", "command_status", "send_command_input"}
 PATH_ARG_KEYS = {"Path", "AbsolutePath", "TargetFile", "file_path", "path", "DirectoryPath", "SearchPath"}
+SYSTEM_SENDERS = {"system", "user", "assistant", "coordinator", "model"}
 
 
 def _clean_arg(value):
@@ -409,17 +410,50 @@ def message_items(row, state=None):
                 "text": body[:MAX_TEXT],
                 "truncated": len(body) > MAX_TEXT or bool(row.get("truncated_fields")),
             }]
-        if SAFE_SID_RE.fullmatch(sender):
-            matched = state["subagent_by_id"].get(sender)
+        if sender.lower() in SYSTEM_SENDERS:
             return [{
                 **base,
                 "role": "agent_interaction",
                 "direction": "inbound",
-                "interactionKind": "handback",
-                "peerId": sender,
-                "peerName": (matched.get("role") if matched else "") or f"子代理 {sender[:8]}",
-                "subagentId": sender,
-                "status": (matched.get("status") if matched else "completed") or "completed",
+                "interactionKind": "notification",
+                "peerId": sender[:120],
+                "peerName": "系统通知",
+                "subagentId": "",
+                "status": "completed",
+                "summary": _first_meaningful_line(body),
+                "text": body[:MAX_TEXT],
+                "truncated": len(body) > MAX_TEXT or bool(row.get("truncated_fields")),
+            }]
+        if SAFE_SID_RE.fullmatch(sender):
+            matched = state["subagent_by_id"].get(sender)
+            root_dir = state.get("root")
+            has_child_dir = bool(
+                root_dir is not None
+                and (root_dir / sender / ".system_generated/logs").is_dir()
+            )
+            if matched or has_child_dir:
+                return [{
+                    **base,
+                    "role": "agent_interaction",
+                    "direction": "inbound",
+                    "interactionKind": "handback",
+                    "peerId": sender,
+                    "peerName": (matched.get("role") if matched else "") or f"子代理 {sender[:8]}",
+                    "subagentId": sender,
+                    "status": (matched.get("status") if matched else "completed") or "completed",
+                    "summary": _first_meaningful_line(body),
+                    "text": body[:MAX_TEXT],
+                    "truncated": len(body) > MAX_TEXT or bool(row.get("truncated_fields")),
+                }]
+            return [{
+                **base,
+                "role": "agent_interaction",
+                "direction": "inbound",
+                "interactionKind": "notification",
+                "peerId": sender[:120],
+                "peerName": f"系统消息 · {sender[:24]}",
+                "subagentId": "",
+                "status": "completed",
                 "summary": _first_meaningful_line(body),
                 "text": body[:MAX_TEXT],
                 "truncated": len(body) > MAX_TEXT or bool(row.get("truncated_fields")),
@@ -455,13 +489,99 @@ def _read_tail_rows(filename, max_bytes):
     return rows
 
 
-def extract_subagents(root, filename):
+def _db_subagents(agy_base, parent_sid):
+    if agy_base is None or not parent_sid:
+        return []
+    db_file = agy_base / "conversation_summaries.db"
+    if not db_file.is_file():
+        return []
+    conn = None
+    try:
+        conn = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.5)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
+        if "parent_conversation_id" not in cols:
+            return []
+        select_cols = ["conversation_id"]
+        for opt in ("title", "preview", "agent_name", "nesting_depth", "last_modified_time", "killed"):
+            if opt in cols:
+                select_cols.append(opt)
+        order_col = "last_modified_time ASC" if "last_modified_time" in cols else "rowid ASC"
+        rows = conn.execute(
+            f"SELECT {','.join(select_cols)} FROM conversation_summaries WHERE parent_conversation_id = ? ORDER BY {order_col}",
+            (parent_sid,),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(zip(select_cols, row))
+            cid = str(item.get("conversation_id") or "").strip()
+            if cid and SAFE_SID_RE.fullmatch(cid) and cid != parent_sid:
+                out.append(item)
+        return out
+    except sqlite3.Error:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _peek_child_prompt(child_file):
+    try:
+        with child_file.open("rb") as h:
+            head = h.read(16_384).decode("utf-8", errors="replace")
+        for line in head.splitlines()[:8]:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            content = row.get("content") if isinstance(row.get("content"), str) else ""
+            if row.get("type") == "SYSTEM_MESSAGE":
+                parsed = _parse_system_message(content)
+                if parsed and parsed.get("content"):
+                    return parsed["content"]
+            elif row.get("type") == "USER_INPUT" and content.strip():
+                return _strip_user_envelope(content).strip()
+    except OSError:
+        pass
+    return ""
+
+
+def extract_subagents(root, filename, agy_base=None, parent_sid=""):
     pending_meta = []
     ordered_ids = []
     records = {}
     completed_ids = set()
     killed_ids = set()
     current_task = ""
+    db_rows = _db_subagents(agy_base, parent_sid)
+    db_by_id = {row["conversation_id"]: row for row in db_rows}
+    for db_row in db_rows:
+        cid = db_row["conversation_id"]
+        if cid not in records:
+            ordered_ids.append(cid)
+        if db_row.get("killed"):
+            killed_ids.add(cid)
+        title = str(db_row.get("title") or "").strip()
+        preview = str(db_row.get("preview") or "").strip()
+        agent_name = str(db_row.get("agent_name") or "").strip()[:60]
+        depth = db_row.get("nesting_depth")
+        records[cid] = {
+            "id": cid,
+            "agentId": cid,
+            "childId": cid,
+            "role": (title or _first_meaningful_line(preview, 120) or "")[:120],
+            "typeName": agent_name or "subagent",
+            "background": True,
+            "status": "stopped" if db_row.get("killed") else "working",
+            "lastAction": "已停止" if db_row.get("killed") else "运行中",
+            "updatedAt": _parse_iso_ms(db_row.get("last_modified_time")),
+            "hasWorkflow": True,
+            **({"spawnDepth": int(depth)} if isinstance(depth, int) and depth > 0 else {}),
+        }
+
     for row in _read_tail_rows(filename, 1_024_000):
         kind = row.get("type")
         if kind == "USER_INPUT" and row.get("source") == "USER_EXPLICIT" and isinstance(row.get("content"), str):
@@ -516,17 +636,24 @@ def extract_subagents(root, filename):
                 }
                 if cid not in records:
                     ordered_ids.append(cid)
+                existing = records.get(cid) or {}
+                db_meta = db_by_id.get(cid) or {}
+                depth = existing.get("spawnDepth")
+                if depth is None and isinstance(db_meta.get("nesting_depth"), int) and db_meta["nesting_depth"] > 0:
+                    depth = db_meta["nesting_depth"]
                 records[cid] = {
+                    **existing,
                     "id": cid,
                     "agentId": cid,
                     "childId": cid,
-                    "role": meta["role"],
-                    "typeName": meta["typeName"],
+                    "role": meta["role"] or existing.get("role") or f"子代理 {cid[:8]}",
+                    "typeName": meta["typeName"] or existing.get("typeName") or "subagent",
                     "background": True,
-                    "status": "working",
-                    "lastAction": "运行中",
-                    "updatedAt": None,
+                    "status": existing.get("status") or "working",
+                    "lastAction": existing.get("lastAction") or "运行中",
+                    "updatedAt": existing.get("updatedAt"),
                     "hasWorkflow": True,
+                    **({"spawnDepth": depth} if depth is not None else {}),
                     **({"promptPreview": meta["promptPreview"]} if meta.get("promptPreview") else {}),
                     **({"taskTitle": meta["taskTitle"]} if meta.get("taskTitle") else {}),
                 }
@@ -549,6 +676,13 @@ def extract_subagents(root, filename):
                 st = child_file.stat()
                 item["updatedAt"] = int(st.st_mtime * 1000)
                 item["sizeBytes"] = st.st_size
+                if not item.get("role") or not item.get("promptPreview"):
+                    child_prompt = _peek_child_prompt(child_file)
+                    if child_prompt:
+                        if not item.get("role"):
+                            item["role"] = _first_meaningful_line(child_prompt, 120)
+                        if not item.get("promptPreview"):
+                            item["promptPreview"] = child_prompt[:480]
                 tail = _read_tail_rows(child_file, 32_768)
                 last_action = ""
                 model = ""
@@ -590,6 +724,8 @@ def extract_subagents(root, filename):
         elif cid in completed_ids:
             item["status"] = "completed"
             item["lastAction"] = "已完成"
+        if not item.get("role"):
+            item["role"] = f"子代理 {cid[:8]}"
         result.append(item)
     return result, len(ordered_ids)
 
@@ -848,7 +984,7 @@ def read_subagent_workflow(config):
             None,
         )
         if parent_file is not None and root in parent_file.resolve().parents:
-            parent_subs, _ = extract_subagents(root, parent_file)
+            parent_subs, _ = extract_subagents(root, parent_file, agy_base=agy_base, parent_sid=parent_sid)
 
     if not _verify_subagent_ownership(agy_base, root, parent_sid, sub_id, target, parent_file, parent_subs):
         return {"found": False, "steps": [], "status": "unknown"}
@@ -1101,60 +1237,65 @@ def read_history(config):
     if root not in filename.resolve().parents:
         raise ValueError("AGY history path escapes its history directory")
 
-    subagents, total_subagents = extract_subagents(root, filename)
-    parse_state = {
-        "pending_tools": [],
-        "subagent_by_id": {item["id"]: item for item in subagents},
-        "pending_spawns": [],
-        "current_task": "",
-        "turn_index": 0,
-    }
+    subagents, total_subagents = extract_subagents(root, filename, agy_base=agy_base, parent_sid=sid)
 
-    with filename.open("rb") as handle:
-        stamp = os.fstat(handle.fileno())
-        version = f"{filename.name}:{stamp.st_mtime_ns}:{stamp.st_size}"
-        reset = bool(config.get("version") and config["version"] != version)
-        before = config.get("before")
-        end = stamp.st_size if before is None or reset else int(before)
-        if end < 0 or end > stamp.st_size:
-            raise ValueError("Invalid AGY history cursor")
-        start = max(0, end - MAX_BYTES)
-        handle.seek(max(0, start - 1))
-        partial = start > 0 and handle.read(1) != b"\n"
-        data = handle.read(max(0, end - start))
-        line_groups, skipped, position = [], False, start
-        if partial:
-            newline = data.find(b"\n")
-            if newline < 0:
-                data, skipped = b"", True
-            else:
-                position += newline + 1
-                data = data[newline + 1:]
-        page_start = position if position < end else start
-        for line in data.splitlines(keepends=True):
-            try:
-                value = json.loads(line)
-                items = message_items(value, parse_state) if isinstance(value, dict) else []
-                if items:
-                    line_groups.append((position, items))
-            except (ValueError, TypeError, UnicodeError):
-                skipped = True
-            position += len(line)
+    for attempt in range(3):
+        parse_state = {
+            "pending_tools": [],
+            "subagent_by_id": {item["id"]: item for item in subagents},
+            "pending_spawns": [],
+            "current_task": "",
+            "turn_index": 0,
+            "root": root,
+        }
+        with filename.open("rb") as handle:
+            stamp = os.fstat(handle.fileno())
+            version = f"{filename.name}:{stamp.st_mtime_ns}:{stamp.st_size}"
+            reset = bool(config.get("version") and config["version"] != version)
+            before = config.get("before")
+            end = stamp.st_size if before is None or reset else int(before)
+            if end < 0 or end > stamp.st_size:
+                raise ValueError("Invalid AGY history cursor")
+            start = max(0, end - MAX_BYTES)
+            handle.seek(max(0, start - 1))
+            partial = start > 0 and handle.read(1) != b"\n"
+            data = handle.read(max(0, end - start))
+            line_groups, skipped, position = [], False, start
+            if partial:
+                newline = data.find(b"\n")
+                if newline < 0:
+                    data, skipped = b"", True
+                else:
+                    position += newline + 1
+                    data = data[newline + 1:]
+            page_start = position if position < end else start
+            for line in data.splitlines(keepends=True):
+                try:
+                    value = json.loads(line)
+                    items = message_items(value, parse_state) if isinstance(value, dict) else []
+                    if items:
+                        line_groups.append((position, items))
+                except (ValueError, TypeError, UnicodeError):
+                    skipped = True
+                position += len(line)
 
-        selected_groups = []
-        count = 0
-        for grp in reversed(line_groups):
-            if selected_groups and count + len(grp[1]) > MAX_ROWS:
+            selected_groups = []
+            count = 0
+            for grp in reversed(line_groups):
+                if selected_groups and count + len(grp[1]) > MAX_ROWS:
+                    break
+                selected_groups.append(grp)
+                count += len(grp[1])
+            selected_groups.reverse()
+            selected = [item for _, grp in selected_groups for item in grp]
+            # Keep the partial line for the previous page; never skip it silently.
+            next_before = selected_groups[0][0] if len(selected_groups) < len(line_groups) else page_start
+            current = os.fstat(handle.fileno())
+            if (stamp.st_mtime_ns, stamp.st_size) == (current.st_mtime_ns, current.st_size):
                 break
-            selected_groups.append(grp)
-            count += len(grp[1])
-        selected_groups.reverse()
-        selected = [item for _, grp in selected_groups for item in grp]
-        # Keep the partial line for the previous page; never skip it silently.
-        next_before = selected_groups[0][0] if len(selected_groups) < len(line_groups) else page_start
-        current = os.fstat(handle.fileno())
-        if (stamp.st_mtime_ns, stamp.st_size) != (current.st_mtime_ns, current.st_size):
+        if attempt == 2:
             raise ValueError("AGY 历史正在更新，请稍后刷新")
+        time.sleep(0.08)
     return {
         "messages": selected,
         "subagents": list(reversed(subagents)),

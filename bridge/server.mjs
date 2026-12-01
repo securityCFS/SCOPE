@@ -41,6 +41,8 @@ import { systemRoutes } from "./routes/system.mjs";
 import { sessionLifecycleRoutes } from "./routes/session-lifecycle.mjs";
 import { managementRoutes } from "./routes/management.mjs";
 import { sessionDeliveryRoutes } from "./routes/session-delivery.mjs";
+import { createTaskHandoffService } from "./session-handoff.mjs";
+import { taskHandoffRoutes } from "./routes/task-handoff.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -353,6 +355,7 @@ let managementState = {
     updatedAt: null,
     version: 0,
   },
+  taskGroups: {},
 };
 
 function defaultHostRuntimeConfig(host) {
@@ -3030,6 +3033,7 @@ const sessionArchives = sessionArchiveService({
 const handleArchives = archiveRoutes(sessionArchives, { readJsonBody, jsonResponse });
 const cliAdapter = remoteCliAdapter(runHostCommand, {
   hostPreLaunch: (host) => hostRuntimeConfig(host).preLaunchCommand,
+  defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
 });
 const antigravityAdapter = createRoutedAntigravityAdapter({
   local: localAntigravity,
@@ -3140,10 +3144,11 @@ const cliConversations = await new CliConversations({
   hosts: () => snapshot.hosts,
   settings: effectiveProviderSettings,
   catalog: sessionCatalog,
+  defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
 }).load();
-const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands });
+const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands, defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "" });
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 cliConversations.start();
 process.once("exit", () => cliConversations.stop());
@@ -3178,7 +3183,7 @@ const accountQuotas = createAccountQuotaService({
   runSshCommand,
   providerSettings: effectiveProviderSettings,
 });
-const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, snapshot, startAuthRestart}));
+const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
 const handleWorkbench = workbenchRoutes(workbench, { readJsonBody, jsonResponse });
 const handleDirectories = directoryRoutes({ local: (input, creating) => localDirectories(input, creating, localCodex.defaultCwd), getHost: alias => snapshot.hosts.find(host => host.alias === alias), run: runSshCommand, readJsonBody, jsonResponse, listScript: REMOTE_DIRECTORY_PROBE, shellQuote, cleanError: cleanSshError });
 const handleConversation = conversationRoutes(appServerManager, { readJsonBody, jsonResponse, persist: persistAppServerSessions });
@@ -3247,6 +3252,29 @@ plugins.register(
 );
 loadExternalPlugins(plugins, STATE_DIR, pluginHostServices);
 const handlePlugins = pluginRoutes(plugins);
+const taskHandoffService = createTaskHandoffService({
+  getSnapshot: () => snapshot,
+  getManagementState: () => managementState,
+  setManagementState: (next) => { managementState = next; },
+  persistManagementState,
+  notifyClients,
+  runSshCommand,
+  sessionCatalog,
+  cliConversations,
+  findAgent,
+  historicalSessions,
+  sessionKey,
+  localDialogue,
+  DIALOGUE_PROBE,
+  DIALOGUE_TIMEOUT_MS,
+  spawnSession: pluginHostServices.spawnSession,
+  sendToSession: pluginHostServices.sendSession,
+  hostRuntimeConfig,
+});
+const handleTaskHandoff = taskHandoffRoutes(taskHandoffService, {
+  readJsonBody,
+  jsonResponse,
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -3374,6 +3402,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handleRemoteBootstrap(request, response, url)) return;
   if (await handlePortForwards(request, response, url)) return;
   if (await handlePlugins(request, response, url)) return;
+  if (await handleTaskHandoff(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;

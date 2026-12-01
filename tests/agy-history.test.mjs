@@ -460,6 +460,105 @@ test("AGY extracts working and completed background subagents without leaking ra
   );
 });
 
+test("AGY recovers subagents from conversation_summaries.db beyond 1MB tail and suppresses fake sender=system workflow links", async (t) => {
+  const f = await fixture(t);
+  const agyBase = path.resolve(path.dirname(f.filename), "../../../..");
+  const brainRoot = path.join(agyBase, "brain");
+  const childId = "db-child-001";
+  const childDir = path.join(brainRoot, childId, ".system_generated/logs");
+  await mkdir(childDir, { recursive: true });
+  await writeFile(
+    path.join(childDir, "transcript.jsonl"),
+    [
+      {
+        step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM",
+        status: "DONE",
+        created_at: "2026-12-01T00:00:01Z",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T00:00:01Z sender=test-session priority=MESSAGE_PRIORITY_HIGH content=Inspect directory tree of ref_rua\n</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-4-carbon",
+        content: "Inspection finished.",
+        tool_calls: [],
+      },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join("\n") + "\n",
+  );
+
+  // Seed conversation_summaries.db with parent_conversation_id linkage
+  const dbPath = path.join(agyBase, "conversation_summaries.db");
+  const seed = spawnSync(
+    pythonExecutable(),
+    [
+      "-c",
+      `import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE conversation_summaries(conversation_id, title, preview, agent_name, parent_conversation_id, nesting_depth, last_modified_time, killed)")
+con.execute("INSERT INTO conversation_summaries VALUES ('db-child-001', '', '', 'self', 'test-session', 1, '2026-12-01T00:00:05Z', 0)")
+con.commit()
+con.close()`,
+      dbPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+
+  // Parent transcript has >1.2MB of later messages after the spawn so 1MB tail scan alone would miss it,
+  // plus a sender=system SYSTEM_MESSAGE notice that must NOT become a clickable subagent workflow link.
+  const paddingRows = Array.from({ length: 65 }, (_, i) => ({
+    step_index: i + 1,
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    status: "DONE",
+    content: `pad-${i} ` + "x".repeat(22_000),
+    created_at: "2026-12-01T00:01:00Z",
+  }));
+  await f.write([
+    row(0, "start long session"),
+    ...paddingRows,
+    {
+      step_index: 99,
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      created_at: "2026-12-01T00:02:00Z",
+      content:
+        "The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T00:02:00Z sender=system priority=MESSAGE_PRIORITY_HIGH content=[Notice] All your subagents and background tasks have been stopped.\n</SYSTEM_MESSAGE>",
+    },
+  ]);
+
+  const res = f.probe();
+  assert.equal(res.totalSubagents, 1);
+  assert.equal(res.subagents.length, 1);
+  assert.equal(res.subagents[0].id, childId);
+  assert.equal(res.subagents[0].role, "Inspect directory tree of ref_rua");
+  assert.equal(res.subagents[0].typeName, "self");
+  assert.equal(res.subagents[0].spawnDepth, 1);
+  assert.equal(res.subagents[0].model, "gemini-4-carbon");
+  assert.equal(res.subagents[0].status, "completed");
+
+  const sysNotice = res.messages.find(
+    (m) => m.role === "agent_interaction" && m.peerId === "system",
+  );
+  assert.ok(sysNotice);
+  assert.equal(sysNotice.interactionKind, "notification");
+  assert.equal(sysNotice.peerName, "系统通知");
+  assert.equal(sysNotice.subagentId, "");
+
+  const wf = f.probe({ operation: "subagent_workflow", subagentId: childId });
+  assert.equal(wf.found, true);
+  assert.equal(wf.steps.length, 2);
+  assert.equal(wf.steps[0].kind, "prompt");
+  assert.equal(wf.steps[1].kind, "assistant");
+});
+
 test("historyContainsTurn and historyContainsUserPrompt deduplicate multi-prompt (steered/queued) turns and running prompts", () => {
   const baseMs = Date.parse("2026-12-01T04:11:08Z");
   const messages = [

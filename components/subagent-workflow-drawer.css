@@ -305,6 +305,8 @@
 }
 
 .subagent-dir-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   display: flex;
   align-items: center;
@@ -320,6 +322,10 @@
   cursor: pointer;
   flex-shrink: 0;
   transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+
+.subagent-dir-card > * {
+  pointer-events: none;
 }
 
 .subagent-dir-card:hover {

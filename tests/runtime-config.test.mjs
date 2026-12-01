@@ -15,8 +15,25 @@ test("normalizes host startup commands and preserves legacy defaults", () => {
       updatePreCommand: "",
       yolo: true,
       residentSessionLimit: null,
+      defaultAgyProfile: "",
       updatedAt: null,
     },
+  );
+  assert.equal(
+    normalizeHostRuntimeConfig({ defaultAgyProfile: " acc2 " }).defaultAgyProfile,
+    "acc2",
+  );
+  assert.equal(
+    normalizeHostRuntimeConfig({ defaultAgyProfile: "../bad" }).defaultAgyProfile,
+    "",
+  );
+  assert.equal(
+    normalizeHostRuntimeConfig({ defaultAgyProfile: "" }, { defaultAgyProfile: "acc2" }).defaultAgyProfile,
+    "",
+  );
+  assert.equal(
+    normalizeHostRuntimeConfig({}, { defaultAgyProfile: "acc2" }).defaultAgyProfile,
+    "acc2",
   );
   assert.equal(
     normalizeHostRuntimeConfig({ updatePreCommand: "  source ~/.pkg_proxy.sh\r\n" }).updatePreCommand,

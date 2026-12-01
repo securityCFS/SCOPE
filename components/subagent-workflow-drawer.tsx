@@ -170,10 +170,14 @@ export function SubagentWorkflowDrawer({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
   const counts = useMemo(() => {
@@ -701,6 +705,16 @@ export function SubagentWorkflowDrawer({
                               "No workflow steps recorded for this subagent.",
                             )}
                     </span>
+                    {steps.length === 0 && items.length > 0 && !selectedItem && (
+                      <button
+                        type="button"
+                        className="subagent-drawer-icon-btn"
+                        onClick={() => selectSubagent(null)}
+                      >
+                        <ArrowLeft size={13} />
+                        {tr("返回子代理列表", "Back to subagents list")}
+                      </button>
+                    )}
                   </div>
                 ) : (
                   filteredSteps.map((step) => {

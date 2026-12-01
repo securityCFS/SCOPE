@@ -122,6 +122,52 @@
 .current-account-card .account-mismatch {
   color: var(--amber);
 }
+.monitor-shell[data-ui-theme] .account-profile-modal .current-account-card.is-active-profile {
+  border-color: color-mix(in srgb, var(--success, #2a8f6c) 45%, var(--line));
+}
+.agy-profile-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.agy-profile-card-head > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.agy-profile-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agy-profile-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--success, #2a8f6c);
+  border: 1px solid color-mix(in srgb, var(--success, #2a8f6c) 42%, var(--line));
+  background: color-mix(in srgb, var(--success, #2a8f6c) 10%, transparent);
+}
+.agy-profile-notice {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  border: 1px solid color-mix(in srgb, var(--success, #2a8f6c) 40%, var(--line));
+  background: color-mix(in srgb, var(--success, #2a8f6c) 8%, var(--panel-2));
+  color: var(--text);
+}
+.agy-profile-notice.is-error {
+  border-color: color-mix(in srgb, var(--red, #e5484d) 45%, var(--line));
+  background: color-mix(in srgb, var(--red, #e5484d) 8%, var(--panel-2));
+  color: var(--red, #e5484d);
+}
 .account-add-section,
 .account-recovery-section {
   border: 1px solid var(--line-soft);
