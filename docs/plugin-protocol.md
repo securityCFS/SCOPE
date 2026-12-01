@@ -310,6 +310,18 @@ Protocol v3 extends v2 for real-time streaming, credentialed integrations (such 
 
 | Plugin ID | Protocol | Purpose |
 | :--- | :--- | :--- |
+| `feishu-meeting` | v3 | Live Feishu / Lark Meeting Copilot over WebSocket long connection (`pbbp2`): joins meetings, streams subtitles & chat, binds repos/sessions for real-time decisions, posts summaries back to meeting chat, and dispatches implementations (composes with `git-worktree`) |
+| `google-colab` | v3 | Live Google Colab Compute Units balance, burn rate, and active GPU/TPU session inspector in the topbar |
 | `git-worktree` | v2 | Opt-in isolated Git Worktree creation on new sessions, worktree manager, on-demand diff, and safe cleanup |
 | `agent-collab` | v2 | Cross-agent lineage across CC / Codex / AGY, summary handoff, parallel fanout, and peer summary retrieval (composes with `git-worktree`) |
 | `aliyun-dlc` | v1 | Read-only submission tracking and job status |
+
+#### Feishu Meeting Copilot (`feishu-meeting`) Setup Checklist
+
+1. Create a **Custom App** in the [Feishu Open Platform](https://open.feishu.cn/) (or Lark Open Platform) and enable **Bot** capability.
+2. Grant VC permissions: `vc:meeting.bot.join:write`, `vc:meeting.message:write` (and event visibility for target users).
+3. Under **Events & Callbacks**, select **Persistent Connection (WebSocket)** — no public domain or port forwarding required — and subscribe to:
+   - `vc.bot.meeting_activity_v1` (live subtitles & in-meeting chat)
+   - `vc.bot.meeting_invited_v1` (optional auto-join when invited)
+   - `vc.bot.meeting_ended_v1` (optional meeting end detection)
+4. Publish a new app version, then enable **Feishu Meeting Copilot** in SCOPE **Settings → Plugins** with your `App ID` and `App Secret` (stored locally with `0600` permissions and redacted on read). Ensure target meetings allow AI summary and AI bots to join.

@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, readdirS
 import path from "node:path";
 
 const idPattern = /^[a-z][a-z0-9-]{1,63}$/;
-const reserved = new Set(["aliyun-dlc", "git-worktree", "agent-collab"]);
+const reserved = new Set(["aliyun-dlc", "git-worktree", "agent-collab", "google-colab", "feishu-meeting"]);
 const fail = (message) => { throw new Error(message); };
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 

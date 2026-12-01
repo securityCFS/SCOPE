@@ -311,6 +311,18 @@ Protocol v3 面向实时事件流、带凭据接入（例如基于飞书 WebSock
 
 | 插件 ID | 协议版本 | 核心作用 |
 | :--- | :--- | :--- |
+| `feishu-meeting` | v3 | 飞书实时会议助手：基于 WebSocket 长连接（`pbbp2`）零公网端口接收实时字幕与会中聊天，绑定代码仓库或会话实时辅助决策、一键回发飞书聊天窗，并支持拍板后联动 `git-worktree` 开分支派发实现 |
+| `google-colab` | v3 | 在顶栏实时展示 Google Colab Compute Units 余额、消耗速率与活跃 GPU/TPU 实例 |
 | `git-worktree` | v2 | 新建会话可选隔离 Git Worktree + 会话顶栏工作树管理、按需 Diff 与安全移除 |
 | `agent-collab` | v2 | 跨 CC / Codex / AGY 会话谱系追踪、带摘要一键交接、多 Agent 并行派发与结论回收（自动联动 `git-worktree`） |
 | `aliyun-dlc` | v1 | 关联提交记录、实验归属与运行状态（只读） |
+
+#### 飞书实时会议助手（`feishu-meeting`）企业后台配置步骤
+
+1. 登录 [飞书开放平台](https://open.feishu.cn/)（或 Lark 国际版），创建 **企业自建应用** 并开启 **机器人（Bot）** 能力。
+2. 在 **权限管理** 中申请视频会议权限：`vc:meeting.bot.join:write`、`vc:meeting.message:write`（以及对应可见范围）。
+3. 在 **事件与回调** 中将订阅方式选为 **使用长连接接收事件（WebSocket）**（无需公网 IP、域名或内网穿透），并订阅以下事件：
+   - `vc.bot.meeting_activity_v1`（会中实时字幕与聊天消息）
+   - `vc.bot.meeting_invited_v1`（可选：被邀请时自动入会）
+   - `vc.bot.meeting_ended_v1`（可选：会议结束自动更新状态）
+4. 创建并发布应用版本后，在 SCOPE **设置 → 插件** 中填入 `App ID` 与 `App Secret`（密文仅以 `0600` 存本地，接口永不回传明文）并勾选启用；开会时确保会议已开启「AI 摘要」并允许「AI 代理/机器人加入会议」。

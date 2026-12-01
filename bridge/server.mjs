@@ -10,6 +10,7 @@ import { createAliyunDlcPlugin } from "./plugins/aliyun-dlc/index.mjs";
 import { createGitWorktreePlugin } from "./plugins/git-worktree/index.mjs";
 import { createAgentCollabPlugin } from "./plugins/agent-collab/index.mjs";
 import { createGoogleColabPlugin } from "./plugins/google-colab/index.mjs";
+import { createFeishuMeetingPlugin } from "./plugins/feishu-meeting/index.mjs";
 const deployment = loadDeploymentProfile();
 import { SessionCatalog } from "./session-catalog/catalog.mjs";
 import { catalogRoutes } from "./session-catalog/routes.mjs";
@@ -3253,6 +3254,13 @@ plugins.register(
 );
 plugins.register(
   createGoogleColabPlugin({
+    stateDirectory: STATE_DIR,
+    hostServices: pluginHostServices,
+    notify: notifyClients,
+  }),
+);
+plugins.register(
+  createFeishuMeetingPlugin({
     stateDirectory: STATE_DIR,
     hostServices: pluginHostServices,
     notify: notifyClients,

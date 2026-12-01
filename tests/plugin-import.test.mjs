@@ -69,6 +69,8 @@ test("untrusted manifest paths, versions, collisions and private filenames are r
   manifest.protocolVersion = 1; manifest.id = "aliyun-dlc"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   manifest.id = "git-worktree"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   manifest.id = "agent-collab"; save(); assert.throws(() => inspectPackage(source), /冲突/);
+  manifest.id = "google-colab"; save(); assert.throws(() => inspectPackage(source), /冲突/);
+  manifest.id = "feishu-meeting"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   delete manifest.id; save(); assert.throws(() => inspectPackage(source), /ID/);
 });
 test("modified packages are reported without executing or preventing other plugins from loading", t => {
