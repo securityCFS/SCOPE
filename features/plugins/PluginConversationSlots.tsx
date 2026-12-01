@@ -5,6 +5,7 @@ import {
   Bot,
   Check,
   Copy,
+  Cpu,
   GitBranch,
   LoaderCircle,
   MessageSquare,
@@ -16,6 +17,7 @@ import {
   Users,
   Video,
   X,
+  Zap,
 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
 import { readJsonResponse } from "@/lib/http-json";
@@ -38,6 +40,8 @@ function SlotIcon({ icon }: { icon?: string }) {
   if (icon === "message-square") return <MessageSquare size={14} />;
   if (icon === "bot") return <Bot size={14} />;
   if (icon === "sparkles") return <Sparkles size={14} />;
+  if (icon === "zap") return <Zap size={14} />;
+  if (icon === "cpu") return <Cpu size={14} />;
   return <Plug size={14} />;
 }
 
@@ -588,6 +592,76 @@ export function PluginConversationSlots({
   );
 }
 
+function TopbarSlotButton({
+  slot,
+  active,
+  onOpen,
+}: {
+  slot: PluginTopbarPanelSlot;
+  active: boolean;
+  onOpen: () => void;
+}) {
+  const slotKey = `${slot.pluginId}:${slot.id}`;
+  const [liveBadge, setLiveBadge] = useState<{
+    slotKey: string;
+    text: string;
+    tone?: PluginTopbarPanelSlot["badgeTone"];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!slot.live || typeof EventSource === "undefined") return;
+    const source = new EventSource(
+      bridgeUrl(`/api/plugins/${encodeURIComponent(slot.pluginId)}/events`),
+    );
+    const onBadge = (event: Event) => {
+      try {
+        const parsed = JSON.parse((event as MessageEvent).data || "{}") as {
+          text?: string;
+          tone?: PluginTopbarPanelSlot["badgeTone"];
+        };
+        if (parsed && typeof parsed.text === "string" && parsed.text.trim()) {
+          setLiveBadge({
+            slotKey,
+            text: parsed.text.trim(),
+            tone: parsed.tone || "neutral",
+          });
+        }
+      } catch {
+        /* ignore malformed badge frame */
+      }
+    };
+    source.addEventListener("badge", onBadge);
+    return () => {
+      source.removeEventListener("badge", onBadge);
+      source.close();
+    };
+  }, [slot.live, slot.pluginId, slotKey]);
+
+  const badge =
+    liveBadge && liveBadge.slotKey === slotKey
+      ? liveBadge
+      : slot.badge
+        ? { text: slot.badge, tone: slot.badgeTone || "neutral" }
+        : null;
+
+  return (
+    <button
+      type="button"
+      className={`topbar-nav-btn ${active ? "active" : ""}`}
+      title={slot.description || slot.pluginName}
+      onClick={onOpen}
+    >
+      <SlotIcon icon={slot.icon} />
+      <span>{slot.label}</span>
+      {badge && (
+        <span className={`topbar-plugin-badge is-${badge.tone || "neutral"}`}>
+          {badge.text}
+        </span>
+      )}
+    </button>
+  );
+}
+
 export function PluginTopbarSlots({
   host,
   cwd,
@@ -605,16 +679,14 @@ export function PluginTopbarSlots({
   return (
     <>
       {topbarPanels.map((slot) => (
-        <button
+        <TopbarSlotButton
           key={`${slot.pluginId}:${slot.id}`}
-          type="button"
-          className={`topbar-nav-btn ${openSlot?.pluginId === slot.pluginId && openSlot?.id === slot.id ? "active" : ""}`}
-          title={slot.description || slot.pluginName}
-          onClick={() => setOpenSlot(slot)}
-        >
-          <SlotIcon icon={slot.icon} />
-          <span>{slot.label}</span>
-        </button>
+          slot={slot}
+          active={
+            openSlot?.pluginId === slot.pluginId && openSlot?.id === slot.id
+          }
+          onOpen={() => setOpenSlot(slot)}
+        />
       ))}
       {openSlot && (
         <PluginPanelModal

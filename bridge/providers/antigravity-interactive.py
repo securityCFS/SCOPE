@@ -20,7 +20,7 @@ mutex = (root / "control.lock").open("a")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
          "permissions": [], "controlResults": [], "subagents": [], "queue": [], "steering": None,
          "text": "", "interactive": True, "commands": []}
-pending, requests, seen, queue, subagents = {}, {}, set(), [], {}
+pending, requests, seen, queue, subagents, pending_spawns = {}, {}, set(), [], {}, {}
 child, stopping, finished, ready = None, None, False, False
 steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
@@ -370,35 +370,61 @@ def frame(value):
                 elif title and (not item.get("name") or item.get("name") == "工具"):
                     item["name"] = title
                 item["input"].update({k: update[k] for k in ("kind", "rawInput", "content", "status", "locations") if k in update})
-                if tid and (("Role" in raw_in and "TypeName" in raw_in) or ("subagent" in title.lower() and "manage" not in title.lower()) or (raw_in.get("action") == "add" and ("brief" in raw_in or "tasks" in raw_in))):
+                title_norm = title.strip()
+                title_base = title_norm[4:].strip() if title_norm.startswith("Run ") else title_norm
+                is_spawn_call = bool(
+                    tid and (
+                        title_base == "invoke_subagent"
+                        or ("Role" in raw_in and "TypeName" in raw_in)
+                        or (raw_in.get("action") == "add" and ("brief" in raw_in or "tasks" in raw_in))
+                    )
+                )
+                if is_spawn_call:
                     prompt_preview = _clean_arg(raw_in.get("Prompt") or raw_in.get("brief") or "")[:480]
-                    entry = subagents.get(tid) or {
-                        "id": str(tid),
-                        "role": str(raw_in.get("Role") or raw_in.get("name") or title or "子代理")[:120],
+                    meta = pending_spawns.get(tid) or {
+                        "role": str(raw_in.get("Role") or raw_in.get("name") or title_base or "子代理")[:120],
                         "typeName": str(raw_in.get("TypeName") or ("swarm" if "brief" in raw_in else "subagent"))[:60],
-                        "background": True,
-                        "status": "working",
-                        "lastAction": "启动中",
-                        "hasWorkflow": True,
-                        "updatedAt": int(time.time() * 1000),
                         **({"promptPreview": prompt_preview} if prompt_preview else {}),
                     }
-                    if raw_in.get("Role"): entry["role"] = str(raw_in["Role"])[:120]
-                    if raw_in.get("TypeName"): entry["typeName"] = str(raw_in["TypeName"])[:60]
-                    if prompt_preview and not entry.get("promptPreview"): entry["promptPreview"] = prompt_preview
-                    if "content" in update:
+                    if raw_in.get("Role"): meta["role"] = str(raw_in["Role"])[:120]
+                    if raw_in.get("TypeName"): meta["typeName"] = str(raw_in["TypeName"])[:60]
+                    if prompt_preview and not meta.get("promptPreview"): meta["promptPreview"] = prompt_preview
+                    pending_spawns[tid] = meta
+
+                    cid = item.get("childId") or ""
+                    if not cid and "content" in update:
                         cm = re.search(r'"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"', json.dumps(update["content"]))
                         if cm:
                             cid = cm.group(1)
-                            entry["childId"] = cid
-                            entry["agentId"] = cid
                             item["childId"] = cid
-                    if update.get("status") in ("failed", "error"):
-                        entry["status"] = "failed"
-                        entry["lastAction"] = "启动失败"
-                    else:
-                        entry["updatedAt"] = int(time.time() * 1000)
-                    subagents[tid] = entry
+
+                    if cid:
+                        pending_spawns.pop(tid, None)
+                        entry = subagents.get(cid) or {
+                            "id": cid,
+                            "childId": cid,
+                            "agentId": cid,
+                            "role": meta["role"],
+                            "typeName": meta["typeName"],
+                            "background": True,
+                            "status": "working",
+                            "lastAction": "运行中",
+                            "hasWorkflow": True,
+                            "updatedAt": int(time.time() * 1000),
+                            **({"promptPreview": meta["promptPreview"]} if meta.get("promptPreview") else {}),
+                        }
+                        if meta.get("role"): entry["role"] = meta["role"]
+                        if meta.get("typeName"): entry["typeName"] = meta["typeName"]
+                        if meta.get("promptPreview") and not entry.get("promptPreview"):
+                            entry["promptPreview"] = meta["promptPreview"]
+                        if update.get("status") in ("failed", "error"):
+                            entry["status"] = "failed"
+                            entry["lastAction"] = "执行失败"
+                        else:
+                            entry["updatedAt"] = int(time.time() * 1000)
+                        subagents[cid] = entry
+                    elif update.get("status") in ("failed", "error", "cancelled"):
+                        pending_spawns.pop(tid, None)
                 if len(json.dumps(item["input"])) > 60000:
                     item["input"] = {"preview": json.dumps(item["input"], ensure_ascii=False)[:60000], "truncated": True}
             elif kind == "available_commands_update": state["commands"] = update.get("availableCommands", [])

@@ -250,6 +250,7 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
                 />
                 {field.type === "ssh-host" && (
                   <datalist id={`${m.id}-${field.key}`}>
+                    <option value={LOCAL_HOST} />
                     {hosts
                       .filter((h) => h.alias !== LOCAL_HOST)
                       .map((h) => (

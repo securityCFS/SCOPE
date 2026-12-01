@@ -25,6 +25,7 @@ cancelling_for_steer = False
 steer_cancel_at = 0.0
 seen = set()
 subagents = {}
+pending_subagents = {}
 finished = False
 turn_failed = False
 stopping = None
@@ -243,7 +244,7 @@ def begin_steer(item):
 def respond(request_id, response):
     send({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}})
 
-def find_subagent(task_id=None, tool_id=None):
+def find_subagent(task_id=None, tool_id=None, promote=False):
     if tool_id and tool_id in subagents:
         return subagents[tool_id]
     if task_id and task_id in subagents:
@@ -256,6 +257,10 @@ def find_subagent(task_id=None, tool_id=None):
         for entry in subagents.values():
             if entry.get("toolUseId") == tool_id:
                 return entry
+    if promote and tool_id and tool_id in pending_subagents:
+        entry = pending_subagents.pop(tool_id)
+        subagents[tool_id] = entry
+        return entry
     return None
 
 def subagent_tool_summary(name, raw_input):
@@ -310,7 +315,7 @@ def frame(value):
         elif subtype == "task_started" and value.get("task_type") in ("local_agent", "local_workflow"):
             inflight.add(task_id)
             tool_id = value.get("tool_use_id")
-            entry = find_subagent(task_id=task_id, tool_id=tool_id)
+            entry = find_subagent(task_id=task_id, tool_id=tool_id, promote=True)
             if entry is None:
                 entry = {
                     "id": str(tool_id or task_id),
@@ -338,7 +343,7 @@ def frame(value):
             patch_status = value.get("patch", {}).get("status") if isinstance(value.get("patch"), dict) else None
             if subtype == "task_updated" and patch_status in ("completed", "failed", "stopped"):
                 inflight.discard(task_id)
-            entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"))
+            entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
             if entry is not None:
                 action = value.get("last_tool_name") or value.get("description") or patch_status
                 if action: entry["lastAction"] = str(action)[:120]
@@ -347,7 +352,7 @@ def frame(value):
                 entry["updatedAt"] = now_ms
         elif subtype == "task_notification":
             inflight.discard(task_id)
-            entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"))
+            entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
             if entry is None and task_id:
                 entry = {
                     "id": str(task_id),
@@ -410,7 +415,7 @@ def frame(value):
         parent_id = value.get("parent_tool_use_id")
         data = value.get("event", {})
         if parent_id:
-            entry = find_subagent(tool_id=parent_id)
+            entry = find_subagent(tool_id=parent_id, promote=True)
             if entry is not None and data.get("type") == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
                 entry["partial"] = (entry.get("partial", "") + data["delta"].get("text", ""))[-8000:]
                 entry["updatedAt"] = now_ms
@@ -431,7 +436,7 @@ def frame(value):
         parent_id = value.get("parent_tool_use_id")
         msg = value.get("message") if isinstance(value.get("message"), dict) else {}
         if parent_id:
-            entry = find_subagent(tool_id=parent_id)
+            entry = find_subagent(tool_id=parent_id, promote=True)
             if entry is not None:
                 entry["updatedAt"] = now_ms
                 entry["partial"] = ""
@@ -526,9 +531,9 @@ def frame(value):
                 tool_name = block.get("name")
                 tool_input = block.get("input", {})
                 if tool_name in ("Agent", "Task") and isinstance(tool_input, dict):
-                    tid = str(block.get("id") or f"sub-{len(subagents) + 1}")
+                    tid = str(block.get("id") or f"sub-{len(subagents) + len(pending_subagents) + 1}")
                     prompt_val = str(tool_input.get("prompt") or "").strip()
-                    subagents[tid] = {
+                    pending_subagents[tid] = {
                         "id": tid,
                         "toolUseId": tid,
                         "role": str(tool_input.get("description") or prompt_val or "子代理任务")[:120],
@@ -545,7 +550,7 @@ def frame(value):
                 event("tool", id=block.get("id"), name=tool_name, input=tool_input)
     elif kind == "user" and isinstance(value.get("message", {}).get("content"), list):
         if value.get("parent_tool_use_id"):
-            entry = find_subagent(tool_id=value.get("parent_tool_use_id"))
+            entry = find_subagent(tool_id=value.get("parent_tool_use_id"), promote=True)
             if entry is not None:
                 entry["updatedAt"] = now_ms
                 for block in value["message"]["content"]:
@@ -574,7 +579,13 @@ def frame(value):
             if block.get("type") == "tool_result":
                 content = block.get("content", "")
                 tid = block.get("tool_use_id")
+                is_err = bool(block.get("is_error"))
                 text_val = content if isinstance(content, str) else json.dumps(content)
+                if tid and tid in pending_subagents:
+                    if is_err:
+                        pending_subagents.pop(tid, None)
+                    else:
+                        subagents[tid] = pending_subagents.pop(tid)
                 if tid and tid in subagents:
                     entry = subagents[tid]
                     if "Async agent launched" in text_val or (entry.get("taskId") and entry["taskId"] in inflight):
@@ -582,10 +593,10 @@ def frame(value):
                         entry["lastAction"] = "后台运行中"
                         entry["updatedAt"] = now_ms
                     else:
-                        entry["status"] = "failed" if block.get("is_error") else "completed"
-                        entry["lastAction"] = "失败" if block.get("is_error") else "已完成"
+                        entry["status"] = "failed" if is_err else "completed"
+                        entry["lastAction"] = "失败" if is_err else "已完成"
                         entry["updatedAt"] = now_ms
-                event("tool_result", id=tid, text=text_val[-12000:])
+                event("tool_result", id=tid, text=text_val[-12000:], isError=is_err)
     elif kind == "result":
         partial = ""
         if cancelling_for_steer and steering_item is not None:

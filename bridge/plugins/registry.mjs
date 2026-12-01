@@ -222,10 +222,15 @@ export class PluginRegistry {
         });
       }
       if (slots.topbarPanel) {
+        const badge =
+          typeof plugin.topbarBadge === "function" ? plugin.topbarBadge() : null;
         topbarPanels.push({
           pluginId: plugin.manifest.id,
           pluginName: plugin.manifest.name,
           ...slots.topbarPanel,
+          ...(badge?.text
+            ? { badge: String(badge.text), badgeTone: badge.tone || "neutral" }
+            : {}),
         });
       }
     }
