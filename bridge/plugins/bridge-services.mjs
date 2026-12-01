@@ -66,6 +66,7 @@ export function createBridgePluginServices({
 
   return {
     registry,
+    notifyClients,
     listHosts() {
       const hosts = getSnapshot?.()?.hosts || [];
       return hosts.map((h) => ({
