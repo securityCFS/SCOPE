@@ -2,6 +2,32 @@
 
 All notable changes to **SCOPE** (`@godchaser/scope`, formerly `scope-agent-workbench`) are documented in this file.
 
+## [0.2.8] — 2026-12-02
+
+### Added
+
+- **Built-In Web File Preview, Directory Browser & Download Drawer**:
+  - Added `bridge/remote-files.mjs` (`GET/HEAD /api/remote/file` with raw `Range` streaming and `download=1`), `components/remote-file-preview-drawer.{tsx,css}`, and `lib/file-preview.{js,d.ts}` so hosted and public-domain SCOPE deployments can browse directories, preview Markdown (rendered/source toggle), syntax-lined code/text with `#Lline` highlighting, images, PDFs (`blob:` iframe), videos, and audio, or download files directly without requiring local VS Code Remote SSH.
+  - Added direct workspace **Files** drawer buttons across native/Codex session headers, `WorkspaceTools`, Markdown file links, and inline video captions.
+- **Built-In Google Colab Usage & Compute Credits Plugin**:
+  - Added opt-in `google-colab` plugin (`bridge/plugins/google-colab/`) surfacing live Colab Pro/Pro+ compute unit balances, subscription tier, and active GPU/TPU runtime status via the configured `colab` CLI with a topbar slot and detail panel.
+
+### Fixed
+
+- **Native Slash Commands (`/compact`, `/context`, `/plan`, skills) Across AGY ACP & Claude Code**:
+  - Fixed the 35–150ms ACP protocol race in `bridge/providers/antigravity-interactive.py` where `available_commands_update` arrives asynchronously after `session/load` / `session/new` + `session/set_mode`, eliminating false `/compact 不在当前 AGY ACP 命令目录中` errors.
+  - Preserved rich Claude command descriptions across `system/init` frames and surfaced Claude `/compact` progress (`compacting`), `compact_boundary` token summaries (`pre -> post`), and `<synthetic>` local command outputs (`/context` Markdown and `<local-command-stderr>` notices) instead of silently dropping them.
+  - Prevented startup `commands: []` snapshots from wiping persisted `session.commands`, fixed `/api/cli-conversations/commands` to filter strictly by `provider === "antigravity"` with non-empty `sessionId` → `cwd` → same-host fallback, treated empty `liveCommands` as absent in the frontend, and ranked exact slash command matches ahead of substring matches (`/compact` over `/autocompact`).
+- **Inline `@local` Video Streaming, Media CSP & Gateway Origin Handling**:
+  - Added `@local` local file streaming (`GET`, `HEAD`, `Range` `206`/`416`, magic-byte validation, Windows path support) to `bridge/remote-videos.mjs` and `@local` directory listing to `bridge/remote-directory-listing.mjs`.
+  - Replaced `sandbox` CSP on verified `video/*` / `audio/*` responses with `default-src 'none'; media-src 'self'; style-src 'unsafe-inline'` so opening media in a new browser tab plays cleanly; verified same-origin and stripped public `Origin` in `bridge/private-gateway.mjs` for `/scope-video-api`, `/scope-image-api`, and `/scope-directory-api`; propagated client aborts into `Request.signal` in `bridge/ui-server.mjs`.
+- **Network Resilience, Payload Compaction & Polling Stability**:
+  - Compacted persisted `cli-conversations` turns on load and save (shrinking multi-turn session payloads by ~98%), added transparent `gzip` compression in `bridge/http.mjs`, added `ETag` / `304 Not Modified` to `GET /api/cli-conversations`, stabilized `PluginPanelModal` SSE subscriptions and socket timeouts, and hardened frontend polling with `AbortController`, retries, and transient failure tolerance to eliminate spurious `Failed to fetch` banners.
+- **Claude Code `stream-json` Harness Parity**:
+  - Treated `overageStatus: "rejected"` (e.g. `org_level_disabled`) when primary `status === "allowed"` as normal rather than rate-limited; made the `result` frame authoritative so recovered mid-turn retries never fail completed turns; suppressed non-error `<synthetic>` placeholders and non-agent background task noise.
+- **Subagent Hygiene & Persistent Public Share Links**:
+  - Prevented phantom subagent cards before confirmation, snapshotted pre-existing AGY subagents per turn so historical subagents never appear under the latest turn, fixed `pending_spawns` tracking and unescaped `conversationId` extraction on `tool_call_update`, and persisted opt-in `publicShares` across SCOPE restarts with a 30s gateway stale grace window.
+
 ## [0.2.7] — 2026-12-01
 
 ### Added
