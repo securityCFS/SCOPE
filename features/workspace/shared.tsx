@@ -25,6 +25,7 @@ import {
   Copy,
   Cpu,
   ExternalLink,
+  FileText,
   Folder,
   LoaderCircle,
   Trash2,
@@ -32,6 +33,7 @@ import {
 import type { ReactNode } from "react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { LOCAL_HOST } from "@/lib/execution-host";
+import { openRemoteFilePreview } from "@/lib/file-preview";
 import {
   isRemoteBrowserLocation,
   portForwardAccessUrl,
@@ -545,13 +547,23 @@ export function RemoteWorkdirLink({
   className?: string;
 }) {
   const displayPath = cwd || "未记录工作目录";
+  const isRemoteView = useSyncExternalStore(
+    noopSubscribe,
+    () => isRemoteBrowserLocation(),
+    () => false,
+  );
+  const useWebPreview = isRemoteView || host === LOCAL_HOST;
 
-  async function openWorkspace() {
+  async function openWorkspace(forceWebPreview = false) {
     if (!cwd) return;
+    if (useWebPreview || forceWebPreview) {
+      openRemoteFilePreview({ host, cwd, path: cwd });
+      return;
+    }
     try {
       await requestVscodeOpen({ host, cwd });
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : "无法打开 VS Code");
+    } catch {
+      openRemoteFilePreview({ host, cwd, path: cwd });
     }
   }
 
@@ -559,11 +571,15 @@ export function RemoteWorkdirLink({
     <button
       type="button"
       className={`remote-workdir-link ${className}`.trim()}
-      title={`由本机 SCOPE Bridge 在 VS Code Remote SSH 中打开 ${host}:${displayPath}`}
+      title={
+        useWebPreview
+          ? `在内置文件浏览器中打开 ${host}:${displayPath}`
+          : `点击由本机 SCOPE Bridge 在 VS Code Remote SSH 中打开 ${host}:${displayPath}（Alt+点击可在网页内浏览）`
+      }
       disabled={!cwd}
       onClick={(event) => {
         event.stopPropagation();
-        void openWorkspace();
+        void openWorkspace(event.altKey);
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -636,26 +652,37 @@ export function RemoteMarkdownFileLink({
 }) {
   const [state, setState] = useState<"idle" | "opening" | "error">("idle");
   const [error, setError] = useState("");
+  const isRemoteView = useSyncExternalStore(
+    noopSubscribe,
+    () => isRemoteBrowserLocation(),
+    () => false,
+  );
+  const useWebPreview = isRemoteView || host === LOCAL_HOST;
 
-  async function openInVscode() {
+  async function openFile(forceWebPreview = false) {
+    if (useWebPreview || forceWebPreview) {
+      openRemoteFilePreview({ host, cwd, path: remotePath, line, column });
+      return;
+    }
     if (state === "opening") return;
     setState("opening");
     setError("");
     try {
       await requestVscodeOpen({ host, cwd, file: remotePath, line, column });
       setState("idle");
-    } catch (openError) {
-      setError(
-        openError instanceof Error ? openError.message : "无法打开 VS Code",
-      );
-      setState("error");
+    } catch {
+      setState("idle");
+      openRemoteFilePreview({ host, cwd, path: remotePath, line, column });
     }
   }
 
+  const locationSuffix = line ? `:${line}${column ? `:${column}` : ""}` : "";
   const title =
     state === "error"
       ? error
-      : `点击后由本机 SCOPE Bridge 打开 VS Code Remote SSH 工作区 ${host}:${cwd}，再定位 ${remotePath}${line ? `:${line}${column ? `:${column}` : ""}` : ""}`;
+      : useWebPreview
+        ? `点击在内置文件查看器中预览或下载 ${host}:${remotePath}${locationSuffix}`
+        : `点击由本机 SCOPE Bridge 打开 VS Code Remote SSH 定位 ${remotePath}${locationSuffix}（Alt+点击或未安装 VS Code 时将在网页内预览）`;
 
   return (
     <button
@@ -666,7 +693,7 @@ export function RemoteMarkdownFileLink({
       aria-busy={state === "opening"}
       onClick={(event) => {
         event.stopPropagation();
-        void openInVscode();
+        void openFile(event.altKey);
       }}
     >
       <span>{children}</span>
@@ -674,6 +701,8 @@ export function RemoteMarkdownFileLink({
         <LoaderCircle aria-hidden="true" size={11} className="is-spinning" />
       ) : state === "error" ? (
         <AlertTriangle aria-hidden="true" size={11} />
+      ) : useWebPreview ? (
+        <FileText aria-hidden="true" size={11} />
       ) : (
         <ExternalLink aria-hidden="true" size={11} />
       )}

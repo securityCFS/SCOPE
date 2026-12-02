@@ -28,6 +28,7 @@ import {
   createRoutedAntigravityAdapter,
 } from "./local/antigravity.mjs";
 import { localDirectories, localDirectory } from "./local/directories.mjs";
+import { remoteFileRoutes } from "./remote-files.mjs";
 import { sessionArchiveService } from "./archive/service.mjs";
 import { archiveRoutes } from "./archive/routes.mjs";
 import { createSshCommand, shellQuote } from "./transport/ssh-command.mjs";
@@ -3187,6 +3188,15 @@ const accountQuotas = createAccountQuotaService({
 const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
 const handleWorkbench = workbenchRoutes(workbench, { readJsonBody, jsonResponse });
 const handleDirectories = directoryRoutes({ local: (input, creating) => localDirectories(input, creating, localCodex.defaultCwd), getHost: alias => snapshot.hosts.find(host => host.alias === alias), run: runSshCommand, readJsonBody, jsonResponse, listScript: REMOTE_DIRECTORY_PROBE, shellQuote, cleanError: cleanSshError });
+const handleRemoteFiles = remoteFileRoutes({
+  getHost: (alias) => snapshot.hosts.find((host) => host.alias === alias),
+  runSshCommand,
+  shellQuote,
+  cleanError: cleanSshError,
+  jsonResponse,
+  sshConfig: SSH_CONFIG,
+  trustedOrigins: TRUSTED_BROWSER_ORIGINS,
+});
 const handleConversation = conversationRoutes(appServerManager, { readJsonBody, jsonResponse, persist: persistAppServerSessions });
 const tunnelManager = await new RemoteTunnelManager({
   stateDir: STATE_DIR,
@@ -3419,6 +3429,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handleArchives(request, response, url)) return;
   if (await handleConversation(request, response, url)) return;
   if (await handleDirectories(request, response, url)) return;
+  if (await handleRemoteFiles(request, response, url)) return;
   if (await handleWorkbench(request, response, url)) return;
   if (await handleModels(request,response,url)) return;
   if (await handleDialogue(request,response,url)) return;

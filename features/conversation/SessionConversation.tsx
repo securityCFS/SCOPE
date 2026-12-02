@@ -1,8 +1,9 @@
 "use client";
 import { hostLabel } from "@/lib/execution-host";
+import { openRemoteFilePreview } from "@/lib/file-preview";
 import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, Bot, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
+import { ArrowLeftRight, Bot, FolderOpen, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
 import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
@@ -259,6 +260,23 @@ export function SessionConversation({
               <span>
                 {tr(`子代理 · ${subagents.length}`, `Subagents · ${subagents.length}`)}
               </span>
+            </button>
+          )}
+          {agent.cwd && (
+            <button
+              type="button"
+              className="session-info-trigger"
+              onClick={() =>
+                openRemoteFilePreview({
+                  host: agent.host,
+                  cwd: agent.cwd,
+                  path: agent.cwd,
+                })
+              }
+              title={tr(`浏览工作目录文件 (${agent.cwd})`, `Browse workspace files (${agent.cwd})`)}
+            >
+              <FolderOpen size={14} />
+              <span>{tr("文件", "Files")}</span>
             </button>
           )}
           <PortForwardsPopover

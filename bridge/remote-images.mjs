@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { LOCAL_HOST } from "../lib/execution-host.js";
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
@@ -13,8 +14,9 @@ let cacheBytes = 0;
 let activeReads = 0;
 const waiting = [];
 
-export function validateImagePath(value) {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || value.length > 4096 || /[\x00-\x1f]/.test(value)) {
+export function validateImagePath(value, { allowWindows = false } = {}) {
+  const isWinAbs = allowWindows && typeof value === "string" && /^[a-zA-Z]:[\\/]/.test(value);
+  if (typeof value !== "string" || (!isWinAbs && (!value.startsWith("/") || value.startsWith("//"))) || value.length > 4096 || /[\x00-\x1f]/.test(value)) {
     throw new Error("图片必须使用远端绝对路径");
   }
   if (!/\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(value)) throw new Error("不支持的图片格式");
@@ -55,7 +57,16 @@ export async function configuredSshTarget(host) {
 }
 
 export async function readRemoteImage({ host, requestedPath }) {
-  validateImagePath(requestedPath);
+  validateImagePath(requestedPath, { allowWindows: host === LOCAL_HOST && process.platform === "win32" });
+  if (host === LOCAL_HOST) {
+    const info = await stat(requestedPath);
+    if (!info.isFile()) throw new Error("目标不是常规图片文件");
+    if (info.size > MAX_IMAGE_BYTES) throw new Error("图片超过 20 MiB");
+    const data = await readFile(requestedPath);
+    if (data.length > MAX_IMAGE_BYTES) throw new Error("图片超过 20 MiB");
+    const type = imageContentType(data);
+    return { data, type, etag: `"${createHash("sha256").update(data).digest("hex")}"`, time: Date.now() };
+  }
   const sshConfig = await configuredSshTarget(host);
   const key = JSON.stringify([host, requestedPath]);
   const old = cache.get(key);

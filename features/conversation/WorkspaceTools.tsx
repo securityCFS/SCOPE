@@ -5,6 +5,7 @@ import {
   CirclePause,
   Copy,
   Cpu,
+  FolderOpen,
   Gauge,
   LoaderCircle,
   MessageSquareText,
@@ -25,6 +26,7 @@ import {
 } from "@/features/workspace/shared";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
+import { openRemoteFilePreview } from "@/lib/file-preview";
 import { useLocale } from "@/lib/i18n";
 
 export function WorkspaceTools({
@@ -135,6 +137,23 @@ export function WorkspaceTools({
                   {workspace.copied === "drawer-cwd" ? <Check size={13} /> : <Copy size={13} />}
                   {tr("复制路径", "Copy path")}
                 </button>
+                {agent.cwd && (
+                  <button
+                    type="button"
+                    className="inline-action"
+                    onClick={() => {
+                      onClose();
+                      openRemoteFilePreview({
+                        host: agent.host,
+                        cwd: agent.cwd,
+                        path: agent.cwd,
+                      });
+                    }}
+                  >
+                    <FolderOpen size={13} />
+                    {tr("浏览文件", "Browse files")}
+                  </button>
+                )}
                 {agent.host !== LOCAL_HOST && (
                   <button
                     type="button"
