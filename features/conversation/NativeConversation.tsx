@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, ChevronRight, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, ChevronRight, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import {
   historyContainsUserPrompt,
   historyContainsUserTurn,
@@ -34,6 +34,7 @@ import {
   useComposerAttachments,
 } from "./use-composer-attachments";
 import { useLocale } from "@/lib/i18n";
+import { openRemoteFilePreview } from "@/lib/file-preview";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
 import {
   NativePermissionControl,
@@ -912,6 +913,23 @@ export function NativeConversation({
                     : "Terminal locked",
                 )}
               </span>
+            )}
+            {entry.cwd && (
+              <button
+                type="button"
+                className="session-info-trigger"
+                onClick={() =>
+                  openRemoteFilePreview({
+                    host: entry.host,
+                    cwd: entry.cwd,
+                    path: entry.cwd,
+                  })
+                }
+                title={tr(`浏览工作目录文件 (${entry.cwd})`, `Browse workspace files (${entry.cwd})`)}
+              >
+                <FolderOpen size={14} />
+                <span>{tr("文件", "Files")}</span>
+              </button>
             )}
             <PortForwardsPopover
               host={entry.host}

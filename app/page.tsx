@@ -1,5 +1,6 @@
 "use client";
 import { SshTerminalPanel } from "@/app/components/ssh-terminal";
+import { RemoteFilePreviewDrawer } from "@/components/remote-file-preview-drawer";
 import { BridgeConnectionGate, BridgeReconnectNotice } from "@/features/workspace/BridgeConnectionGate";
 import { useWorkbench } from "@/features/command-center/use-workbench";
 import { useSessionArchives } from "@/features/archive/use-session-archives";
@@ -362,6 +363,7 @@ function HomeShell() {
       />
       <NewTaskDialog {...navigationWorkspace} onNativeCreated={(entry) => { if (projectHost !== "all") setProjectHost(entry.host); catalog.created(entry); setSection("projects"); }} />
       <ResearchAssistant {...workspace} />
+      <RemoteFilePreviewDrawer />
       {actionNotice && (
         <div
           className={`action-toast ${actionNotice.kind}`}

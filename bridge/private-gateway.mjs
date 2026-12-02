@@ -648,6 +648,9 @@ function securityHeaders(response) {
   response.setHeader("Content-Security-Policy", [
     "default-src 'self'",
     "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "frame-src 'self' blob:",
+    "object-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
     "connect-src 'self' ws: wss:",
