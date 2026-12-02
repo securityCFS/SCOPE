@@ -133,12 +133,15 @@ export class PluginEventHub {
     if (ch.subscribers.size >= this.maxSubscribers) {
       throw fail("插件实时订阅连接数已达上限", 429);
     }
+    request?.socket?.setTimeout?.(0);
+    response?.socket?.setTimeout?.(0);
     response.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
+    response.flushHeaders?.();
 
     const client = { response, cleanup: null };
     const onClose = () => this._removeSubscriber(ch, client);

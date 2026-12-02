@@ -54,7 +54,14 @@ import {
   type HandoffTargetResult,
 } from "./TaskHandoffModal";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
-import { conversationRequest, type CatalogEntry } from "./use-session-catalog";
+import { isRemoteBrowserLocation } from "@/lib/remote-ports";
+import {
+  conversationPollRequest,
+  conversationRequest,
+  formatNetworkError,
+  isTransientNetworkError,
+  type CatalogEntry,
+} from "./use-session-catalog";
 
 import { NativeLiveEvents, NativePermissionRequest, type LiveEvent, type PermissionRequest } from "./NativeLiveEvents";
 
@@ -439,51 +446,78 @@ export function NativeConversation({
       setOptimisticControls(remaining);
     }
   }
+  const latestTurnId = conversation?.turns.at(-1)?.id || "";
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    let lastEtag = "";
+    let lastStatus = conversation?.status || "";
+    let lastSteering = conversation?.steering || null;
+    let consecutiveFailures = 0;
     const schedule = (delayMs: number) => {
       if (!active) return;
       clearTimeout(timer);
       timer = setTimeout(read, delayMs);
     };
     triggerPollRef.current = (delayMs = 150) => {
+      lastEtag = "";
       schedule(delayMs);
     };
+    function nextActiveInterval(status: string, steering: Conversation["steering"]) {
+      const hasFastActivity =
+        Boolean(pendingControlRef.current) ||
+        optimisticControlsRef.current.length > 0 ||
+        Boolean(steering);
+      if (typeof document !== "undefined" && document.hidden) return 2500;
+      if (status === "waiting_permission" && !hasFastActivity) return 2000;
+      return isRemoteBrowserLocation() ? 1200 : 800;
+    }
     async function read() {
       try {
-        const value = await conversationRequest<Conversation>(
+        const res = await conversationPollRequest<Conversation>(
           `/api/cli-conversations?key=${encodeURIComponent(entry.key)}`,
+          { signal: controller.signal, etag: lastEtag, retries: 1 },
         );
-        if (active) {
-          setConversation(value);
-          if (!conversation) {
-            setPermissionMode(value.permissionMode || (entry.provider === "claude" ? "auto" : "default"));
-            setModel(value.model || "");
-            setEffort(value.effort || "");
+        if (!active || controller.signal.aborted) return;
+        consecutiveFailures = 0;
+        setReadError("");
+        if (res.notModified) {
+          if (res.etag) lastEtag = res.etag;
+          if (ACTIVE.includes(lastStatus)) {
+            schedule(nextActiveInterval(lastStatus, lastSteering));
           }
-          setReadError("");
-          reconcileControl(value);
-          if (ACTIVE.includes(value.status)) {
-            const hasFastActivity =
-              Boolean(pendingControlRef.current) ||
-              optimisticControlsRef.current.length > 0 ||
-              Boolean(value.steering);
-            const interval =
-              typeof document !== "undefined" && document.hidden
-                ? 2500
-                : value.status === "waiting_permission" && !hasFastActivity
-                  ? 2000
-                  : 800;
-            schedule(interval);
-          } else {
-            onChanged();
-          }
+          return;
+        }
+        const value = res.data;
+        if (res.etag) lastEtag = res.etag;
+        lastStatus = value.status;
+        lastSteering = value.steering || null;
+        setConversation(value);
+        if (!conversation) {
+          setPermissionMode(value.permissionMode || (entry.provider === "claude" ? "auto" : "default"));
+          setModel(value.model || "");
+          setEffort(value.effort || "");
+        }
+        reconcileControl(value);
+        if (ACTIVE.includes(value.status)) {
+          schedule(nextActiveInterval(value.status, value.steering));
+        } else {
+          onChanged();
         }
       } catch (cause) {
-        if (active && (entry.managed || conversation)) {
-          setReadError((cause as Error).message);
-          schedule(3500);
+        if (!active || controller.signal.aborted) return;
+        if (entry.managed || conversation) {
+          consecutiveFailures += 1;
+          const transient = isTransientNetworkError(cause);
+          // Silently retry 1-2 transient network blips (e.g. Cloudflare QUIC reset)
+          // without flashing a raw error banner inside the conversation stream.
+          if (!transient || consecutiveFailures >= 3) {
+            setReadError(
+              formatNetworkError(cause, "与服务端连接暂时中断，正在自动重连…"),
+            );
+          }
+          schedule(transient && consecutiveFailures < 3 ? 1500 * consecutiveFailures : 3500);
         }
       } finally {
         if (active) setLoading(false);
@@ -492,12 +526,13 @@ export function NativeConversation({
     if (entry.managed || conversation) void read();
     return () => {
       active = false;
+      controller.abort();
       clearTimeout(timer);
       triggerPollRef.current = null;
     };
     // A new submitted turn starts polling. Parent refresh callbacks need not restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.key, entry.managed, conversation?.turns.length]);
+  }, [entry.key, entry.managed, latestTurnId]);
   const nativeHistory = useNativeHistory(
     entry,
     conversation?.sessionId,

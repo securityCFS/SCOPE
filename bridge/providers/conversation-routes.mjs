@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export function cliConversationRoutes(service, { readJsonBody, jsonResponse, models, commands, defaultAgyProfile = null }) {
   return async (request, response, url) => {
     if (!url.pathname.startsWith("/api/cli-conversations")) return false;
@@ -30,7 +32,20 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
       } else if (url.pathname === "/api/cli-conversations" && request.method === "GET") {
         const key = url.searchParams.get("key");
         const result = key ? await service.read(key) : { entries: service.entries() };
-        jsonResponse(response, result ? 200 : 404, result || { error: "会话不存在" });
+        if (!result) {
+          jsonResponse(response, 404, { error: "会话不存在" });
+        } else if (key) {
+          const etag = `"${createHash("sha1").update(JSON.stringify(result)).digest("hex").slice(0, 24)}"`;
+          response.setHeader("ETag", etag);
+          if (request.headers["if-none-match"] === etag) {
+            response.writeHead(304);
+            response.end();
+          } else {
+            jsonResponse(response, 200, result);
+          }
+        } else {
+          jsonResponse(response, 200, result);
+        }
       } else if (url.pathname === "/api/cli-conversations/control" && request.method === "POST") {
         jsonResponse(response, 202, await service.control(await readJsonBody(request)));
       } else if (url.pathname === "/api/cli-conversations/state" && request.method === "POST") {

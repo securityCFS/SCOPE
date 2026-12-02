@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot,
@@ -243,6 +243,10 @@ function PluginPanelModal({
     },
     [context, onChanged, slot.action, slot.pluginId, slot.pluginName],
   );
+  const invokeRef = useRef(invoke);
+  useEffect(() => {
+    invokeRef.current = invoke;
+  }, [invoke]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -325,7 +329,7 @@ function PluginPanelModal({
       if (invalidateTimerRef.current) clearTimeout(invalidateTimerRef.current);
       invalidateTimerRef.current = setTimeout(() => {
         invalidateTimerRef.current = null;
-        void invoke(slot.action, {}, false);
+        void invokeRef.current(slot.action, {}, false);
       }, 180);
     };
     const onReset = () => {
@@ -348,7 +352,7 @@ function PluginPanelModal({
       source.removeEventListener("reset", onReset);
       source.close();
     };
-  }, [invoke, slot.action, slot.live, slot.pluginId]);
+  }, [slot.action, slot.live, slot.pluginId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -673,6 +677,14 @@ export function PluginTopbarSlots({
 }) {
   const { topbarPanels } = usePluginSlots();
   const [openSlot, setOpenSlot] = useState<PluginTopbarPanelSlot | null>(null);
+  const topbarContext = useMemo(
+    () => ({
+      host: host || "",
+      cwd: cwd || "",
+      provider: "",
+    }),
+    [host, cwd],
+  );
 
   if (!topbarPanels.length) return null;
 
@@ -692,11 +704,7 @@ export function PluginTopbarSlots({
         <PluginPanelModal
           key={`${openSlot.pluginId}:${openSlot.id}`}
           slot={openSlot}
-          context={{
-            host: host || "",
-            cwd: cwd || "",
-            provider: "",
-          }}
+          context={topbarContext}
           onClose={() => setOpenSlot(null)}
           onChanged={onChanged}
         />

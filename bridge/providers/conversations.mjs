@@ -10,6 +10,104 @@ import {
 
 import { normalizeAgyProfile } from "./native-models.mjs";
 
+const TERMINAL_TURN_STATUSES = new Set(["completed", "failed", "stopped"]);
+export const MAX_STORED_TURNS = 12;
+export const RECENT_FULL_EVENT_TURNS = 2;
+const MAX_COMPLETED_EVENT_INPUT_CHARS = 8_000;
+const MAX_LIVE_EVENT_INPUT_CHARS = 16_000;
+const MAX_STORED_EVENTS_PER_TURN = 200;
+
+function compactEvent(ev, maxInputChars) {
+  if (!ev || typeof ev !== "object") return ev;
+  let next = ev;
+  if (ev.input !== undefined && ev.input !== null) {
+    if (
+      typeof ev.input === "object" &&
+      !Array.isArray(ev.input) &&
+      ev.input.truncated === true &&
+      typeof ev.input.preview === "string"
+    ) {
+      if (ev.input.preview.length > maxInputChars) {
+        next = {
+          ...next,
+          input: { preview: ev.input.preview.slice(0, maxInputChars), truncated: true },
+        };
+      }
+    } else {
+      let serialized = "";
+      try {
+        serialized = typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input);
+      } catch {
+        serialized = String(ev.input);
+      }
+      if (serialized.length > maxInputChars) {
+        next = {
+          ...next,
+          input: { preview: serialized.slice(0, maxInputChars), truncated: true },
+        };
+      }
+    }
+  }
+  if (typeof next.text === "string" && next.text.length > 24_000) {
+    next = { ...next, text: next.text.slice(0, 24_000) };
+  }
+  if (typeof next.detail === "string" && next.detail.length > 4_000) {
+    next = { ...next, detail: next.detail.slice(0, 4_000) };
+  }
+  return next;
+}
+
+export function compactSessionTurns(session) {
+  if (!session || !Array.isArray(session.turns)) return false;
+  let changed = false;
+
+  if (session.turns.length > MAX_STORED_TURNS) {
+    const keepStart = session.turns.length - MAX_STORED_TURNS;
+    session.turns = session.turns.filter(
+      (turn, idx) => idx >= keepStart || !TERMINAL_TURN_STATUSES.has(turn?.status),
+    );
+    changed = true;
+  }
+
+  const fullEventsFrom = Math.max(0, session.turns.length - RECENT_FULL_EVENT_TURNS);
+  for (let i = 0; i < session.turns.length; i++) {
+    const turn = session.turns[i];
+    if (!turn || !Array.isArray(turn.events) || turn.events.length === 0) continue;
+    const isTerminal = TERMINAL_TURN_STATUSES.has(turn.status);
+    if (isTerminal && i < fullEventsFrom) {
+      // Older completed turns are already persisted in native history; retain only
+      // follow-up `user` events needed by historyContainsTurn() deduplication.
+      const userEvents = turn.events
+        .filter((ev) => ev?.kind === "user" && typeof ev.text === "string" && ev.text.trim())
+        .map((ev) => compactEvent(ev, MAX_COMPLETED_EVENT_INPUT_CHARS));
+      if (userEvents.length !== turn.events.length) {
+        turn.events = userEvents;
+        changed = true;
+      }
+      continue;
+    }
+    const maxInputChars = isTerminal
+      ? MAX_COMPLETED_EVENT_INPUT_CHARS
+      : MAX_LIVE_EVENT_INPUT_CHARS;
+    let events = turn.events;
+    if (events.length > MAX_STORED_EVENTS_PER_TURN) {
+      const preservedUsers = events
+        .slice(0, events.length - MAX_STORED_EVENTS_PER_TURN)
+        .filter((ev) => ev?.kind === "user");
+      events = [...preservedUsers, ...events.slice(-MAX_STORED_EVENTS_PER_TURN)];
+      turn.truncated = true;
+      changed = true;
+    }
+    const compacted = events.map((ev) => {
+      const next = compactEvent(ev, maxInputChars);
+      if (next !== ev) changed = true;
+      return next;
+    });
+    turn.events = compacted;
+  }
+  return changed;
+}
+
 /** Persistent CLI conversations. One durable spool job per turn; polling never launches work. */
 export class CliConversations {
   constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null }) {
@@ -31,8 +129,18 @@ export class CliConversations {
     return candidate?.isAvailable?.() ? candidate : null;
   }
   async load() {
-    try { for (const session of JSON.parse(await readFile(this.filename, "utf8"))) this.sessions.set(session.key, session); }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
+    let needsSave = false;
+    try {
+      for (const session of JSON.parse(await readFile(this.filename, "utf8"))) {
+        if (compactSessionTurns(session)) needsSave = true;
+        this.sessions.set(session.key, session);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (needsSave) {
+      await this.save().catch(() => {});
+    }
     return this;
   }
   save() {
@@ -246,6 +354,7 @@ export class CliConversations {
     session.subagents = [];
     session.steering = null;
     session.turns.push({ id: task.id, prompt: displayPrompt, text: "", status: "launching", createdAt: session.updatedAt });
+    compactSessionTurns(session);
     session.job = task;
     try {
       await this.save();
@@ -446,6 +555,7 @@ export class CliConversations {
           turn.subagents = session.subagents;
         }
         session.updatedAt = Date.now();
+        compactSessionTurns(session);
         await this.save();
         void this.catalog.refresh(true);
       } else {
@@ -455,6 +565,7 @@ export class CliConversations {
         turn.errorCode = result.errorCode || null;
         turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
         if (result.rateLimit) turn.rateLimit = result.rateLimit;
+        compactSessionTurns(session);
       }
     } catch (error) { session.turns.at(-1).error = `读取进度失败：${error.message}`; }
   }

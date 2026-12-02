@@ -12,11 +12,146 @@ import type { ExternalLockInfo } from "./use-native-history";
 
 export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null };
 type Scan = { host: string; count?: number; errors: string[]; stale?: boolean };
-export async function conversationRequest<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(bridgeUrl(url), body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const value = await readJsonResponse<T & { error?: string }>(response, "请求失败");
-  if (!response.ok) throw new Error(value.error || "请求失败");
-  return value;
+
+const TRANSIENT_FETCH_RE = /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_network|err_http2|err_quic|err_connection/i;
+
+export function isTransientNetworkError(cause: unknown): boolean {
+  if (!cause) return false;
+  if (typeof cause === "object" && "transientNetwork" in cause && (cause as { transientNetwork?: boolean }).transientNetwork) {
+    return true;
+  }
+  const msg = cause instanceof Error ? cause.message : String(cause);
+  return TRANSIENT_FETCH_RE.test(msg);
+}
+
+export function formatNetworkError(cause: unknown, fallback = "网络连接暂时中断，正在自动重试"): string {
+  if (isTransientNetworkError(cause)) return fallback;
+  const msg = cause instanceof Error ? cause.message : String(cause || "");
+  return msg || fallback;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason || new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isAbortError(cause: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return cause instanceof Error && cause.name === "AbortError";
+}
+
+export async function conversationRequest<T>(
+  url: string,
+  body?: unknown,
+  options?: { signal?: AbortSignal; retries?: number },
+): Promise<T> {
+  const isGet = body === undefined;
+  const maxRetries = isGet ? (options?.retries ?? 1) : 0;
+  let attempt = 0;
+  while (true) {
+    try {
+      const response = await fetch(
+        bridgeUrl(url),
+        isGet
+          ? { signal: options?.signal, cache: "no-store" }
+          : {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+              signal: options?.signal,
+            },
+      );
+      if (isGet && [502, 503, 504].includes(response.status) && attempt < maxRetries) {
+        attempt++;
+        await waitAbortable(450 * attempt, options?.signal);
+        continue;
+      }
+      const value = await readJsonResponse<T & { error?: string }>(response, "请求失败");
+      if (!response.ok) {
+        const err = new Error(value.error || "请求失败") as Error & { transientNetwork?: boolean };
+        if ([502, 503, 504].includes(response.status)) err.transientNetwork = true;
+        throw err;
+      }
+      return value;
+    } catch (cause) {
+      if (isAbortError(cause, options?.signal)) throw cause;
+      if (isGet && isTransientNetworkError(cause) && attempt < maxRetries) {
+        attempt++;
+        await waitAbortable(450 * attempt, options?.signal);
+        continue;
+      }
+      if (isTransientNetworkError(cause)) {
+        const err = new Error("网络连接暂时中断，请稍候自动重试") as Error & { transientNetwork?: boolean };
+        err.transientNetwork = true;
+        throw err;
+      }
+      throw cause;
+    }
+  }
+}
+
+export async function conversationPollRequest<T>(
+  url: string,
+  options?: { signal?: AbortSignal; etag?: string; retries?: number },
+): Promise<{ notModified: true; etag: string } | { notModified: false; data: T; etag: string }> {
+  const maxRetries = options?.retries ?? 1;
+  let attempt = 0;
+  while (true) {
+    try {
+      const headers: Record<string, string> = {};
+      if (options?.etag) headers["If-None-Match"] = options.etag;
+      const response = await fetch(bridgeUrl(url), {
+        signal: options?.signal,
+        cache: "no-store",
+        headers,
+      });
+      if (response.status === 304) {
+        return { notModified: true, etag: response.headers.get("etag") || options?.etag || "" };
+      }
+      if ([502, 503, 504].includes(response.status) && attempt < maxRetries) {
+        attempt++;
+        await waitAbortable(450 * attempt, options?.signal);
+        continue;
+      }
+      const value = await readJsonResponse<T & { error?: string }>(response, "请求失败");
+      if (!response.ok) {
+        const err = new Error(value.error || "请求失败") as Error & { transientNetwork?: boolean };
+        if ([502, 503, 504].includes(response.status)) err.transientNetwork = true;
+        throw err;
+      }
+      return {
+        notModified: false,
+        data: value,
+        etag: response.headers.get("etag") || "",
+      };
+    } catch (cause) {
+      if (isAbortError(cause, options?.signal)) throw cause;
+      if (isTransientNetworkError(cause) && attempt < maxRetries) {
+        attempt++;
+        await waitAbortable(450 * attempt, options?.signal);
+        continue;
+      }
+      if (isTransientNetworkError(cause)) {
+        const err = new Error("网络连接暂时中断，正在自动重连…") as Error & { transientNetwork?: boolean };
+        err.transientNetwork = true;
+        throw err;
+      }
+      throw cause;
+    }
+  }
 }
 
 export function useSessionCatalog(workspace: WorkspaceController) {
@@ -29,6 +164,8 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [selected, setSelected] = useState<CatalogEntry | null>(null);
   const etag = useRef("");
+  const loadedRef = useRef(false);
+  const failureCount = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const [response, jobs] = await Promise.all([
@@ -43,8 +180,16 @@ export function useSessionCatalog(workspace: WorkspaceController) {
       }
       const jobsValue = await readJsonResponse<{ entries: CatalogEntry[]; error?: string }>(jobs, "无法读取网页会话");
       if (!jobs.ok) throw new Error(jobsValue.error || "无法读取网页会话");
+      failureCount.current = 0;
+      loadedRef.current = true;
       setManaged(jobsValue.entries); setError(""); setLoaded(true);
-    } catch (cause) { if (!signal?.aborted) setError((cause as Error).message); }
+    } catch (cause) {
+      if (signal?.aborted) return;
+      failureCount.current += 1;
+      if (!loadedRef.current || failureCount.current >= 3 || !isTransientNetworkError(cause)) {
+        setError(formatNetworkError(cause, "与服务端连接暂时中断，正在自动重连…"));
+      }
+    }
   }, []);
   useEffect(() => {
     const controller = new AbortController();

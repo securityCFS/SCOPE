@@ -1,3 +1,7 @@
+import { gzipSync } from "node:zlib";
+
+const GZIP_MIN_BYTES = 4096;
+
 export async function readJsonBody(request) {
   const chunks = [];
   let size = 0;
@@ -16,10 +20,31 @@ export async function readJsonBody(request) {
 }
 
 export function jsonResponse(response, status, body) {
+  const payload = JSON.stringify(body);
+  const acceptEncoding = String(response?.req?.headers?.["accept-encoding"] || "");
+  if (payload.length >= GZIP_MIN_BYTES && /\bgzip\b/i.test(acceptEncoding)) {
+    const compressed = gzipSync(Buffer.from(payload, "utf8"), { level: 1 });
+    const prevVary = response.getHeader?.("Vary");
+    const varyList = String(prevVary || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!varyList.some((v) => v.toLowerCase() === "accept-encoding")) {
+      varyList.push("Accept-Encoding");
+    }
+    response.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Encoding": "gzip",
+      "Content-Length": String(compressed.length),
+      Vary: varyList.join(", "),
+    });
+    response.end(compressed);
+    return;
+  }
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
   });
-  response.end(JSON.stringify(body));
+  response.end(payload);
 }
 
 export function requestHandler(
@@ -33,7 +58,8 @@ export function requestHandler(
         response.setHeader("Access-Control-Allow-Origin", origin);
         response.setHeader("Vary", "Origin");
       }
-      response.setHeader("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID");
+      response.setHeader("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, If-None-Match");
+      response.setHeader("Access-Control-Expose-Headers", "ETag");
       response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
       if (request.method === "OPTIONS") {
         response.writeHead(204);
