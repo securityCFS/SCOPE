@@ -659,3 +659,135 @@ test("Protocol v2 manifests do not receive v3-only host capabilities", async (t)
     hasDataDir: false,
   });
 });
+
+test("Protocol v3 external plugins support @local ssh-host, ctx.topbarBadge, publishBadge SSE, actions[].surface, and mount notify", async (t) => {
+  const manifest = {
+    protocolVersion: 3,
+    id: "ext-topbar-parity",
+    name: "External Topbar Parity",
+    version: "1.0.0",
+    description: "Validates first-class external v3 plugin parity.",
+    entry: "index.mjs",
+    files: ["index.mjs"],
+    capabilities: ["events:publish"],
+    permissions: ["推送顶栏实时徽章"],
+    settings: [
+      { key: "host", type: "ssh-host", label: "目标主机", default: "@local" },
+    ],
+    actions: [
+      { id: "inspect", label: "打开面板", result: "panel/v1", concurrency: "parallel", surface: "slot" },
+      { id: "set-badge", label: "更新徽章", result: "json/v1", concurrency: "parallel", surface: "card" },
+    ],
+    slots: {
+      topbarPanel: {
+        id: "ext-bar",
+        label: "外部插件",
+        icon: "video",
+        action: "inspect",
+        live: true,
+      },
+    },
+  };
+
+  // Validate actions[].surface guards
+  const badSurface = makeExternalPlugin(
+    t,
+    {
+      ...manifest,
+      actions: [{ id: "inspect", label: "x", result: "panel/v1", surface: "popup" }],
+    },
+    "export function apply() {}",
+  );
+  assert.throws(() => inspectPackage(badSurface.src), /展示位置/);
+
+  const slotSurfaceOnV2 = makeExternalPlugin(
+    t,
+    {
+      ...manifest,
+      protocolVersion: 2,
+      slots: undefined,
+      actions: [{ id: "inspect", label: "x", result: "panel/v1", surface: "slot" }],
+    },
+    "export function apply() {}",
+  );
+  assert.throws(() => inspectPackage(slotSurfaceOnV2.src), /surface = slot.*v3/);
+
+  const { src, state } = makeExternalPlugin(
+    t,
+    manifest,
+    `export function apply(ctx) {
+      let badge = { text: "WS 已连", tone: "success" };
+      ctx.topbarBadge(() => badge);
+      ctx.action("inspect", () => ({ resultType: "panel/v1", summary: ctx.config.host, sections: [] }));
+      ctx.action("set-badge", (input) => {
+        badge = { text: input.text, tone: input.tone || "accent" };
+        return ctx.host.events.publishBadge(badge);
+      });
+    }`,
+  );
+  installPackage(src, state);
+  let notifyCount = 0;
+  const registry = new PluginRegistry();
+  loadExternalPlugins(registry, state, {
+    registry,
+    notifyClients: () => {
+      notifyCount++;
+    },
+  });
+  registry.start();
+  t.after(() => registry.stop());
+
+  // Unsafe SSH host is still rejected, while @local is accepted
+  assert.throws(
+    () => registry.configure("ext-topbar-parity", { enabled: true, config: { host: "-oProxyCommand=x" } }, 0),
+    /无效的 SSH 主机/,
+  );
+
+  registry.configure("ext-topbar-parity", { enabled: true, config: { host: "@local" } }, 0);
+  assert.equal((await waitForIdle(registry, "ext-topbar-parity")).state, "idle");
+  assert.ok(notifyCount >= 1, "mount completion should notify Bridge clients");
+
+  // Initial topbar badge is exposed via activeSlots()
+  const slots = registry.activeSlots();
+  assert.equal(slots.topbarPanels.length, 1);
+  assert.equal(slots.topbarPanels[0].badge, "WS 已连");
+  assert.equal(slots.topbarPanels[0].badgeTone, "success");
+
+  // publishBadge validates empty text and delivers SSE event: badge
+  await assert.rejects(
+    () => registry.invoke("ext-topbar-parity", "set-badge", { text: "   " }),
+    /badge\.text/,
+  );
+
+  const handlePlugins = pluginRoutes(registry);
+  const server = http.createServer((req, res) => {
+    void handlePlugins(req, res, new URL(req.url || "/", "http://127.0.0.1"));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const sseChunks = [];
+  const sseReq = http.get(`http://127.0.0.1:${port}/api/plugins/ext-topbar-parity/events`);
+  const sseRes = await new Promise((resolve, reject) => {
+    sseReq.once("response", resolve);
+    sseReq.once("error", reject);
+  });
+  sseRes.setEncoding("utf8");
+  sseRes.on("data", (c) => sseChunks.push(c));
+  for (let i = 0; i < 40 && !sseChunks.join("").includes(": connected"); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  await registry.invoke("ext-topbar-parity", "set-badge", { text: "会议中 · 3条", tone: "accent" });
+  for (let i = 0; i < 50 && !sseChunks.join("").includes("会议中 · 3条"); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.match(sseChunks.join(""), /event: badge\ndata: \{"text":"会议中 · 3条","tone":"accent"\}/);
+  assert.equal(registry.activeSlots().topbarPanels[0].badge, "会议中 · 3条");
+  sseReq.destroy();
+
+  // Disabling clears topbarBadge and slot
+  registry.configure("ext-topbar-parity", { enabled: false, config: { host: "@local" } }, 1);
+  assert.equal(registry.activeSlots().topbarPanels.length, 0);
+});

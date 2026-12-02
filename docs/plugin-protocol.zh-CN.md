@@ -120,7 +120,7 @@ npm run plugin -- list
 | 字段 | 必填 | 校验规则 |
 | --- | --- | --- |
 | `protocolVersion` | 是 | 整数 `1`、`2` 或 `3` |
-| `id` | 是 | 匹配 `/^[a-z][a-z0-9-]{1,63}$/`（2–64 字符），不能与内置插件 ID（`aliyun-dlc`、`git-worktree`、`agent-collab`）冲突 |
+| `id` | 是 | 匹配 `/^[a-z][a-z0-9-]{1,63}$/`（2–64 字符），不能与内置插件 ID（`aliyun-dlc`、`git-worktree`、`agent-collab`、`google-colab`）冲突 |
 | `name`、`version`、`description` | 是 | 非空字符串，单项不超过 `1000` 字符 |
 | `entry` | 是 | 必须以 `.mjs` 结尾，且必须包含在 `files` 列表中 |
 | `files` | 是 | 显式列出 `1–100` 个相对 POSIX 路径（`/` 分隔），仅允许 `.mjs`、`.js`、`.json`、`.md`、`.css`、`.svg`；**不要**把 `scope-plugin.json` 或 `receipt.json` 列入 `files` |
@@ -139,7 +139,7 @@ npm run plugin -- list
 - **体积与数量限制**：最多 `100` 个文件、单文件 `<= 2 MB`、整包 `<= 10 MB`。
 - **禁止符号链接**：安装与校验过程逐层使用 `lstatSync` 检查，拒绝软链接与目录联接（Junction）。
 - **路径黑名单**：拒绝 `node_modules`、`.git`、`.scope`、Windows 保留设备名（`con`/`prn`/`aux`/`nul`/`com1–9`/`lpt1–9`）、大小写冲突路径，以及常见凭据文件名（`auth.json`、`credentials.json`、`secret(s).json`、`token(s).json`、`config.json`）。
-- **导入时不执行 `npm install`**：若需要第三方依赖，请先通过 `esbuild` / `rolldown` 等工具打包进 `.mjs` 文件，或直接使用 Node.js 22 内置模块（`node:child_process`、`node:fs/promises`、`fetch` 等）。
+- **无需 `npm install` 或打包构建**：纯多文件原生 ESM（`.mjs`）外部插件仓库可直接使用 Node.js `>= 22.13` 内置能力（`fetch`、全局 `WebSocket`、`node:zlib`、`node:crypto`、`node:child_process`、`node:fs/promises` 等），无需发 npm 包或构建步骤；仅在依赖第三方 npm 库时才需预先打包进 `.mjs`。
 - **防篡改校验**：安装时生成 SHA-256 `digest` 写入 `receipt.json`，每次挂载前重新比对；若事后直接修改 `.scope/extensions/<id>/` 内文件，插件会拒绝加载并提示重新导入。
 
 ---
@@ -206,6 +206,7 @@ export function apply(ctx) {
 | --- | --- |
 | `ctx.config` | 经清单校验后的配置对象（`Record<string, string>`）；运行时可读取 `"secret"` 字段的真实密钥，而对外 HTTP 接口始终脱敏。用户保存配置后会重新挂载并传入最新配置 |
 | `ctx.dataDir` | Protocol v3+：插件专属持久化目录（`.scope/plugin-data/<id>/`），用于保存会议记录、会话绑定等本地状态 |
+| `ctx.topbarBadge(fn)` | Protocol v3+：注册同步回调返回 `{ text, tone? }`（或 `null`），用于给 `slots.topbarPanel` 提供初始顶栏徽章，可与 `ctx.host.events.publishBadge(...)` 实时推送配合 |
 | `ctx.host` | Protocol v2+：按 `manifest.capabilities` 门控注入的 Bridge 宿主能力 |
 | `ctx.action(id, handler)` | 绑定清单中声明的 `actions[].id`，返回可 JSON 序列化的值。`apply(ctx)` 结束前必须把声明的所有操作全部注册完毕，否则进入 `error` 状态 |
 | `ctx.onDispose(fn)` | 注册清理回调（支持同步/异步），在停用、重载配置或 Bridge 退出时按逆序调用 |
@@ -225,7 +226,8 @@ export function apply(ctx) {
 | 命令 | 作用 |
 | --- | --- |
 | `npm run plugin -- inspect <目录>` | 只读校验清单、文件列表、体积并计算 SHA-256 摘要（不执行插件代码） |
-| `npm run plugin -- add <目录>` | 原子复制到 `.scope/extensions/<id>/`（权限 `0600`）并写入 `receipt.json`（已存在时拒绝覆盖，需先卸载旧版） |
+| `npm run plugin -- add <目录>` | 原子复制到 `.scope/extensions/<id>/`（权限 `0600`）并写入 `receipt.json`（已存在时拒绝覆盖，原地升级请使用 `update`） |
+| `npm run plugin -- update <目录>` | 先完整校验新版本，再将旧版归档至 `.scope/extensions-removed/` 并原子替换 `.scope/extensions/<id>/`，全程保留 `.scope/plugin-data/<id>/settings.json` 与已存密钥 |
 | `npm run plugin -- list` | 列出所有已安装外部插件、清单、摘要及完整性错误 |
 | `npm run plugin -- remove <ID>` | 将代码移至 `.scope/extensions-removed/` 归档，同时保留 `.scope/plugin-data/<id>/settings.json` 配置 |
 
@@ -294,6 +296,7 @@ Protocol v3 面向实时事件流、带凭据接入（例如基于飞书 WebSock
    - 声明 `"events:publish"` 后注入 `ctx.host.events`：
      - `publish(eventName, data)`（每插件有界 100 条环形缓冲，单事件上限 64 KB）
      - `publishPanel(panelPayload)`（直接向已打开的声明式 UI 面板推送最新 `panel/v1` 快照）
+     - `publishBadge({ text, tone? })`（实时更新 `slots.topbarPanel` 的顶栏徽章）
      - `invalidate(detail)`（通知已打开的 `live: true` 面板按当前上下文重新拉取 `slot.action`）
      - `clear()`（清空事件缓冲）
    - 前端通过 `GET /api/plugins/:id/events` 订阅实时流，支持 `Last-Event-ID` / `?since=<seq>` 断线补放与 25 秒心跳（无订阅时零定时器）。插件停用、重载或 Bridge 退出时自动重置缓冲、断开 SSE 连接并阻止旧挂载代继续发事件。
@@ -305,7 +308,8 @@ Protocol v3 面向实时事件流、带凭据接入（例如基于飞书 WebSock
    - `slots.topbarPanel`：在工作台顶栏挂载全局按钮（打开时携带当前选中项目的 `host` 与 `cwd`），适合飞书会议助手等不局限于单一会话的场景。
    - 在 `slots.conversationPanel` 或 `slots.topbarPanel` 声明 `live: true`（需 `protocolVersion: 3` 且声明 `"events:publish"`）后，声明式面板会自动订阅 `/api/plugins/:id/events` 并展示 `LIVE` 状态指示。
    - `panel/v1` 列表项新增可选 `body` 字段，用于自然换行的长文本展示（实时转写、决策依据），与等宽 `code` 块区分。
-   - 外部 v3 插件额外获得 `ctx.dataDir`（指向 `.scope/plugin-data/<id>/`）。
+   - 外部 v3 插件享有与内置插件完全对等的能力：`ctx.dataDir`（`.scope/plugin-data/<id>/`）、`ctx.topbarBadge(fn)`、`ssh-host` 字段允许填写 `@local`，以及可选 `actions[].surface: "slot"`（将仅限面板/表单调用的操作从设置卡片按钮区隐藏）。
+   - 推荐将飞书、Slurm、定制看板等厂商/业务集成维护在**独立外部插件仓库**中，直接以零打包纯 Node.js 22+ ESM 目录形式通过 `scope plugin add <目录>` / `scope plugin update <目录>` 安装和升级，保持主仓库精简。
 
 ### 内置可选插件（默认关闭，在「设置 → 插件」按需启用）
 

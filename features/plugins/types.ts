@@ -114,7 +114,13 @@ export type PluginDescriptor = {
     capabilities?: string[];
     permissions: string[];
     settings: PluginSettingField[];
-    actions: { id: string; label: string; result: string; concurrency?: string }[];
+    actions: {
+      id: string;
+      label: string;
+      result: string;
+      concurrency?: string;
+      surface?: "card" | "slot";
+    }[];
     view?: string;
     slots?: {
       newSession?: Omit<PluginNewSessionSlot, "pluginId" | "pluginName">;

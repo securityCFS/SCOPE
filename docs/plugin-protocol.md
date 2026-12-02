@@ -120,7 +120,7 @@ Every external plugin directory must contain `scope-plugin.json` at its root plu
 | Field | Required | Validation Rule |
 | --- | --- | --- |
 | `protocolVersion` | Yes | Integer `1`, `2`, or `3` |
-| `id` | Yes | Matches `/^[a-z][a-z0-9-]{1,63}$/` (2–64 chars). Cannot collide with built-in IDs (`aliyun-dlc`, `git-worktree`, `agent-collab`) |
+| `id` | Yes | Matches `/^[a-z][a-z0-9-]{1,63}$/` (2–64 chars). Cannot collide with built-in IDs (`aliyun-dlc`, `git-worktree`, `agent-collab`, `google-colab`) |
 | `name`, `version`, `description` | Yes | Non-empty strings, max `1000` chars each |
 | `entry` | Yes | Must end with `.mjs` and appear in `files` |
 | `files` | Yes | Explicit list of `1–100` relative POSIX paths (`/`). Allowed extensions: `.mjs`, `.js`, `.json`, `.md`, `.css`, `.svg`. Must **not** include `scope-plugin.json` or `receipt.json` |
@@ -139,7 +139,7 @@ Every external plugin directory must contain `scope-plugin.json` at its root plu
 - **File size limits**: Max `2 MB` per individual file, `10 MB` total package size, max `100` files.
 - **No symlinks or junctions**: Every directory segment and file is checked via `lstatSync`; symlinks are rejected.
 - **Blocked paths**: Paths containing `node_modules`, `.git`, `.scope`, Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`), case-insensitive duplicates, or common secret filenames (`auth.json`, `credentials.json`, `secret(s).json`, `token(s).json`, `config.json`) are rejected.
-- **Zero `npm install` on import**: Bundle any third-party packages into your `.mjs` entry beforehand (e.g., via `esbuild` or `rolldown`), or use Node.js 22 built-in modules (`node:child_process`, `node:fs/promises`, `fetch`, etc.).
+- **Zero `npm install` or bundler required**: Pure multi-file ESM `.mjs` external plugin repositories work directly with Node.js `>= 22.13` built-ins (`fetch`, global `WebSocket`, `node:zlib`, `node:crypto`, `node:child_process`, `node:fs/promises`, etc.) without npm packaging or build steps. Only bundle beforehand if your plugin needs external third-party npm packages.
 - **Tamper detection**: Modifying files inside `.scope/extensions/<id>/` invalidates `receipt.json`'s SHA-256 `digest` and causes the plugin to refuse loading until re-imported.
 
 ---
@@ -206,6 +206,7 @@ export function apply(ctx) {
 | --- | --- |
 | `ctx.config` | Validated settings object (`Record<string, string>`) matching `manifest.settings` (includes stored plaintext values for `"secret"` fields at runtime while API responses stay redacted). Re-created whenever the user saves new settings. |
 | `ctx.dataDir` | Protocol v3+: plugin-scoped persistent state directory (`.scope/plugin-data/<id>/`) for storing local state such as meeting logs or bindings. |
+| `ctx.topbarBadge(fn)` | Protocol v3+: registers a sync callback returning `{ text, tone? }` (or `null`) to populate the initial `slots.topbarPanel` badge pill on `/api/plugins/slots` alongside live `ctx.host.events.publishBadge(...)` pushes. |
 | `ctx.host` | Protocol v2+: capability-gated Bridge services mounted strictly according to `manifest.capabilities`. |
 | `ctx.action(id, handler)` | Registers `async (input) => jsonValue` for a declared `manifest.actions[].id`. **All** declared actions must be registered before `apply(ctx)` resolves, otherwise the plugin enters `error` state. |
 | `ctx.onDispose(fn)` | Registers a cleanup function (sync or async) called in reverse order on disable, settings reload, or Bridge shutdown. |
@@ -225,7 +226,8 @@ export function apply(ctx) {
 | Command | Effect |
 | --- | --- |
 | `npm run plugin -- inspect <dir>` | Reads manifest & files only (executes zero code); prints manifest, SHA-256 digest, byte size, and trust warning |
-| `npm run plugin -- add <dir>` | Atomically copies validated files (`0600`) and `receipt.json` into `.scope/extensions/<id>/` (refuses overwrite—remove old version first) |
+| `npm run plugin -- add <dir>` | Atomically copies validated files (`0600`) and `receipt.json` into `.scope/extensions/<id>/` (refuses overwrite—use `update` for in-place upgrades) |
+| `npm run plugin -- update <dir>` | Validates a new version first, archives the previous copy into `.scope/extensions-removed/`, atomically installs the new files, and preserves `.scope/plugin-data/<id>/settings.json` (including saved secrets) |
 | `npm run plugin -- list` | Lists all installed external packages, manifests, digests, and integrity errors |
 | `npm run plugin -- remove <id>` | Archives `.scope/extensions/<id>/` to `.scope/extensions-removed/` while keeping `.scope/plugin-data/<id>/settings.json` |
 
@@ -293,6 +295,7 @@ Protocol v3 extends v2 for real-time streaming, credentialed integrations (such 
    - Declaring `"events:publish"` mounts `ctx.host.events`:
      - `publish(eventName, data)` (bounded 100-event ring buffer, max 64 KB per event)
      - `publishPanel(panelPayload)` (pushes a live `panel/v1` snapshot directly to open UI panels)
+     - `publishBadge({ text, tone? })` (pushes a live topbar badge pill update to `slots.topbarPanel`)
      - `invalidate(detail)` (notifies open `live: true` UI panels to refresh via their declared `action`)
      - `clear()` (clears buffered events)
    - Subscribers connect to `GET /api/plugins/:id/events` with automatic `Last-Event-ID` / `?since=<seq>` replay and 25s heartbeats (zero timers when idle). Disabling, reconfiguring, or stopping a plugin resets its event buffer, closes active SSE streams, and blocks stale mount generations from publishing.
@@ -304,7 +307,8 @@ Protocol v3 extends v2 for real-time streaming, credentialed integrations (such 
    - `slots.topbarPanel`: mounts a topbar trigger button visible workspace-wide (passing the active project's `host` and `cwd`), ideal for meeting copilots or global monitors not tied to a single conversation.
    - Setting `live: true` on `slots.conversationPanel` or `slots.topbarPanel` (requires `protocolVersion: 3` and `"events:publish"`) automatically subscribes the declarative `panel/v1` modal to `/api/plugins/:id/events` and renders a live status indicator.
    - `panel/v1` items now accept an optional `body` field for wrapped multi-line prose (transcripts, decision rationale) alongside monospace `code`.
-   - External v3 plugins receive `ctx.dataDir` pointing to `.scope/plugin-data/<id>/`.
+   - External v3 plugins receive `ctx.dataDir` (`.scope/plugin-data/<id>/`), `ctx.topbarBadge(fn)`, `@local` support in `ssh-host` settings, and optional `actions[].surface: "slot"` to keep panel/form-only actions out of the Settings card button strip.
+   - Maintain platform/vendor integrations (e.g., Feishu, Slurm, custom dashboards) in standalone external plugin repositories as pure Node.js 22+ ESM modules without npm bundling, installing/updating via `scope plugin add <dir>` and `scope plugin update <dir>`.
 
 ### Bundled Opt-In Plugins (Disabled by Default in Settings → Plugins)
 
