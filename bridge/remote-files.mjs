@@ -715,7 +715,9 @@ function buildRawHeaders({ name, ext, head, download, status, start, end, size }
     headers["Content-Security-Policy"] =
       safeInlineMime === "image/svg+xml"
         ? "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-        : "default-src 'none'; sandbox";
+        : safeInlineMime.startsWith("video/") || safeInlineMime.startsWith("audio/")
+          ? "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'"
+          : "default-src 'none'; sandbox";
   }
   if (status === 416) {
     headers["Content-Range"] = `bytes */${size}`;
