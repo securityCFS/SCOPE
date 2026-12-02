@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { normalizeCommands } from "./native-commands.mjs";
 
 export function cliConversationRoutes(service, { readJsonBody, jsonResponse, models, commands, defaultAgyProfile = null }) {
   return async (request, response, url) => {
@@ -6,11 +7,33 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
     try {
       response.setHeader("Cache-Control", "no-store");
       if (url.pathname === "/api/cli-conversations/commands" && request.method === "GET") {
-        const {host,provider,cwd} = Object.fromEntries(url.searchParams);
-        const session = provider === "antigravity" && [...service.sessions.values()].find(s => s.host === host && s.cwd === cwd && Array.isArray(s.commands));
-        jsonResponse(response, 200, provider === "antigravity"
-          ? { commands: session?.commands || [], ...(!session ? {notice:"AGY 首轮连接后显示原生命令与技能；也可直接输入已有命令，由原生协议校验。"} : {}) }
-          : {commands: await commands.list(host, provider, cwd, url.searchParams.get("refresh") === "1")});
+        const { host, provider, cwd, sessionId } = Object.fromEntries(url.searchParams);
+        if (provider === "antigravity") {
+          const agySessions = [...service.sessions.values()]
+            .filter(
+              (s) =>
+                s.provider === "antigravity" &&
+                s.host === host &&
+                Array.isArray(s.commands) &&
+                s.commands.length > 0,
+            )
+            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          const matched =
+            (sessionId && agySessions.find((s) => s.sessionId === sessionId)) ||
+            agySessions.find((s) => s.cwd === cwd) ||
+            agySessions[0] ||
+            null;
+          jsonResponse(response, 200, {
+            commands: matched ? normalizeCommands(matched.commands) : [],
+            ...(!matched
+              ? { notice: "AGY 首轮连接后显示原生命令与技能；也可直接输入已有命令，由原生协议校验。" }
+              : {}),
+          });
+        } else {
+          jsonResponse(response, 200, {
+            commands: await commands.list(host, provider, cwd, url.searchParams.get("refresh") === "1"),
+          });
+        }
       } else if (url.pathname === "/api/cli-conversations/models" && request.method === "GET") {
         const host = url.searchParams.get("host");
         const provider = url.searchParams.get("provider");

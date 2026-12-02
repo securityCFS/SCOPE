@@ -43,6 +43,23 @@ last_stream_error = None
 last_rate_limit_rejection = None
 last_system_error = ""
 non_json_stdout = []
+emitted_compact_boundary = False
+LOCAL_CMD_TAG_RE = re.compile(r"<local-command-(stdout|stderr)>([\s\S]*?)</local-command-\1>")
+
+def _format_compact_tokens(val):
+    if not isinstance(val, (int, float)) or val < 0:
+        return ""
+    if val >= 1000:
+        return f"{val / 1000:.1f}k"
+    return str(int(val))
+
+def _turn_has_visible_output():
+    for ev in reversed(state["events"]):
+        if ev.get("kind") == "user":
+            break
+        if ev.get("kind") in ("assistant", "permission", "system_notice"):
+            return True
+    return False
 
 def _stringify(val):
     if isinstance(val, str):
@@ -217,12 +234,13 @@ def send(value):
     child.stdin.flush()
 
 def user(prompt):
-    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error, turn_failed
+    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error, turn_failed, emitted_compact_boundary
     last_assistant_error = None
     last_stream_error = None
     last_rate_limit_rejection = None
     last_system_error = ""
     turn_failed = False
+    emitted_compact_boundary = False
     send({"type": "user", "message": {"role": "user", "content": prompt},
           "parent_tool_use_id": None, "session_id": state.get("sessionId") or ""})
 
@@ -299,7 +317,7 @@ def append_subagent_step(entry, step):
     entry["hasWorkflow"] = True
 
 def frame(value):
-    global initialized, partial, result_value, finished, turn_failed, session_state
+    global initialized, partial, result_value, finished, turn_failed, session_state, emitted_compact_boundary
     global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error
     kind = value.get("type")
     now_ms = int(time.time() * 1000)
@@ -307,9 +325,37 @@ def frame(value):
         state["sessionId"] = value["session_id"]
     if kind == "system":
         subtype = value.get("subtype")
-        if subtype == "init": state["commands"] = [{"name": name} for name in value.get("slash_commands", [])]
+        if subtype == "init":
+            existing_by_name = {
+                c["name"]: c for c in state.get("commands", [])
+                if isinstance(c, dict) and isinstance(c.get("name"), str)
+            }
+            slash_cmds = value.get("slash_commands")
+            if isinstance(slash_cmds, list) and slash_cmds:
+                merged = []
+                seen_names = set()
+                for item in slash_cmds:
+                    cname = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else None)
+                    if not isinstance(cname, str) or not cname or cname in seen_names:
+                        continue
+                    seen_names.add(cname)
+                    merged.append(existing_by_name.get(cname) or (item if isinstance(item, dict) else {"name": cname}))
+                state["commands"] = merged
         task_id = value.get("task_id")
         if subtype == "session_state_changed": session_state = value.get("state")
+        elif subtype == "status":
+            if value.get("status") == "compacting":
+                upsert_notice("compacting", "正在压缩会话上下文…")
+            elif value.get("status") is None:
+                clear_transient_notices({"compacting"})
+        elif subtype == "compact_boundary":
+            clear_transient_notices({"compacting"})
+            meta = value.get("compact_metadata") if isinstance(value.get("compact_metadata"), dict) else {}
+            pre_s = _format_compact_tokens(meta.get("pre_tokens"))
+            post_s = _format_compact_tokens(meta.get("post_tokens"))
+            note = f"上下文已压缩（{pre_s} → {post_s} tokens）" if (pre_s and post_s) else "上下文已压缩"
+            event("permission", text=note)
+            emitted_compact_boundary = True
         elif subtype in ("api_retry", "api_error", "error"):
             err_txt = _stringify(value.get("error") or value.get("cause") or value.get("message") or subtype)
             last_system_error = err_txt
@@ -554,9 +600,23 @@ def frame(value):
                         event("tool", id=block.get("id"), name=block.get("name"), input=tool_input)
                 return
         else:
-            if is_synthetic and not any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content_blocks):
+            is_local_command = bool(
+                value.get("local_command_run")
+                or value.get("local_command_source")
+                or value.get("local_command_outcome")
+            )
+            if is_synthetic and not is_local_command and not any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content_blocks):
                 # Non-error <synthetic> placeholders (e.g. "No response requested.") should not be treated as errors or prose.
                 return
+            if is_local_command:
+                outcome = value.get("local_command_outcome")
+                local_failed = (
+                    (isinstance(outcome, dict) and outcome.get("kind") == "failed")
+                    or "<local-command-stderr>" in str(value.get("local_command_source") or "")
+                )
+                if local_failed and joined_text:
+                    upsert_notice("local_command", joined_text[:2000])
+                    return
             # A healthy assistant frame means any prior transient retry/error recovered.
             last_assistant_error = None
             last_stream_error = None
@@ -637,6 +697,18 @@ def frame(value):
                         entry["lastAction"] = "失败" if is_err else "已完成"
                         entry["updatedAt"] = now_ms
                 event("tool_result", id=tid, text=text_val[-12000:], isError=is_err)
+    elif kind == "user" and not value.get("parent_tool_use_id") and isinstance(value.get("message", {}).get("content"), str):
+        raw_user_text = value["message"]["content"]
+        for stream_kind, body in LOCAL_CMD_TAG_RE.findall(raw_user_text):
+            cleaned = body.strip()
+            if not cleaned:
+                continue
+            if emitted_compact_boundary and stream_kind == "stdout" and cleaned.lower().startswith("compacted"):
+                continue
+            if stream_kind == "stderr":
+                upsert_notice("local_command", cleaned[:2000])
+            elif not (state["events"] and state["events"][-1].get("text") == cleaned[:4000]):
+                event("permission", text=cleaned[:4000])
     elif kind == "result":
         partial = ""
         if cancelling_for_steer and steering_item is not None:
@@ -694,11 +766,15 @@ def frame(value):
                 state["text"] = ""
             turn_failed = True
         else:
+            clear_transient_notices({"compacting"})
             state["text"] = res_text[-120000:]
             state["error"] = None
             state["errorCode"] = None
             state["errorDetail"] = None
             turn_failed = False
+            local_cmd = _stringify(value.get("local_command"))
+            if local_cmd and not res_text and not _turn_has_visible_output():
+                event("permission", text=f"原生命令已完成：/{local_cmd}")
             if denials:
                 code, summary, detail = classify_claude_error(denials=denials)
                 upsert_notice("permission_denial", summary, code=code, detail=detail[:1000])

@@ -378,7 +378,7 @@ export function NativeConversation({
       ? conversation?.agyProfile || entry.profile || ""
       : "";
   const slash = useSlashCommands({provider:entry.provider,host:entry.host,cwd:entry.cwd,sessionId:entry.sessionId,
-    draft,setDraft,disabled:isLocalReadOnly,liveCommands:conversation?.commands,
+    draft,setDraft,disabled:isLocalReadOnly,liveCommands:conversation?.commands?.length ? conversation.commands : undefined,
     onLocal: name => {
       if (name === "stop") { void control("stop"); return; }
       const button = composer.current?.querySelector<HTMLButtonElement>(name === "permissions" ? '.native-permission-control button' : '.native-model-trigger');

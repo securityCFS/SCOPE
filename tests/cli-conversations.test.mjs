@@ -644,3 +644,74 @@ test("PluginEventHub.subscribe disables socket idle timeout and flushes SSE head
   assert.equal(flushed, true);
   hub.closeAll();
 });
+
+test("AGY session commands are never wiped by empty snapshots and commands route prefers non-empty AGY sessions", async (t) => {
+  let pollSnapshot = {
+    status: "running",
+    sessionId: "agy-1",
+    commands: [{ name: "compact", description: "Compact conversation" }],
+    events: [],
+  };
+  const controls = [];
+  const validateCalls = [];
+  const { client } = await service(t, {
+    poll: async () => pollSnapshot,
+    control: async (_task, control) => controls.push(control),
+  });
+  client.commands = {
+    validate: async (_host, _provider, _cwd, prompt, live) => {
+      validateCalls.push({ prompt, live });
+      if (Array.isArray(live) && !live.some((c) => c.name === "compact")) {
+        throw new Error("rejected against empty live catalog");
+      }
+    },
+  };
+
+  // Start AGY session and populate its command catalog from a live poll.
+  const first = await client.send({ host: "test-host", cwd: "/workspace", provider: "antigravity", prompt: "hello" });
+  await client.read(first.key);
+  assert.equal(client.sessions.get(first.key).commands.length, 1);
+
+  // Subsequent poll with empty commands: [] (startup snapshot of a new turn) must NOT wipe existing commands.
+  pollSnapshot = { status: "running", sessionId: "agy-1", commands: [], events: [] };
+  await client.read(first.key);
+  assert.equal(client.sessions.get(first.key).commands.length, 1);
+
+  // Mid-turn queued /compact on an unpopulated AGY session passes live=undefined (delegated to ACP), not [].
+  const second = await client.send({ host: "test-host", cwd: "/other", provider: "antigravity", prompt: "start" });
+  client.sessions.get(second.key).commands = [];
+  await client.control({ key: second.key, action: "message", prompt: "/compact" });
+  assert.equal(validateCalls.at(-1).live, undefined);
+  assert.equal(controls.at(-1).prompt, "/compact");
+
+  // Add a Claude session in /other to verify AGY command lookup never returns Claude's commands.
+  const claudeSess = await client.send({ host: "test-host", cwd: "/other", provider: "claude", prompt: "hi" });
+  client.sessions.get(claudeSess.key).commands = [{ name: "claude-only", description: "Claude command" }];
+
+  // Route GET /api/cli-conversations/commands for AGY in /other skips empty AGY & Claude sessions and falls back to same-host AGY commands.
+  const route = cliConversationRoutes(client, {
+    readJsonBody: async () => ({}),
+    jsonResponse,
+    models: { list: async () => [] },
+    commands: { list: async () => [] },
+  });
+  const server = http.createServer(
+    requestHandler(
+      async (req, res, url) => {
+        if (!(await route(req, res, url))) jsonResponse(res, 404, { error: "not found" });
+      },
+      { host: "127.0.0.1", trustedOrigins: new Set(["http://localhost:3000"]) },
+    ),
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const res = await fetch(
+    `http://127.0.0.1:${port}/api/cli-conversations/commands?host=test-host&provider=antigravity&cwd=${encodeURIComponent("/other")}`,
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.commands.map((c) => c.name), ["compact"]);
+  assert.equal(body.commands[0].kind, "native");
+});

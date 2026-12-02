@@ -132,6 +132,10 @@ export class CliConversations {
     let needsSave = false;
     try {
       for (const session of JSON.parse(await readFile(this.filename, "utf8"))) {
+        if (Array.isArray(session.commands) && session.commands.length === 0) {
+          delete session.commands;
+          needsSave = true;
+        }
         if (compactSessionTurns(session)) needsSave = true;
         this.sessions.set(session.key, session);
       }
@@ -430,7 +434,8 @@ export class CliConversations {
             : normalizeTurnAttachments(body.attachments))
         : [];
       if ((!rawPrompt && !attachments.length) || rawPrompt.length > 60000) throw new Error("请输入消息（不超过 60000 字符）");
-      if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, session.commands);
+      const liveCommands = Array.isArray(session.commands) && session.commands.length > 0 ? session.commands : undefined;
+      if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, liveCommands);
       control.mode = mode;
       control.prompt = renderInstructionWithAttachments(rawPrompt, attachments);
       control.displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
@@ -448,7 +453,8 @@ export class CliConversations {
               : normalizeTurnAttachments(body.attachments))
           : [];
         if ((!rawPrompt && !attachments.length) || rawPrompt.length > 60000) throw new Error("请输入消息（不超过 60000 字符）");
-        if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, session.commands);
+        const liveCommands = Array.isArray(session.commands) && session.commands.length > 0 ? session.commands : undefined;
+        if (rawPrompt) await this.commands?.validate(session.host, session.provider, session.cwd, rawPrompt, liveCommands);
         control.prompt = renderInstructionWithAttachments(rawPrompt, attachments);
         control.displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
       }
@@ -530,7 +536,7 @@ export class CliConversations {
         session.queue = Array.isArray(result.queue) ? result.queue : [];
         session.steering = result.steering || null;
         turn.queue = session.queue;
-        if (Array.isArray(result.commands)) session.commands = result.commands;
+        if (Array.isArray(result.commands) && result.commands.length > 0) session.commands = result.commands;
         if (Array.isArray(result.subagents)) {
           session.subagents = result.subagents;
           turn.subagents = result.subagents;

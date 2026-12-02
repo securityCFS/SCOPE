@@ -23,21 +23,32 @@ export function useSlashCommands({ provider, host, cwd, sessionId, draft, setDra
   const [refresh, setRefresh] = useState(0);
   const key = JSON.stringify([provider,host,cwd,sessionId]);
   const error = failure?.key === `${key}:${refresh}` ? failure.message : "";
+  const activeLive = Array.isArray(liveCommands) && liveCommands.length > 0 ? liveCommands : undefined;
   const querying = /^\/[\w:-]*$/.test(draft);
   const open = !disabled && querying && dismissed !== draft;
   useEffect(() => {
-    if (!open || liveCommands || catalog.key === `${key}:${refresh}`) return;
+    if (!open || activeLive || catalog.key === `${key}:${refresh}`) return;
     const controller = new AbortController();
     const query = new URLSearchParams({host,cwd,provider,sessionId:sessionId || "",refresh:String(refresh > 0 ? 1 : 0)});
     conversationRequest<{commands:Command[];notice?:string}>(`${provider === "codex" ? "/api/session/commands" : "/api/cli-conversations/commands"}?${query}`)
       .then(value => {if (!controller.signal.aborted) setCatalog({key:`${key}:${refresh}`,items:value.commands,notice:value.notice});})
       .catch(cause => {if (!controller.signal.aborted) setFailure({key:`${key}:${refresh}`,message:cause.message});});
     return () => controller.abort();
-  }, [open,key,refresh,provider,host,cwd,sessionId,liveCommands,catalog.key]);
-  const native = liveCommands || (catalog.key === `${key}:${refresh}` ? catalog.items : []);
+  }, [open,key,refresh,provider,host,cwd,sessionId,activeLive,catalog.key]);
+  const native = activeLive || (catalog.key === `${key}:${refresh}` ? catalog.items : []);
   const entries = [...local, ...(provider === "codex" ? [{name:"compact",description:"压缩当前会话上下文",kind:"local"}] : []),
     ...native.filter(c => !local.some(item => item.name === c.name))];
-  const filtered = entries.filter(c => c.name.toLowerCase().includes(draft.slice(1).toLowerCase()));
+  const queryText = draft.slice(1).toLowerCase();
+  const filtered = entries
+    .filter(c => c.name.toLowerCase().includes(queryText))
+    .sort((a, b) => {
+      if (!queryText) return 0;
+      const rank = (name: string) => {
+        const lower = name.toLowerCase();
+        return lower === queryText ? 0 : lower.startsWith(queryText) ? 1 : 2;
+      };
+      return rank(a.name) - rank(b.name);
+    });
   const active = Math.min(selected, Math.max(0,filtered.length - 1));
   useEffect(() => { if (open) document.getElementById(`${id}-${active}`)?.scrollIntoView({block:"nearest"}); },[active,id,open]);
   function choose(command:Command) {
@@ -61,7 +72,7 @@ export function useSlashCommands({ provider, host, cwd, sessionId, draft, setDra
   }
   const panel = open && <section className="scope-commands" aria-label="可用命令">
     <header><span>{provider === "antigravity" ? "Antigravity" : provider === "claude" ? "Claude" : "Codex"} · 命令与技能</span>
-      {!liveCommands && <button type="button" onClick={() => setRefresh(v => v+1)}>刷新</button>}</header>
+      {!activeLive && <button type="button" onClick={() => setRefresh(v => v+1)}>刷新</button>}</header>
     <div role="listbox" id={id} aria-label="命令列表">
       {filtered.map((command,index) => <button type="button" role="option" aria-selected={active===index} key={command.name} id={`${id}-${index}`}
         onMouseEnter={() => setSelected(index)} onClick={() => choose(command)}>
@@ -71,8 +82,8 @@ export function useSlashCommands({ provider, host, cwd, sessionId, draft, setDra
       {!filtered.length && <p className="scope-command-note">没有匹配的网页命令。终端专用命令请在终端使用。</p>}
     </div>
     {error && <p className="scope-command-note" role="alert">{error}</p>}
-    {!liveCommands && catalog.key === `${key}:${refresh}` && catalog.notice && <p className="scope-command-note">{catalog.notice}</p>}
-    {!liveCommands && catalog.key !== `${key}:${refresh}` && !error && <p className="scope-command-note">正在读取远端命令…</p>}
+    {!activeLive && catalog.key === `${key}:${refresh}` && catalog.notice && <p className="scope-command-note">{catalog.notice}</p>}
+    {!activeLive && catalog.key !== `${key}:${refresh}` && !error && <p className="scope-command-note">正在读取远端命令…</p>}
     <footer>↑ ↓ 选择 · Enter 填入 · Esc 关闭</footer>
   </section>;
   return {panel,onKeyDown,handleLocal, inputProps: {"aria-controls":open?id:undefined,"aria-expanded":open,"aria-autocomplete":"list" as const,"aria-activedescendant":open&&filtered.length?`${id}-${active}`:undefined}};

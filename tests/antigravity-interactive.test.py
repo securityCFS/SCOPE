@@ -14,8 +14,11 @@ providers = base_path.parents[1] / "bridge/providers"
 forms = (providers / "acp-forms.py").read_text()
 base.SOURCE = "import types,sys\nm=types.ModuleType('scope_acp_forms')\nexec(" + repr(forms) + ",m.__dict__)\nsys.modules[m.__name__]=m\n" + (providers / "antigravity-interactive.py").read_text()
 base.FAKE = r'''#!/usr/bin/env python3
-import json, sys
-def emit(value): print(json.dumps(dict(jsonrpc='2.0',**value)),flush=True)
+import json, os, sys, threading, time
+out_lock = threading.Lock()
+def emit(value):
+ with out_lock:
+  print(json.dumps(dict(jsonrpc='2.0',**value)),flush=True)
 def answer(i,result):emit(dict(id=i,result=result))
 turn=0
 for line in sys.stdin:
@@ -24,9 +27,18 @@ for line in sys.stdin:
   assert p['clientCapabilities']['elicitation']=={'form':{}}
   answer(v['id'],{'protocolVersion':1})
  elif method in ('session/new','session/load'):answer(v['id'],{'sessionId':'test-session'})
- elif method in ('session/set_model','session/set_mode','session/set_config_option'):answer(v['id'],{})
+ elif method in ('session/set_model','session/set_mode','session/set_config_option'):
+  answer(v['id'],{})
+  if method=='session/set_mode' and os.environ.get('FAKE_ACP_DELAY_COMMANDS'):
+   delay=float(os.environ['FAKE_ACP_DELAY_COMMANDS'])
+   def send_cmds():
+    time.sleep(delay)
+    emit(dict(method='session/update',params={'sessionId':'test-session','update':{'sessionUpdate':'available_commands_update','availableCommands':[{'name':'compact','description':'Compact history'},{'name':'plan','description':'Plan carefully'}]}}))
+   threading.Thread(target=send_cmds,daemon=True).start()
  elif method=='session/prompt':
   turn+=1;prompt_id=v['id'];text=p['prompt'][0]['text']
+  if text=='/compact':
+   answer(prompt_id,{'stopReason':'end_turn'});continue
   if text=='stop-test':continue
   if text=='steer-hold-test':continue
   if text=='thought-plan-subagent-test':
@@ -142,5 +154,25 @@ class AcpTest(unittest.TestCase):
         self.assertEqual(sub["role"], "Code Reviewer")
         self.assertEqual(sub["agentId"], "child-agy-99")
         self.assertTrue(sub.get("hasWorkflow"))
+
+    def test_slash_command_waits_for_delayed_available_commands_update(self):
+        self.env["FAKE_ACP_DELAY_COMMANDS"] = "0.08"
+        self.start("/compact")
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertEqual([c["name"] for c in done.get("commands", [])], ["compact", "plan"])
+        self.assertTrue(any(e["kind"] == "permission" and "/compact" in e.get("text", "") for e in done["events"]))
+
+    def test_unknown_slash_command_rejected_after_delayed_catalog_arrives(self):
+        self.env["FAKE_ACP_DELAY_COMMANDS"] = "0.06"
+        self.start("/not-in-catalog")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertIn("不在当前 AGY ACP 命令目录中", done.get("error", ""))
+        self.assertEqual([c["name"] for c in done.get("commands", [])], ["compact", "plan"])
+
+    def test_slash_command_timeout_fallback_without_catalog_update(self):
+        self.env["SCOPE_ACP_COMMANDS_WAIT_SEC"] = "0.15"
+        self.start("/compact")
+        done = self.wait(lambda v: v["status"] == "completed")
+        self.assertTrue(any(e["kind"] == "permission" and "/compact" in e.get("text", "") for e in done["events"]))
 
 if __name__ == "__main__": unittest.main()
