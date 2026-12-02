@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { LOCAL_HOST } from "../lib/execution-host.js";
+import { localDirectories } from "./local/directories.mjs";
 
 const DIRECTORY_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT_BYTES = 2_000_000;
@@ -65,6 +67,19 @@ export function listRemoteDirectories({
 } = {}) {
   const alias = String(host || "").trim();
   const remotePath = String(requestedPath || "/").trim();
+  if (alias === LOCAL_HOST) {
+    return localDirectories(
+      { path: remotePath === "/" && process.platform === "win32" ? os.homedir() : remotePath },
+      false,
+      os.homedir(),
+    ).then((listing) => ({
+      host: LOCAL_HOST,
+      cwd: listing.cwd,
+      parent: listing.parent,
+      directories: listing.directories,
+      truncated: Boolean(listing.truncated),
+    }));
+  }
   if (!alias || !/^[a-zA-Z0-9_.:@-]+$/.test(alias)) {
     return Promise.reject(new Error("SSH 主机名无效"));
   }

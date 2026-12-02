@@ -2497,12 +2497,32 @@ export function createPrivateGateway({
       );
       return;
     }
+    const isUiMediaOrDirApi =
+      requestUrl.pathname === "/scope-video-api" ||
+      requestUrl.pathname === "/scope-image-api" ||
+      requestUrl.pathname === "/scope-directory-api";
+    if (isUiMediaOrDirApi) {
+      const fetchSite = String(request.headers["sec-fetch-site"] || "").toLowerCase();
+      const origin = request.headers.origin;
+      let originOk = fetchSite !== "cross-site";
+      if (originOk && origin) {
+        try {
+          originOk = new URL(origin).host === request.headers.host;
+        } catch {
+          originOk = false;
+        }
+      }
+      if (!originOk) {
+        sendJson(response, 403, { error: "Forbidden" });
+        return;
+      }
+    }
     proxyRequest(
       request,
       response,
       ui,
       `${requestUrl.pathname}${requestUrl.search}`,
-      false,
+      isUiMediaOrDirApi,
       auth.refreshCookie,
     );
   };

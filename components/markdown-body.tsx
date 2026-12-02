@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { isVideoSource } from "../lib/markdown-images.js";
+import { openRemoteFilePreview, parentDirOfPath } from "../lib/file-preview.js";
 import { markdownUrlTransform } from "../lib/markdown-url.js";
 import { normalizeLatexDelimiters, normalizeMarkdownMedia } from "../lib/markdown-math.js";
 import { remoteFileTargetFromMarkdownHref } from "../lib/remote-links.js";
@@ -29,10 +30,28 @@ export function MarkdownVideo({ src, label }: { src: string; label?: ReactNode }
   const { tr } = useLocale();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const videoParams = src.startsWith("/scope-video-api?") ? new URLSearchParams(src.split("?")[1]) : null;
+  const videoHost = videoParams?.get("host") || "";
+  const videoPath = videoParams?.get("path") || "";
+  const videoSrc = retry && src.startsWith("/scope-video-api?") ? `${src}&retry=${retry}` : src;
   return <span className="markdown-video">
-    <video key={retry} src={src} controls preload="metadata" playsInline onError={() => setFailed(true)} aria-label={tr("视频预览", "Video preview")} />
+    <video key={retry} src={videoSrc} controls preload="metadata" playsInline onError={() => setFailed(true)} aria-label={tr("视频预览", "Video preview")} />
     <span className="markdown-video-caption"><a href={src} target="_blank" rel="noreferrer">{label || tr("打开视频", "Open video")}</a>
       {failed && <button type="button" onClick={() => { setFailed(false); setRetry((count) => count + 1); }}>{tr("加载失败或编码不受支持 · 重试", "Playback failed · Retry")}</button>}
+      {videoHost && videoPath && (
+        <button
+          type="button"
+          onClick={() =>
+            openRemoteFilePreview({
+              host: videoHost,
+              cwd: parentDirOfPath(videoPath),
+              path: videoPath,
+            })
+          }
+        >
+          {tr("文件预览 / 下载", "Inspect / Download")}
+        </button>
+      )}
     </span>
   </span>;
 }

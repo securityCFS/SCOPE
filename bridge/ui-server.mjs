@@ -80,10 +80,11 @@ async function assetResponse(clientDir, request) {
   return new Response(body, { status: 200, headers });
 }
 
-function webRequest(request, host) {
+function webRequest(request, host, signal) {
   const init = {
     method: request.method,
     headers: request.headers,
+    ...(signal ? { signal } : {}),
   };
   if (!["GET", "HEAD"].includes(request.method || "GET")) {
     init.body = Readable.toWeb(request);
@@ -151,8 +152,16 @@ export async function startProductionUiServer({
     throw error;
   }
   const server = createServer(async (request, response) => {
+    const abortController = new AbortController();
+    response.once("close", () => {
+      if (!response.writableEnded) abortController.abort();
+    });
     try {
-      const incoming = webRequest(request, request.headers.host || `${host}:${port}`);
+      const incoming = webRequest(
+        request,
+        request.headers.host || `${host}:${port}`,
+        abortController.signal,
+      );
       const incomingUrl = new URL(incoming.url);
       if (incomingUrl.pathname === "/scope-video-api") {
         await sendWebResponse(await remoteVideoResponse(incoming), response);
