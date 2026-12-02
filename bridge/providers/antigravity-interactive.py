@@ -26,6 +26,9 @@ steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
 saw_acp_thought, seen_brain_thoughts, turn_started_at = False, set(), time.time()
 preexisting_cids, baseline_captured = set(), False
+commands_received, deferred_prompt, deferred_prompt_deadline = False, None, 0.0
+COMMANDS_WAIT_TIMEOUT_SEC = float(os.environ.get("SCOPE_ACP_COMMANDS_WAIT_SEC", "5.0"))
+SLASH_CMD_RE = re.compile(r"^/([\w:-]+)(?:\s|$)")
 CREATED_SUBAGENT_RE = re.compile(r'Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"')
 SENDER_RE = re.compile(r'sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})')
 PATH_ARG_KEYS = {"Path", "AbsolutePath", "TargetFile", "file_path", "path", "DirectoryPath", "SearchPath"}
@@ -65,6 +68,25 @@ def _clean_arg(value):
             pass
         return text[1:-1].strip()
     return text
+
+def _extract_conversation_id(content):
+    if isinstance(content, str):
+        m = re.search(r'"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"', content)
+        return m.group(1) if m else ""
+    if isinstance(content, dict):
+        cid = content.get("conversationId")
+        if isinstance(cid, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", cid):
+            return cid
+        for v in content.values():
+            found = _extract_conversation_id(v)
+            if found:
+                return found
+    elif isinstance(content, list):
+        for elem in content:
+            found = _extract_conversation_id(elem)
+            if found:
+                return found
+    return ""
 
 def _agy_home():
     profile = str(config.get("agyProfile") or "").strip()
@@ -291,11 +313,22 @@ def prompt(text):
     global finished, active_prompt, turn_started_at
     finished = False
     turn_started_at = time.time()
-    name = re.match(r"^/([\w:-]+)(?:\s|$)", text.strip())
-    if name and not any(c.get("name") == name[1] for c in state["commands"]):
+    name = SLASH_CMD_RE.match(text.strip())
+    if name and commands_received and not any(c.get("name") == name[1] for c in state["commands"]):
         raise ValueError("/" + name[1] + " 不在当前 AGY ACP 命令目录中；请在原终端执行")
     active_prompt = text
     call("session/prompt", {"sessionId": state["sessionId"], "prompt": [{"type": "text", "text": text}]}, "prompt")
+
+def flush_deferred_prompt():
+    global ready, deferred_prompt, deferred_prompt_deadline
+    if deferred_prompt is None or stopping:
+        return False
+    pending_text = deferred_prompt
+    deferred_prompt = None
+    deferred_prompt_deadline = 0.0
+    ready = True
+    prompt(pending_text)
+    return True
 
 def dispatch_queued_item(item, delivery="queued"):
     emit("user", text=item["display"], controlId=item["id"], delivery=delivery, queued=(delivery == "queued"), steered=(delivery == "steer"))
@@ -325,15 +358,21 @@ def begin_steer(item):
         state["status"] = "running"
 
 def next_setting():
-    global ready
+    global ready, deferred_prompt, deferred_prompt_deadline
     if settings:
         method, values = settings.pop(0)
         call(method, {"sessionId": state["sessionId"], **values}, "setting")
+    elif SLASH_CMD_RE.match(config["prompt"].strip()) and not commands_received:
+        # AGY ACP emits available_commands_update asynchronously shortly after
+        # session/load or session/new + session/set_mode complete; wait briefly so
+        # native slash commands (e.g. /compact) validate against the real catalog.
+        deferred_prompt = config["prompt"]
+        deferred_prompt_deadline = time.monotonic() + max(0.05, COMMANDS_WAIT_TIMEOUT_SEC)
     else:
         ready = True; prompt(config["prompt"])
 
 def frame(value):
-    global finished, settings, saw_acp_thought
+    global finished, settings, saw_acp_thought, commands_received
     if "method" in value:
         method, params = value["method"], value.get("params", {})
         if "id" in value:
@@ -358,7 +397,10 @@ def frame(value):
             else:
                 send({"id": value["id"], "error": {"code": -32601, "message": "Client method not supported"}}); return
             state["status"] = "waiting_permission"
-        elif method == "session/update" and params.get("sessionId") == state["sessionId"]:
+        elif method == "session/update" and (
+            params.get("sessionId") == state["sessionId"]
+            or (not state["sessionId"] and params.get("update", {}).get("sessionUpdate") == "available_commands_update")
+        ):
             update = params.get("update", {}); kind = update.get("sessionUpdate")
             if kind == "agent_message_chunk" and ready:
                 text = update.get("content", {}).get("text", "")
@@ -409,7 +451,8 @@ def frame(value):
                 title_base = title_norm[4:].strip() if title_norm.startswith("Run ") else title_norm
                 is_spawn_call = bool(
                     tid and (
-                        title_base == "invoke_subagent"
+                        tid in pending_spawns
+                        or title_base == "invoke_subagent"
                         or ("Role" in raw_in and "TypeName" in raw_in)
                         or (raw_in.get("action") == "add" and ("brief" in raw_in or "tasks" in raw_in))
                     )
@@ -428,9 +471,9 @@ def frame(value):
 
                     cid = item.get("childId") or ""
                     if not cid and "content" in update:
-                        cm = re.search(r'"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"', json.dumps(update["content"]))
-                        if cm:
-                            cid = cm.group(1)
+                        found_cid = _extract_conversation_id(update["content"])
+                        if found_cid:
+                            cid = found_cid
                             item["childId"] = cid
 
                     if cid:
@@ -462,7 +505,10 @@ def frame(value):
                         pending_spawns.pop(tid, None)
                 if len(json.dumps(item["input"])) > 60000:
                     item["input"] = {"preview": json.dumps(item["input"], ensure_ascii=False)[:60000], "truncated": True}
-            elif kind == "available_commands_update": state["commands"] = update.get("availableCommands", [])
+            elif kind == "available_commands_update":
+                state["commands"] = update.get("availableCommands", [])
+                commands_received = True
+                flush_deferred_prompt()
         return
     phase = requests.pop(value.get("id"), None)
     if not phase: return
@@ -492,8 +538,8 @@ def frame(value):
         else:
             if result.get("stopReason") in ("refusal", "max_tokens", "max_turn_requests"):
                 state["error"] = "AGY 未完成本轮: " + result["stopReason"]
-            if active_prompt.startswith("/") and result.get("stopReason") == "end_turn":
-                emit("permission", text="原生命令已完成：" + active_prompt.split()[0])
+            if active_prompt.strip().startswith("/") and result.get("stopReason") == "end_turn":
+                emit("permission", text="原生命令已完成：" + active_prompt.strip().split()[0])
         finished = True
 
 args = [config["executable"], "acp"]
@@ -515,6 +561,8 @@ try:
                     try: value = json.loads(line)
                     except ValueError: continue
                     frame(value)
+            if deferred_prompt is not None and not stopping and time.monotonic() >= deferred_prompt_deadline:
+                flush_deferred_prompt()
             fcntl.flock(mutex, fcntl.LOCK_EX)
             try:
                 incoming = [(p, json.loads(p.read_text())) for p in controls.glob("*.json") if p.name not in seen]
@@ -576,10 +624,14 @@ try:
                             state["status"] = "waiting_permission" if pending else "running"
                         elif action == "stop":
                             stopping = time.monotonic(); queue.clear(); steering_item = None; cancelling_for_steer = False
+                            deferred_prompt = None; deferred_prompt_deadline = 0.0
                             for request in pending.values():
                                 send({"id": request["rpcId"], "result": {"action": "cancel"} if request["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
                             pending.clear()
-                            send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+                            if state["sessionId"]:
+                                send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+                            if not ready:
+                                finished = True
                             state["status"] = "stopping"
                         else: raise ValueError("未知操作")
                         state["controlResults"].append({"id": control["id"], "status": "accepted"})

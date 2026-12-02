@@ -25,7 +25,10 @@ background = False
 for line in sys.stdin:
     value = json.loads(line)
     if value.get("request", {}).get("subtype") == "initialize":
-        emit({"type":"control_response", "response":{"request_id":"scope-init", "subtype":"success", "response":{}}})
+        emit({"type":"control_response", "response":{"request_id":"scope-init", "subtype":"success", "response":{"commands":[
+            {"name":"compact", "description":"Free up context by summarizing", "argumentHint":"[instructions]"},
+            {"name":"context", "description":"Visualize current context usage", "argumentHint":""},
+        ]}}})
     elif value.get("request", {}).get("subtype") == "interrupt":
         rid = value.get("request_id", "")
         emit({"type":"control_response", "response":{"request_id": rid, "subtype":"success", "response":{}}})
@@ -55,6 +58,21 @@ for line in sys.stdin:
         elif prompt == "plain-403-exit-test":
             print("<html><title>Attention Required! | Cloudflare</title></html>", flush=True)
             sys.exit(1)
+        elif prompt == "/compact":
+            emit({"type": "system", "subtype": "init", "session_id": "native-cmd", "slash_commands": ["compact", "context", "extra-skill"]})
+            emit({"type": "system", "subtype": "status", "status": "compacting", "session_id": "native-cmd"})
+            emit({"type": "system", "subtype": "status", "status": None, "compact_result": "success", "session_id": "native-cmd"})
+            emit({"type": "system", "subtype": "compact_boundary", "session_id": "native-cmd", "compact_metadata": {"trigger": "manual", "pre_tokens": 27036, "post_tokens": 7153}})
+            emit({"type": "user", "session_id": "native-cmd", "isReplay": True, "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}})
+            emit({"type": "result", "session_id": "native-cmd", "subtype": "success", "is_error": False, "result": "", "local_command": "compact"})
+        elif prompt == "/compact empty":
+            emit({"type": "system", "subtype": "init", "session_id": "native-cmd", "slash_commands": ["compact", "context"]})
+            emit({"type": "assistant", "session_id": "native-cmd", "local_command_source": "<local-command-stderr>Error: No messages to compact</local-command-stderr>", "local_command_run": {"command": "compact", "args": ""}, "local_command_outcome": {"kind": "failed"}, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "Error: No messages to compact"}]}})
+            emit({"type": "result", "session_id": "native-cmd", "subtype": "success", "is_error": False, "result": "", "local_command": "compact"})
+        elif prompt == "/context":
+            emit({"type": "system", "subtype": "init", "session_id": "native-cmd", "slash_commands": ["compact", "context"]})
+            emit({"type": "assistant", "session_id": "native-cmd", "local_command_source": "<local-command-stdout>## Context Usage</local-command-stdout>", "local_command_run": {"command": "context", "args": ""}, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "## Context Usage\n\nTokens: 15.5k / 400k"}]}})
+            emit({"type": "result", "session_id": "native-cmd", "subtype": "success", "is_error": False, "result": "## Context Usage\n\nTokens: 15.5k / 400k", "local_command": "context"})
         elif turn == 1:
             if prompt == "question-test":
                 emit({"type":"control_request", "request_id":"question-1", "request":{"subtype":"can_use_tool", "tool_name":"AskUserQuestion", "input":{"questions":[{"question":"Colors?", "multiSelect":True, "options":[{"label":"Red"},{"label":"Green"}]}]}}})
@@ -277,6 +295,32 @@ class InteractiveTest(unittest.TestCase):
         done = self.wait(lambda v: v["status"] == "completed")
         self.assertEqual(done["text"], "steer-direct")
         self.assertEqual(done.get("error"), None)
+        self.worker.wait(timeout=3)
+
+    def test_native_compact_preserves_command_metadata_and_surfaces_boundary(self):
+        self.start("/compact")
+        done = self.wait(lambda v: v["status"] == "completed")
+        by_name = {c["name"]: c for c in done.get("commands", [])}
+        self.assertEqual(by_name["compact"]["description"], "Free up context by summarizing")
+        self.assertEqual(by_name["compact"]["argumentHint"], "[instructions]")
+        self.assertIn("extra-skill", by_name)
+        notes = [e["text"] for e in done["events"] if e["kind"] == "permission"]
+        self.assertEqual(notes, ["上下文已压缩（27.0k → 7.2k tokens）"])
+        self.assertFalse(any(e.get("subtype") == "compacting" for e in done["events"]))
+        self.worker.wait(timeout=3)
+
+    def test_native_local_command_error_and_markdown_output_are_not_dropped(self):
+        self.start("/compact empty")
+        done = self.wait(lambda v: v["status"] == "completed")
+        notices = [e["text"] for e in done["events"] if e["kind"] == "system_notice"]
+        self.assertTrue(any("No messages to compact" in t for t in notices))
+        self.worker.wait(timeout=3)
+
+    def test_native_context_synthetic_markdown_renders_as_assistant(self):
+        self.start("/context")
+        done = self.wait(lambda v: v["status"] == "completed")
+        asst = [e["text"] for e in done["events"] if e["kind"] == "assistant"]
+        self.assertTrue(any("Context Usage" in t for t in asst))
         self.worker.wait(timeout=3)
 
 if __name__ == "__main__": unittest.main()
