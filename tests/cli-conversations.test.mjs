@@ -1,9 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CliConversations } from "../bridge/providers/conversations.mjs";
+import {
+  CliConversations,
+  MAX_STORED_TURNS,
+  compactSessionTurns,
+} from "../bridge/providers/conversations.mjs";
+import { cliConversationRoutes } from "../bridge/providers/conversation-routes.mjs";
+import { jsonResponse, requestHandler } from "../bridge/http.mjs";
+import { PluginEventHub } from "../bridge/plugins/event-hub.mjs";
 import { agyProfileEnvPrefix, normalizeAgyProfile } from "../bridge/providers/native-models.mjs";
 import { createHostCommand } from "../bridge/transport/host-command.mjs";
 
@@ -476,4 +485,162 @@ test("CliConversations deduplicates concurrent sends, control retries, and send-
   assert.equal(controlCalls, 1);
   assert.equal(c1.controlId, ctrlId);
   assert.equal(c2.controlId, ctrlId);
+});
+
+test("compactSessionTurns and CliConversations.load shrink bloated multi-turn payloads while preserving follow-up user events", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "scope-compact-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const filename = path.join(dir, "sessions.json");
+
+  const hugeInput = { content: "A".repeat(60_000) };
+  const bloatedTurns = Array.from({ length: 30 }, (_, idx) => ({
+    id: `turn-${idx}`,
+    prompt: `prompt ${idx}`,
+    text: `reply ${idx}`,
+    status: idx === 29 ? "running" : "completed",
+    createdAt: 1_700_000_000_000 + idx * 1000,
+    events: [
+      { kind: "tool", at: idx, name: "File", input: hugeInput },
+      { kind: "user", at: idx + 1, text: `follow-up ${idx}` },
+      { kind: "thinking", at: idx + 2, text: "B".repeat(30_000) },
+    ],
+  }));
+
+  await writeFile(
+    filename,
+    JSON.stringify([
+      {
+        key: '["@local","antigravity","bloated-session"]',
+        host: "@local",
+        cwd: "/work",
+        provider: "antigravity",
+        sessionId: "bloated-session",
+        title: "Bloated",
+        status: "running",
+        updatedAt: Date.now(),
+        turns: bloatedTurns,
+      },
+    ]),
+    "utf8",
+  );
+
+  const client = await new CliConversations({
+    filename,
+    hosts: () => [{ alias: "@local", reachable: true }],
+    settings: () => ({ executable: "agy" }),
+    catalog: { get: () => null, refresh: async () => {} },
+    adapter: { launch: async () => {}, poll: async () => ({ status: "running", events: [] }) },
+    allowLocal: true,
+  }).load();
+
+  const view = client.view(client.sessions.get('["@local","antigravity","bloated-session"]'));
+  assert.equal(view.turns.length, MAX_STORED_TURNS);
+  // Older completed turns (before last 2) strip bulky tool/thinking events but retain user follow-ups
+  assert.deepEqual(
+    view.turns[0].events.map((e) => e.kind),
+    ["user"],
+  );
+  // Latest active turn retains events with truncated oversized input
+  const latestTool = view.turns.at(-1).events.find((e) => e.kind === "tool");
+  assert.equal(latestTool.input.truncated, true);
+  assert.ok(latestTool.input.preview.length <= 16_000);
+  // Overall serialized payload drops from >2.5 MB to well under 150 KB
+  assert.ok(Buffer.byteLength(JSON.stringify(view), "utf8") < 150_000);
+  assert.equal(compactSessionTurns(view), false);
+});
+
+test("cliConversationRoutes supports ETag 304 and jsonResponse gzips large payloads", async (t) => {
+  const { client } = await service(t, {
+    poll: async () => ({
+      status: "running",
+      sessionId: "native-id",
+      events: [{ kind: "assistant", at: 1, text: "x".repeat(12_000) }],
+    }),
+  });
+  const sent = await client.send({
+    host: "test-host",
+    cwd: "/workspace",
+    provider: "claude",
+    prompt: "hello",
+  });
+  await client.read(sent.key);
+
+  const route = cliConversationRoutes(client, {
+    readJsonBody: async () => ({}),
+    jsonResponse,
+    models: { list: async () => [] },
+    commands: { list: async () => [] },
+  });
+  const server = http.createServer(
+    requestHandler(
+      async (req, res, url) => {
+        if (!(await route(req, res, url))) jsonResponse(res, 404, { error: "not found" });
+      },
+      { host: "127.0.0.1", trustedOrigins: new Set(["http://localhost:3000"]) },
+    ),
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  // Raw http.request so we can inspect Content-Encoding: gzip and ETag directly
+  const get = (headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: `/api/cli-conversations?key=${encodeURIComponent(sent.key)}`,
+          method: "GET",
+          headers,
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () =>
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+  const first = await get({ "Accept-Encoding": "gzip", Origin: "http://localhost:3000" });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers["content-encoding"], "gzip");
+  assert.match(first.headers["vary"] || "", /Accept-Encoding/i);
+  assert.match(first.headers["access-control-expose-headers"] || "", /ETag/);
+  const etag = first.headers.etag;
+  assert.ok(etag);
+  const decoded = JSON.parse(gunzipSync(first.body).toString("utf8"));
+  assert.equal(decoded.key, sent.key);
+  assert.ok(first.body.length < 1000, "gzipped 12KB repetitive JSON should be tiny");
+
+  const second = await get({ "Accept-Encoding": "gzip", "If-None-Match": etag });
+  assert.equal(second.status, 304);
+  assert.equal(second.body.length, 0);
+});
+
+test("PluginEventHub.subscribe disables socket idle timeout and flushes SSE headers", () => {
+  const hub = new PluginEventHub({ heartbeatMs: 0 });
+  let reqTimeout = -1;
+  let resTimeout = -1;
+  let flushed = false;
+  const req = { socket: { setTimeout: (ms) => { reqTimeout = ms; } }, once() {}, off() {} };
+  const res = {
+    socket: { setTimeout: (ms) => { resTimeout = ms; } },
+    writeHead() {},
+    flushHeaders() { flushed = true; },
+    write() {},
+    once() {},
+    off() {},
+    writableEnded: false,
+    destroyed: false,
+  };
+  hub.subscribe("demo", req, res);
+  assert.equal(reqTimeout, 0);
+  assert.equal(resTimeout, 0);
+  assert.equal(flushed, true);
+  hub.closeAll();
 });

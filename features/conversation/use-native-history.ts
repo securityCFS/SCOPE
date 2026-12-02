@@ -1,7 +1,12 @@
 "use client";
 import type { SubagentWorkflowStep } from "@/components/subagent-workflow-drawer";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { conversationRequest, type CatalogEntry } from "./use-session-catalog";
+import {
+  conversationRequest,
+  formatNetworkError,
+  isTransientNetworkError,
+  type CatalogEntry,
+} from "./use-session-catalog";
 
 export type ExternalLockInfo = {
   locked: boolean;
@@ -98,35 +103,58 @@ export function useNativeHistory(
   const [history, setHistory] = useState<NativeHistory | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const requestState = useRef({ generation: 0 });
+  const historyRef = useRef<NativeHistory | null>(null);
+  const requestState = useRef<{
+    generation: number;
+    controller: AbortController | null;
+    failures: number;
+  }>({ generation: 0, controller: null, failures: 0 });
   const read = useCallback(
     (before?: number, version?: string) => {
       if (!key) return Promise.resolve();
       const state = requestState.current;
+      state.controller?.abort();
+      const controller = new AbortController();
+      state.controller = controller;
       const request = ++state.generation;
       const url = `/api/session-catalog/dialogue?key=${encodeURIComponent(key)}${before === undefined ? "" : `&before=${before}&version=${encodeURIComponent(version || "")}`}`;
-      return conversationRequest<NativeHistory>(url)
+      return conversationRequest<NativeHistory>(url, undefined, {
+        signal: controller.signal,
+        retries: 1,
+      })
         .then((value) => {
-          if (request !== state.generation) return;
-          setHistory((previous) =>
-            before !== undefined &&
-            previous &&
-            !value.reset &&
-            previous.version === value.version
-              ? {
-                  ...value,
-                  limited: previous.limited || value.limited,
-                  messages: [...value.messages, ...previous.messages],
-                }
-              : value,
-          );
+          if (request !== state.generation || controller.signal.aborted) return;
+          state.failures = 0;
+          setHistory((previous) => {
+            const next =
+              before !== undefined &&
+              previous &&
+              !value.reset &&
+              previous.version === value.version
+                ? {
+                    ...value,
+                    limited: previous.limited || value.limited,
+                    messages: [...value.messages, ...previous.messages],
+                  }
+                : value;
+            historyRef.current = next;
+            return next;
+          });
           setError("");
         })
         .catch((cause) => {
-          if (request === state.generation) setError((cause as Error).message);
+          if (request !== state.generation || controller.signal.aborted) return;
+          state.failures += 1;
+          const isBackgroundRefresh = Boolean(historyRef.current) && before === undefined;
+          if (!isBackgroundRefresh || state.failures >= 3 || !isTransientNetworkError(cause)) {
+            setError(formatNetworkError(cause, "读取历史会话暂时失败，正在自动重试…"));
+          }
         })
         .finally(() => {
-          if (request === state.generation) setBusy(false);
+          if (request === state.generation) {
+            if (state.controller === controller) state.controller = null;
+            setBusy(false);
+          }
         });
     },
     [key],
@@ -136,6 +164,8 @@ export function useNativeHistory(
     void read();
     return () => {
       state.generation++;
+      state.controller?.abort();
+      state.controller = null;
     };
   }, [read, entry.historyVersion, entry.updatedAt, turnStatus]);
   const refresh = useCallback(() => {
