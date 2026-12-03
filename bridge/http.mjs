@@ -2,7 +2,22 @@ import { gzipSync } from "node:zlib";
 
 const GZIP_MIN_BYTES = 4096;
 
+const PEEKED_JSON_BODY = Symbol.for("scope.peekedJsonBody");
+
+/**
+ * Reads the JSON body once and remembers it on the request, so a router that
+ * must inspect the body (e.g. peer federation) can still hand the request to
+ * the normal handler, whose own `readJsonBody` call returns the same object.
+ */
+export async function peekJsonBody(request) {
+  if (Object.hasOwn(request, PEEKED_JSON_BODY)) return request[PEEKED_JSON_BODY];
+  const body = await readJsonBody(request);
+  request[PEEKED_JSON_BODY] = body;
+  return body;
+}
+
 export async function readJsonBody(request) {
+  if (Object.hasOwn(request, PEEKED_JSON_BODY)) return request[PEEKED_JSON_BODY];
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {

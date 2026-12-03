@@ -28,6 +28,8 @@ Usage:
   scope preview [--en]                       Launch isolated zero-SSH preview mode
   scope bootstrap <action> <host|@local>     Run remote inspect / deploy / sync-protocol / remove
   scope plugin <subcommand> [args...]        Inspect, install, call, or remove SCOPE plugins
+  scope peer <add|login|logout|remove|list|check>
+                                             Federate another SCOPE gateway's hosts (outbound only)
   scope --version                            Print version
   scope --help                               Show this help
 
@@ -146,6 +148,10 @@ if (command === "start") {
 } else if (command === "bootstrap") {
   runScript("scripts/remote-bootstrap-cli.mjs", rest, {
     SCOPE_STATE_DIR: defaultStateDir(null),
+  });
+} else if (command === "peer") {
+  runScript("scripts/peer-cli.mjs", rest, {
+    SCOPE_STATE_DIR: defaultStateDir(readFlag(rest, "--state-dir")),
   });
 } else if (command === "plugin") {
   runScript("scripts/plugin-cli.mjs", rest, {

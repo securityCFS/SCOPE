@@ -25,7 +25,7 @@ import {
   statusLabel,
 } from "@/features/workspace/shared";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
-import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
+import { hostLabel, isPeerHost, LOCAL_HOST } from "@/lib/execution-host";
 import { openRemoteFilePreview } from "@/lib/file-preview";
 import { useLocale } from "@/lib/i18n";
 
@@ -47,6 +47,8 @@ export function WorkspaceTools({
 
   const agent = workspace.selectedAgent;
   const session = workspace.selectedAppServerSession;
+  // Peer-federated hosts only support session-level actions via the peer gateway.
+  const peerHost = isPeerHost(agent?.host);
   const key = agent ? managementKey(agent) : "";
   const busy = workspace.busyAction;
   const hostObj = agent
@@ -137,7 +139,7 @@ export function WorkspaceTools({
                   {workspace.copied === "drawer-cwd" ? <Check size={13} /> : <Copy size={13} />}
                   {tr("复制路径", "Copy path")}
                 </button>
-                {agent.cwd && (
+                {agent.cwd && !peerHost && (
                   <button
                     type="button"
                     className="inline-action"
@@ -154,7 +156,7 @@ export function WorkspaceTools({
                     {tr("浏览文件", "Browse files")}
                   </button>
                 )}
-                {agent.host !== LOCAL_HOST && (
+                {agent.host !== LOCAL_HOST && !peerHost && (
                   <button
                     type="button"
                     className="inline-action"
@@ -167,7 +169,7 @@ export function WorkspaceTools({
                     {tr("SSH 终端", "SSH Terminal")}
                   </button>
                 )}
-                {agent.rollout?.id && agent.host !== LOCAL_HOST && (
+                {agent.rollout?.id && agent.host !== LOCAL_HOST && !peerHost && (
                   <button
                     type="button"
                     className="inline-action"
@@ -193,7 +195,12 @@ export function WorkspaceTools({
                 {tr("连接与会话操作", "Channel & Controls")}
               </h3>
               <p className="session-drawer-note">
-                {session
+                {peerHost
+                  ? tr(
+                      "当前通道：Peer 联邦（经对方 SCOPE 网关转发，仅支持发送指令、中断与关闭）",
+                      "Channel: Peer federation (via the peer's SCOPE gateway; instruct, interrupt and close only)",
+                    )
+                  : session
                   ? tr("当前通道：App Server 托管会话", "Channel: Managed App Server")
                   : agent.pane
                     ? tr(`当前通道：tmux (${agent.pane.session})`, `Channel: tmux (${agent.pane.session})`)
@@ -202,7 +209,7 @@ export function WorkspaceTools({
                       : tr("当前为历史会话（未接管）", "Historical session (detached)")}
               </p>
               <div className="session-drawer-actions">
-                {agent.rollout && (session || agent.pane) && (
+                {agent.rollout && !peerHost && (session || agent.pane) && (
                   <button
                     type="button"
                     className="inline-action"
@@ -217,7 +224,7 @@ export function WorkspaceTools({
                     {tr("压缩上下文", "Compact context")}
                   </button>
                 )}
-                {agent.rollout && !session && (agent.historical || agent.appServerManaged) && (
+                {agent.rollout && !peerHost && !session && (agent.historical || agent.appServerManaged) && (
                   <button
                     type="button"
                     className="inline-action"
@@ -235,7 +242,7 @@ export function WorkspaceTools({
                     {tr("接入 App Server", "Connect App Server")}
                   </button>
                 )}
-                {agent.rollout && !agent.pane && agent.host !== LOCAL_HOST && (agent.historical || agent.appServerManaged) && (
+                {agent.rollout && !peerHost && !agent.pane && agent.host !== LOCAL_HOST && (agent.historical || agent.appServerManaged) && (
                   <button
                     type="button"
                     className="inline-action"
@@ -254,7 +261,7 @@ export function WorkspaceTools({
                     {tr("切到 tmux", "Move to tmux")}
                   </button>
                 )}
-                {agent.rollout && !agent.historical && (() => {
+                {agent.rollout && !peerHost && !agent.historical && (() => {
                   const reserved = Boolean(workspace.snapshot.management.sessions[key]?.reserved);
                   return (
                     <button

@@ -354,6 +354,8 @@ export type Host = {
   agents: Agent[];
   workloads?: LocalWorkload[];
   gpus: Gpu[];
+  /** Present on hosts federated from a peer SCOPE (`peer:<id>/<alias>`). */
+  peer?: { id: string; alias: string; writable: boolean };
 };
 
 export type SubmissionItem = {

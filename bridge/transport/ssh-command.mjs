@@ -1,5 +1,6 @@
 import { spawn as spawnProcess } from "node:child_process";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { isPeerHost } from "../peers/peer-store.mjs";
 
 export function shellQuote(value) {
   return `'${String(value).replaceAll("'", `'"'"'`)}'`;
@@ -21,6 +22,10 @@ export function createSshCommand({
     maxStdout = 2000000,
   ) {
     if (alias === LOCAL_HOST) throw new Error("此操作仅适用于远端 SSH 主机");
+    // Federated peer hosts are reachable only through their peer's gateway.
+    if (isPeerHost(alias)) {
+      return { code: 255, stdout: "", stderr: "peer 主机只能通过联邦网关操作，不能直接 SSH" };
+    }
     await inventoryOperations.get(alias)?.catch(() => {});
     return new Promise((resolve) => {
       operationCounts.set(alias, (operationCounts.get(alias) || 0) + 1);

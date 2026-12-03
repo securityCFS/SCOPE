@@ -33,7 +33,10 @@ import { sessionArchiveService } from "./archive/service.mjs";
 import { archiveRoutes } from "./archive/routes.mjs";
 import { createSshCommand, shellQuote } from "./transport/ssh-command.mjs";
 import { createHostCommand } from "./transport/host-command.mjs";
-import { readJsonBody, jsonResponse, requestHandler } from "./http.mjs";
+import { readJsonBody, peekJsonBody, jsonResponse, requestHandler } from "./http.mjs";
+import { createPeerFederation } from "./peers/federation.mjs";
+import { createPeerClient } from "./peers/peer-client.mjs";
+import { createPeerStore } from "./peers/peer-store.mjs";
 import { modelRoutes } from './routes/models.mjs';
 import { dialogueRoutes } from './routes/dialogue.mjs';
 import { runtimeRoutes } from './routes/runtime.mjs';
@@ -169,6 +172,13 @@ const CONCURRENCY = Math.max(
 const STATE_DIR = process.env.SCOPE_STATE_DIR
   ? path.resolve(process.env.SCOPE_STATE_DIR)
   : path.resolve(process.cwd(), ".scope");
+const peerFederation = createPeerFederation({
+  store: createPeerStore(STATE_DIR),
+  client: createPeerClient(),
+  peekJsonBody,
+  jsonResponse,
+  onChange: () => notifyClients(),
+});
 let catalogRef = null;
 const localAntigravity = new LocalAntigravityRuntime({
   resolveProjectId: async (cwd) => {
@@ -624,13 +634,16 @@ function publicSnapshot() {
   for (const host of hosts) {
     host.agents = host.agents.map((agent) => enrichAgentRelations(host, agent));
   }
-  const allAgents = hosts.flatMap((host) => host.agents);
+  // Peer hosts are appended after local post-processing: they arrive already
+  // merged by the peer bridge and are never managed by this one.
+  const federatedHosts = peerFederation.decorateHosts(hosts);
+  const allAgents = federatedHosts.flatMap((host) => host.agents);
   const effectiveRuntimeConfigs = Object.fromEntries(
     hosts.map((host) => [host.alias, hostRuntimeConfig(host.alias)]),
   );
   return {
     ...snapshot,
-    hosts,
+    hosts: federatedHosts,
     summary: {
       ...snapshot.summary,
       codex: allAgents.length,
@@ -3416,6 +3429,7 @@ process.once("exit", () => portForwardManager.stop());
 process.once("exit", () => plugins.stop());
 process.once("exit", () => workbench.stop());
 const server = createServer(requestHandler(async (request, response, url) => {
+  if (await peerFederation.handle(request, response, url)) return;
   if (await handleEmail(request, response, url)) return;
   if (await handleRemoteBootstrap(request, response, url)) return;
   if (await handlePortForwards(request, response, url)) return;
@@ -3457,6 +3471,7 @@ attachTerminalGateway({
 });
 
 process.once("exit", () => appServerManager.close());
+process.once("exit", () => peerFederation.stop());
 process.once("exit", () => authProfileManager.close());
 process.once("exit", () => {
   for (const timer of appServerReconnectTimers.values()) clearTimeout(timer);
@@ -3475,6 +3490,9 @@ await Promise.all([
 
 server.listen(PORT, HOST, () => {
   workbench.start();
+  peerFederation.start().catch((error) =>
+    console.error(`peer 联邦启动失败：${error.message}`),
+  );
   auditLifecycle("bridge-started", {
     pid: process.pid,
     remoteSessionSignalSent: false,
