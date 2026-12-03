@@ -7,12 +7,20 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { peekJsonBody, readJsonBody } from "../bridge/http.mjs";
 import { scanOutbound } from "../bridge/peers/egress-guard.mjs";
+import { WebSocket, WebSocketServer } from "ws";
 import {
   createPeerFederation,
   mapPeerHost,
   preparePeerRequest,
+  preparePeerTerminal,
 } from "../bridge/peers/federation.mjs";
 import { createPeerClient, gatewayCookieFrom, loginUrlFor } from "../bridge/peers/peer-client.mjs";
+import {
+  execOnPeer,
+  parseWrappedOutput,
+  stripAnsi,
+  wrapCommand,
+} from "../bridge/peers/peer-terminal-client.mjs";
 import {
   createPeerStore,
   normalizePeer,
@@ -259,4 +267,190 @@ test("federation logs in, merges peer hosts and forwards guarded session actions
   const logout = await call("POST", "/api/peers/logout", { id: "lab" });
   assert.equal(logout.status, 200);
   assert.deepEqual(federation.decorateHosts([]), []);
+});
+
+test("preparePeerTerminal enforces host and start-directory policy", () => {
+  const opts = { identifiers: IDENTIFIERS };
+  const status = (fn) => {
+    try {
+      fn();
+    } catch (error) {
+      return error.statusCode;
+    }
+    return 0;
+  };
+  const ok = preparePeerTerminal(peerConfig(), { host: "peer:lab/gpu-1", cols: 100, rows: 30 }, opts);
+  assert.equal(ok.query.host, "gpu-1");
+  assert.equal(ok.query.cwd, "/data/guest", "defaults to the first allowed prefix");
+  assert.equal(status(() => preparePeerTerminal(peerConfig(), { host: "peer:lab/gpu-2" }, opts)), 403);
+  assert.equal(status(() => preparePeerTerminal(peerConfig(), { host: "peer:lab/gpu-1", cwd: "/etc" }, opts)), 403);
+  assert.equal(status(() => preparePeerTerminal(peerConfig({ allowedCwdPrefixes: [] }), { host: "peer:lab/gpu-1" }, opts)), 403);
+  assert.equal(status(() => preparePeerTerminal(peerConfig({ allowedCwdPrefixes: ["/data/alice"] }), { host: "peer:lab/gpu-1" }, opts)), 422);
+  const tmux = preparePeerTerminal(peerConfig(), { host: "peer:lab/gpu-1", cwd: "/data/guest/x", tmuxSession: "train" }, opts);
+  assert.deepEqual([tmux.query.mode, tmux.query.tmux], ["tmux", "train"]);
+});
+
+async function listenWs(handler) {
+  const server = http.createServer();
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, wss, port: server.address().port };
+}
+
+function nextMessage(socket) {
+  return new Promise((resolve) => socket.once("message", (data) => resolve(JSON.parse(data.toString()))));
+}
+
+test("peer terminal relays keystrokes, blocks sensitive input and clears the line", async (t) => {
+  // Fake peer gateway terminal: requires the gateway cookie, echoes input.
+  const upstreamInputs = [];
+  const peer = await listenWs((socket, request) => {
+    assert.equal(request.headers.cookie, "scope_private=tok");
+    const url = new URL(request.url, "http://x");
+    assert.equal(url.pathname, "/scope-api/terminal");
+    assert.equal(url.searchParams.get("host"), "gpu-1");
+    socket.send(JSON.stringify({ type: "status", status: "connected" }));
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      upstreamInputs.push(message.data);
+      socket.send(JSON.stringify({ type: "output", data: `echo:${message.data}` }));
+    });
+  });
+  const stateDir = mkdtempSync(path.join(tmpdir(), "scope-peer-term-"));
+  const store = createPeerStore(stateDir);
+  await store.upsertPeer({
+    id: "lab",
+    baseUrl: `http://127.0.0.1:${peer.port}`,
+    allowedHosts: ["gpu-1"],
+    allowedCwdPrefixes: ["/data/guest"],
+  });
+  await store.writeCookie("lab", "tok");
+  const federation = createPeerFederation({
+    store,
+    client: createPeerClient(),
+    peekJsonBody,
+    jsonResponse: () => {},
+    identifiers: IDENTIFIERS,
+    log: () => {},
+  });
+  // Local side: stands in for the bridge terminal gateway.
+  const local = await listenWs(async (socket) => {
+    const session = await federation.prepareTerminal({ host: "peer:lab/gpu-1", cols: 80, rows: 24 });
+    federation.connectTerminal(socket, session);
+  });
+  t.after(() => {
+    for (const client of [...local.wss.clients, ...peer.wss.clients]) client.terminate();
+    local.server.close();
+    peer.server.close();
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  const browser = new WebSocket(`ws://127.0.0.1:${local.port}/terminal`);
+  const first = nextMessage(browser);
+  await new Promise((resolve) => browser.once("open", resolve));
+  assert.deepEqual(await first, { type: "status", status: "connected" });
+
+  browser.send(JSON.stringify({ type: "input", data: "ls -la\r" }));
+  assert.deepEqual(await nextMessage(browser), { type: "output", data: "echo:ls -la\r" });
+
+  // Typing a local identifier key by key: the completing key is dropped.
+  for (const key of "cd /home/alic") {
+    browser.send(JSON.stringify({ type: "input", data: key }));
+    await nextMessage(browser);
+  }
+  const blockedNext = nextMessage(browser);
+  browser.send(JSON.stringify({ type: "input", data: "e" }));
+  const blocked = await blockedNext;
+  assert.equal(blocked.type, "error");
+  assert.match(blocked.message, /敏感信息/);
+  assert.deepEqual(await nextMessage(browser), { type: "output", data: "echo:\u0015" }, "line cleared on peer");
+  assert.deepEqual(upstreamInputs.slice(-2), ["c", "\u0015"], "completing key dropped, then Ctrl-U");
+  assert.ok(!upstreamInputs.join("").includes("/home/alice"));
+
+  // A pasted secret is blocked as a whole.
+  browser.send(JSON.stringify({ type: "input", data: "export K=10.1.2.3\r" }));
+  assert.equal((await nextMessage(browser)).type, "error");
+  browser.close();
+});
+
+test("peer terminal refuses hosts outside policy before contacting the peer", async (t) => {
+  const stateDir = mkdtempSync(path.join(tmpdir(), "scope-peer-term-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = createPeerStore(stateDir);
+  await store.upsertPeer({ id: "lab", baseUrl: "https://lab.example.ts.net", allowedHosts: ["gpu-1"], allowedCwdPrefixes: ["/data/guest"] });
+  let dialled = false;
+  const federation = createPeerFederation({
+    store,
+    client: createPeerClient(),
+    peekJsonBody,
+    jsonResponse: () => {},
+    identifiers: IDENTIFIERS,
+    log: () => {},
+    createWebSocket: () => {
+      dialled = true;
+      throw new Error("should not dial");
+    },
+  });
+  await assert.rejects(federation.prepareTerminal({ host: "peer:lab/gpu-9" }), (error) => error.statusCode === 403);
+  await assert.rejects(federation.prepareTerminal({ host: "peer:lab/gpu-1" }), (error) => error.statusCode === 401, "not logged in");
+  await assert.rejects(federation.prepareTerminal({ host: "peer:other/gpu-1" }), (error) => error.statusCode === 404);
+  assert.equal(dialled, false);
+});
+
+test("wrapped command markers never match the shell's echo of the typed line", () => {
+  const typed = wrapCommand("nvidia-smi", "abc123");
+  assert.equal(parseWrappedOutput(typed, "abc123"), null);
+  const parsed = parseWrappedOutput(
+    `${typed.replaceAll("\r", "\r\n")}\x1b[?2004l__SCOPE_BEGIN_abc123\r\nGPU 0: A100\r\n${typed.split("\n")[1]}\r\n__SCOPE_END_abc123_0\r\n$ `,
+    "abc123",
+  );
+  assert.deepEqual(parsed, { output: "GPU 0: A100", exitCode: 0 });
+  assert.equal(stripAnsi("\x1b[1;32mok\x1b[0m\r"), "ok");
+});
+
+test("scope peer exec runs a command through the peer terminal and returns its exit code", async (t) => {
+  const typedInputs = [];
+  const peer = await listenWs((socket, request) => {
+    const url = new URL(request.url, "http://x");
+    assert.equal(url.searchParams.get("host"), "gpu-1");
+    assert.equal(url.searchParams.get("cwd"), "/data/guest/run1");
+    socket.send(JSON.stringify({ type: "status", status: "connected" }));
+    socket.on("message", (data) => {
+      const { data: input } = JSON.parse(data.toString());
+      typedInputs.push(input);
+      // Kernel echo of the typed text, then the executed output.
+      socket.send(JSON.stringify({ type: "output", data: input.replaceAll("\n", "\r\n") }));
+      const nonce = /BEGIN_([0-9a-f]+)/.exec(input)?.[1];
+      if (nonce) {
+        socket.send(JSON.stringify({ type: "output", data: `__SCOPE_BEGIN_${nonce}\r\nhello from gpu\r\n__SCOPE_END_${nonce}_3\r\n$ ` }));
+      }
+    });
+  });
+  t.after(() => {
+    for (const client of peer.wss.clients) client.terminate();
+    peer.server.close();
+  });
+  const config = peerConfig({ baseUrl: `http://127.0.0.1:${peer.port}` });
+  const result = await execOnPeer(
+    config,
+    "tok",
+    { host: "peer:lab/gpu-1", cwd: "/data/guest/run1", command: "echo hello from gpu; exit 3" },
+    { identifiers: IDENTIFIERS },
+  );
+  assert.deepEqual(result, { output: "hello from gpu", exitCode: 3 });
+  assert.ok(typedInputs[0].includes("echo hello from gpu; exit 3"));
+
+  let dialled = false;
+  assert.throws(
+    () =>
+      execOnPeer(config, "tok", { host: "peer:lab/gpu-1", command: "cat /home/alice/.bashrc" }, {
+        identifiers: IDENTIFIERS,
+        createWebSocket: () => {
+          dialled = true;
+        },
+      }),
+    (error) => error.statusCode === 422,
+  );
+  assert.equal(dialled, false, "blocked commands never open a connection");
 });

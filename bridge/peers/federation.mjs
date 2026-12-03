@@ -1,4 +1,10 @@
-import { assertOutboundSafe, EgressBlockedError, localIdentifiers } from "./egress-guard.mjs";
+import { WebSocket } from "ws";
+import {
+  assertOutboundSafe,
+  EgressBlockedError,
+  localIdentifiers,
+  scanOutbound,
+} from "./egress-guard.mjs";
 import { PeerRequestError } from "./peer-client.mjs";
 import { isPeerHost, parsePeerHost, peerHostAlias } from "./peer-store.mjs";
 
@@ -110,6 +116,127 @@ export function preparePeerRequest(peer, route, body, { identifiers } = {}) {
   return { alias: target.alias, body: outbound };
 }
 
+/**
+ * Validates a web-terminal request for a peer host. Terminals are write
+ * access, so the host must be in allowedHosts; the start directory must be
+ * under allowedCwdPrefixes (defaults to the first prefix).
+ */
+export function preparePeerTerminal(peer, target, { identifiers } = {}) {
+  const parsed = parsePeerHost(target?.host);
+  if (!parsed || parsed.peerId !== peer.id) {
+    throw Object.assign(new Error("peer 主机无效"), { statusCode: 400 });
+  }
+  if (!peer.allowedHosts.includes(parsed.alias)) {
+    throw Object.assign(new Error(`peer 主机 ${parsed.alias} 未在 allowedHosts 中，拒绝打开终端`), {
+      statusCode: 403,
+    });
+  }
+  if (!peer.allowedCwdPrefixes.length) {
+    throw Object.assign(new Error("该 peer 未配置 allowedCwdPrefixes，拒绝打开终端"), {
+      statusCode: 403,
+    });
+  }
+  const cwd = target.cwd || peer.allowedCwdPrefixes[0].replace(/\/+$/, "") || "/";
+  if (!within(cwd, peer.allowedCwdPrefixes)) {
+    throw Object.assign(new Error("终端起始目录不在该 peer 的 allowedCwdPrefixes 内"), {
+      statusCode: 403,
+    });
+  }
+  const query = {
+    host: parsed.alias,
+    cwd,
+    cols: target.cols,
+    rows: target.rows,
+    ...(target.tmuxSession ? { mode: "tmux", tmux: target.tmuxSession } : {}),
+  };
+  assertOutboundSafe(query, { denylist: peer.denylist, allowIps: peer.allowIps, identifiers });
+  return { alias: parsed.alias, query };
+}
+
+const TERMINAL_GUARD_WINDOW = 256;
+const KILL_LINE = "\x15";
+
+/**
+ * Relays a browser terminal WebSocket to the peer gateway's terminal.
+ * Keystrokes arrive one by one, so the guard scans a rolling window of recent
+ * input: the keystroke that completes a sensitive string is dropped and the
+ * partially typed line is cleared on the peer with Ctrl-U.
+ */
+export function relayPeerTerminal(clientSocket, upstreamSocket, guardOptions) {
+  let recent = "";
+  let closed = false;
+  const notify = (message) => {
+    if (clientSocket.readyState === WebSocket.OPEN) clientSocket.send(JSON.stringify(message));
+  };
+  const closeBoth = (code = 1000, reason = "") => {
+    if (closed) return;
+    closed = true;
+    for (const socket of [clientSocket, upstreamSocket]) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        try {
+          socket.close(code, reason);
+        } catch {
+          socket.terminate?.();
+        }
+      }
+    }
+  };
+  const pending = [];
+  const sendUpstream = (data) => {
+    const payload = JSON.stringify({ type: "input", data });
+    if (upstreamSocket.readyState === WebSocket.OPEN) upstreamSocket.send(payload);
+    else if (upstreamSocket.readyState === WebSocket.CONNECTING) pending.push(payload);
+  };
+
+  upstreamSocket.on("open", () => {
+    for (const payload of pending.splice(0)) upstreamSocket.send(payload);
+  });
+  upstreamSocket.on("message", (payload, binary) => {
+    if (!binary && clientSocket.readyState === WebSocket.OPEN) {
+      clientSocket.send(payload.toString("utf8"));
+    }
+  });
+  upstreamSocket.on("unexpected-response", (_request, response) => {
+    notify({ type: "error", message: `peer 拒绝终端连接（HTTP ${response.statusCode}）` });
+    closeBoth(1011, "peer rejected terminal");
+  });
+  upstreamSocket.on("error", (error) => {
+    notify({ type: "error", message: `peer 终端连接失败：${error.message}` });
+    closeBoth(1011, "peer terminal error");
+  });
+  upstreamSocket.on("close", (code) => closeBoth(code === 1005 ? 1000 : code, "peer closed"));
+
+  clientSocket.on("message", (payload, binary) => {
+    if (binary) return;
+    let message;
+    try {
+      message = JSON.parse(payload.toString("utf8"));
+    } catch {
+      notify({ type: "error", message: "终端输入协议无效" });
+      return;
+    }
+    if (message?.type !== "input" || typeof message.data !== "string") return;
+    const reasons = scanOutbound(recent + message.data, guardOptions);
+    if (reasons.length) {
+      if (recent) sendUpstream(KILL_LINE);
+      recent = "";
+      notify({
+        type: "error",
+        message: `\r\n[SCOPE] 输入包含敏感信息，已拦截并清空当前行：${reasons.join("；")}\r\n`,
+      });
+      return;
+    }
+    sendUpstream(message.data);
+    // A submitted line starts a fresh window; pasted multi-line text was
+    // already scanned as a whole above.
+    const combined = recent + message.data;
+    const lineStart = Math.max(combined.lastIndexOf("\r"), combined.lastIndexOf("\n")) + 1;
+    recent = combined.slice(lineStart).slice(-TERMINAL_GUARD_WINDOW);
+  });
+  clientSocket.on("close", () => closeBoth());
+  clientSocket.on("error", () => closeBoth());
+}
+
 export function createPeerFederation({
   store,
   client,
@@ -119,6 +246,7 @@ export function createPeerFederation({
   identifiers = localIdentifiers(),
   now = () => Date.now(),
   log = (message) => console.error(message),
+  createWebSocket = (url, options) => new WebSocket(url, options),
 }) {
   /** peerId -> { peer, hosts, error, authRequired, fetchedAt, nextAt, inFlight } */
   const peers = new Map();
@@ -305,10 +433,47 @@ export function createPeerFederation({
     return true;
   }
 
+  /** Validates a terminal request; throws with statusCode on refusal. */
+  async function prepareTerminal(target) {
+    await reloadConfig();
+    const parsed = parsePeerHost(target?.host);
+    const entry = parsed && peers.get(parsed.peerId);
+    if (!entry) throw Object.assign(new Error("未知 peer"), { statusCode: 404 });
+    const prepared = preparePeerTerminal(entry.peer, target, { identifiers });
+    const cookie = await store.readCookie(entry.peer.id);
+    if (!cookie) throw Object.assign(new Error(`peer ${entry.peer.id} 尚未登录`), { statusCode: 401 });
+    const url = new URL("/scope-api/terminal", entry.peer.baseUrl);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    for (const [key, value] of Object.entries(prepared.query)) {
+      if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+    }
+    return {
+      peerId: entry.peer.id,
+      alias: prepared.alias,
+      url,
+      cookie,
+      guard: { denylist: entry.peer.denylist, allowIps: entry.peer.allowIps, identifiers },
+    };
+  }
+
+  function connectTerminal(clientSocket, session) {
+    const upstream = createWebSocket(session.url, {
+      headers: { Cookie: `scope_private=${session.cookie}` },
+      followRedirects: false,
+      handshakeTimeout: 20_000,
+      perMessageDeflate: false,
+      maxPayload: 4 * 1024 * 1024,
+    });
+    relayPeerTerminal(clientSocket, upstream, session.guard);
+    return upstream;
+  }
+
   return {
     handle,
     decorateHosts,
     status,
+    prepareTerminal,
+    connectTerminal,
     async start() {
       await reloadConfig(true);
       await tick().catch(() => {});

@@ -28,7 +28,7 @@ Usage:
   scope preview [--en]                       Launch isolated zero-SSH preview mode
   scope bootstrap <action> <host|@local>     Run remote inspect / deploy / sync-protocol / remove
   scope plugin <subcommand> [args...]        Inspect, install, call, or remove SCOPE plugins
-  scope peer <add|login|logout|remove|list|check>
+  scope peer <add|login|logout|remove|list|check|exec|shell>
                                              Federate another SCOPE gateway's hosts (outbound only)
   scope --version                            Print version
   scope --help                               Show this help

@@ -156,7 +156,7 @@ export function WorkspaceTools({
                     {tr("浏览文件", "Browse files")}
                   </button>
                 )}
-                {agent.host !== LOCAL_HOST && !peerHost && (
+                {agent.host !== LOCAL_HOST && (
                   <button
                     type="button"
                     className="inline-action"
@@ -166,7 +166,7 @@ export function WorkspaceTools({
                     }}
                   >
                     <SquareTerminal size={13} />
-                    {tr("SSH 终端", "SSH Terminal")}
+                    {peerHost ? tr("Peer 终端", "Peer Terminal") : tr("SSH 终端", "SSH Terminal")}
                   </button>
                 )}
                 {agent.rollout?.id && agent.host !== LOCAL_HOST && !peerHost && (
@@ -197,8 +197,8 @@ export function WorkspaceTools({
               <p className="session-drawer-note">
                 {peerHost
                   ? tr(
-                      "当前通道：Peer 联邦（经对方 SCOPE 网关转发，仅支持发送指令、中断与关闭）",
-                      "Channel: Peer federation (via the peer's SCOPE gateway; instruct, interrupt and close only)",
+                      "当前通道：Peer 联邦（经对方 SCOPE 网关转发，支持发送指令、中断、关闭与 Peer 终端）",
+                      "Channel: Peer federation (via the peer's SCOPE gateway; instruct, interrupt, close and peer terminal)",
                     )
                   : session
                   ? tr("当前通道：App Server 托管会话", "Channel: Managed App Server")

@@ -16,8 +16,8 @@ flowchart LR
 | --- | --- |
 | 方向 | **仅出站。** 你的 Bridge 主动轮询对方；对方不会获得访问你的机器、主机或凭据的任何能力。 |
 | 鉴权 | 使用对方网关自己的会话：由一次性 `scope token --url` 链接换取，保存在 `<state>/peers/<id>.cookie`（`0600`）。 |
-| 允许的操作 | 读：`/api/dialogue`、`/api/session/raw-context`。写：`session/create`、`instruct`、`interrupt`、`queue/steer`、`queue/cancel`、`close`。其余操作（终端、文件、附件、端口转发、模型/Profile 切换等）对 peer 主机一律拒绝。 |
-| 写入范围 | 只能写 `allowedHosts` 中的主机；新建会话的工作目录必须在 `allowedCwdPrefixes` 之下。列表为空时该 peer 只读。 |
+| 允许的操作 | 读：`/api/dialogue`、`/api/session/raw-context`。写：`session/create`、`instruct`、`interrupt`、`queue/steer`、`queue/cancel`、`close`，以及 **Web 终端**（转发到对方网关自带的 `/terminal`，绝不经本机 SSH）。其余操作（文件、附件、端口转发、模型/Profile 切换等）对 peer 主机一律拒绝。 |
+| 写入范围 | 写操作和终端只能用于 `allowedHosts` 中的主机；新建会话和终端的起始目录必须在 `allowedCwdPrefixes` 之下（终端默认用第一个前缀）。列表为空时该 peer 只读。 |
 | 出口防护 | 每个转发请求在离开本机前都会被扫描：本机主机名、用户名、家目录、网卡 IP、任何其他 IPv4 地址、邮箱、SSH 私钥/公钥、SSH 主机指纹、常见 API Token，以及你在 `denylist` 中追加的词，命中即拦截，没有单次绕过开关。 |
 | SSH | SSH 传输层拒绝 `peer:*` 别名，peer 主机永远不会被直接拨号。 |
 | 重定向 | 不跟随对方的任何重定向；响应上限 8 MiB。 |
@@ -42,6 +42,25 @@ flowchart LR
 
 4. 保持 `scope start` 运行；一个轮询周期内（默认 15 秒）对方主机会以 `peer:lab/<alias>` 出现在工作台中。
 
+## 在本机通过终端调试
+
+对方的 Web 终端有三种用法，全部经对方网关转发（对方只需运行原版 SCOPE 及其网关）：
+
+- **工作台**：选中 `peer:lab/<alias>` 的会话，打开 **Peer 终端**；或在顶栏 **SSH 终端** 中选择 peer 主机。
+- **单条命令**（可脚本化，打印输出并以远端退出码退出）：
+
+  ```sh
+  scope peer exec lab gpu-1 --cwd /data/guest -- nvidia-smi
+  ```
+
+- **交互式 shell**，绑定当前 TTY（`Ctrl-]` 断开）：
+
+  ```sh
+  scope peer shell lab gpu-1 --cwd /data/guest
+  ```
+
+终端输入同样经过出口防护：按当前行的滑动窗口扫描逐键输入，凑成敏感字符串的那个按键会被丢弃，并向对方发送 `Ctrl-U` 清空已输入的半行。对方的输出不做过滤。
+
 其他命令：`scope peer list`、`scope peer check lab "提示词"`（试运行出口防护）、`scope peer logout lab`、`scope peer remove lab`。Bridge 同时提供 `GET /api/peers`、`POST /api/peers/login`、`POST /api/peers/logout`。
 
 ## `peers.json`
@@ -64,6 +83,6 @@ flowchart LR
 
 ## 当前限制
 
-- 附件、Web 终端、文件浏览、端口转发和主机维护不走联邦。
+- 附件、文件浏览、端口转发和主机维护不走联邦。
 - 会话状态按轮询周期刷新，每次写操作后立即刷新一次；不代理流式事件。
 - 对方无需任何改动，使用原版 SCOPE 即可。

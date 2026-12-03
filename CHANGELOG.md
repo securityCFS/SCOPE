@@ -10,7 +10,8 @@ All notable changes to **SCOPE** (`@godchaser/scope`, formerly `scope-agent-work
   - Added `bridge/peers/` so a SCOPE bridge can poll another SCOPE's private gateway and show its hosts as `peer:<id>/<alias>`, forwarding only an allowlist of session actions (`create`, `instruct`, `interrupt`, `queue/steer`, `queue/cancel`, `close`, plus `dialogue` / `raw-context` reads). Traffic is outbound only; the peer needs no changes.
   - Every forwarded payload passes an egress guard that blocks local hostnames, usernames, home paths, interface and other IPv4 addresses, e-mail addresses, SSH keys and host fingerprints, common API tokens and a per-peer denylist. Writes are limited to `allowedHosts` and new sessions to `allowedCwdPrefixes`.
   - Added `scope peer <add|login|logout|remove|list|check>`, `GET /api/peers`, `POST /api/peers/login|logout`, `peekJsonBody()` in `bridge/http.mjs`, and a guard in the SSH transport that refuses `peer:*` aliases. See `docs/peer-federation.md`.
-  - The session drawer labels peer hosts as `<alias> @<peer>`, shows a "Peer federation" channel note, and hides actions that are not federated (file browser, SSH terminal, attach/resume commands, compact, App Server connect, tmux takeover, resident pinning).
+  - The session drawer labels peer hosts as `<alias> @<peer>`, shows a "Peer federation" channel note, and hides actions that are not federated (file browser, attach/resume commands, compact, App Server connect, tmux takeover, resident pinning).
+  - **Peer terminal**: web terminals for `peer:*` hosts are relayed to the peer gateway's own `/terminal` WebSocket (no SSH keys exchanged), limited to `allowedHosts` and `allowedCwdPrefixes`, with keystroke-level egress guarding that drops the completing key and clears the line with `Ctrl-U`. Added `scope peer exec <id> <host> -- <cmd>` (one-shot, returns the remote exit code) and `scope peer shell <id> <host>` (interactive TTY).
 
 ## [0.2.8] — 2026-12-02
 

@@ -3468,6 +3468,7 @@ attachTerminalGateway({
   getSnapshot: () => snapshot,
   sshTimeoutMs: SSH_TIMEOUT_MS,
   auditLifecycle,
+  peerTerminal: peerFederation,
 });
 
 process.once("exit", () => appServerManager.close());

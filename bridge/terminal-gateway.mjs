@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { WebSocket, WebSocketServer } from "ws";
+import { isPeerHost } from "../lib/execution-host.js";
 import { normalizeTmuxSessionName } from "./tmux-session-control.mjs";
 import { normalizeRemoteAbsolutePath } from "./vscode-opener.mjs";
 import {
@@ -15,6 +16,7 @@ export function attachTerminalGateway({
   getSnapshot,
   sshTimeoutMs,
   auditLifecycle,
+  peerTerminal = null,
 }) {
   const terminalWebSocketServer = new WebSocketServer({
     noServer: true,
@@ -30,7 +32,7 @@ export function attachTerminalGateway({
     socket.destroy();
   }
 
-  server.on("upgrade", (request, socket, head) => {
+  server.on("upgrade", async (request, socket, head) => {
     let requestUrl;
     try {
       requestUrl = new URL(request.url || "/", `http://${request.headers.host || host}`);
@@ -48,7 +50,13 @@ export function attachTerminalGateway({
       return;
     }
     const targetHost = (requestUrl.searchParams.get("host") || "").trim();
-    const knownHost = getSnapshot().hosts.find((candidate) => candidate.alias === targetHost);
+    const peerTarget = isPeerHost(targetHost);
+    if (peerTarget && !peerTerminal) {
+      rejectTerminalUpgrade(socket, 404, "Peer federation is not enabled");
+      return;
+    }
+    const knownHost =
+      peerTarget || getSnapshot().hosts.find((candidate) => candidate.alias === targetHost);
     if (!knownHost) {
       rejectTerminalUpgrade(socket, 404, "Unknown SSH host");
       return;
@@ -71,6 +79,36 @@ export function attachTerminalGateway({
     }
     const cols = terminalDimension(requestUrl.searchParams.get("cols"), 100, 400);
     const rows = terminalDimension(requestUrl.searchParams.get("rows"), 28, 200);
+    if (peerTarget) {
+      // Federated host: relay to the peer gateway's own terminal instead of SSH.
+      let session;
+      try {
+        session = await peerTerminal.prepareTerminal({ host: targetHost, cwd, tmuxSession, cols, rows });
+      } catch (error) {
+        rejectTerminalUpgrade(socket, error.statusCode || 403, error.message);
+        return;
+      }
+      terminalWebSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+        auditLifecycle("web-terminal-opened", {
+          host: targetHost,
+          cwd: session.url.searchParams.get("cwd"),
+          mode: tmuxSession ? "tmux" : "shell",
+          transport: "peer",
+          remoteSessionSignalSent: false,
+        });
+        const upstream = peerTerminal.connectTerminal(webSocket, session);
+        upstream.once("close", (code) =>
+          auditLifecycle("web-terminal-closed", {
+            host: targetHost,
+            mode: tmuxSession ? "tmux" : "shell",
+            transport: "peer",
+            code,
+            remoteSessionSignalSent: false,
+          }),
+        );
+      });
+      return;
+    }
     terminalWebSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
       terminalWebSocketServer.emit("connection", webSocket, request, {
         host: targetHost,

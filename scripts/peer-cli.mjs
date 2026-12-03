@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { scanOutbound } from "../bridge/peers/egress-guard.mjs";
 import { createPeerClient } from "../bridge/peers/peer-client.mjs";
+import { execOnPeer, shellOnPeer } from "../bridge/peers/peer-terminal-client.mjs";
 import { createPeerStore } from "../bridge/peers/peer-store.mjs";
 
 const USAGE = `Usage: scope peer <command>
@@ -15,9 +16,14 @@ const USAGE = `Usage: scope peer <command>
   list                   Show peers, policy and login state (never prints secrets)
   check <id> [text] [--file F]
                          Dry-run the outbound guard for that peer's policy
+  exec <id> <host> [--cwd DIR] [--timeout SEC] -- <command...>
+                         Run one command on a peer host via the peer's web terminal;
+                         prints its output and exits with its exit code
+  shell <id> <host> [--cwd DIR]
+                         Interactive peer terminal on this TTY (Ctrl-] disconnects)
 
-Peer hosts appear in the workbench as \`peer:<id>/<alias>\`. Write actions are
-only allowed on --allow-host hosts and, for new sessions, under --allow-cwd.`;
+Peer hosts appear in the workbench as \`peer:<id>/<alias>\`. Write actions and
+terminals are only allowed on --allow-host hosts, starting under --allow-cwd.`;
 
 function flagValues(args, name) {
   const values = [];
@@ -37,7 +43,11 @@ function positional(args) {
 }
 
 async function main(argv) {
-  const [command, ...rest] = argv;
+  const [command, ...allRest] = argv;
+  // Everything after "--" is the remote command for `exec`, never parsed as flags.
+  const separator = allRest.indexOf("--");
+  const rest = separator >= 0 ? allRest.slice(0, separator) : allRest;
+  const remoteCommand = separator >= 0 ? allRest.slice(separator + 1).join(" ") : "";
   const stateDir = path.resolve(process.env.SCOPE_STATE_DIR || ".scope");
   const store = createPeerStore(stateDir);
   const args = positional(rest);
@@ -112,6 +122,40 @@ async function main(argv) {
       } else {
         console.log("ok：未发现敏感内容");
       }
+      return;
+    }
+    case "exec": {
+      const [id, host] = args;
+      if (!id || !host || !remoteCommand.trim()) throw new Error(USAGE);
+      const peer = await findPeer(id);
+      const cookie = await store.readCookie(peer.id);
+      if (!cookie) throw new Error(`peer ${peer.id} 尚未登录（scope peer login）`);
+      const timeout = Number(flagValues(rest, "--timeout")[0]);
+      try {
+        const result = await execOnPeer(peer, cookie, {
+          host: `peer:${peer.id}/${host}`,
+          cwd: flagValues(rest, "--cwd")[0] || "",
+          command: remoteCommand,
+          ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout * 1000 } : {}),
+        });
+        if (result.output) process.stdout.write(`${result.output}\n`);
+        process.exitCode = result.exitCode;
+      } catch (error) {
+        if (error.output) process.stderr.write(`${error.output}\n`);
+        throw error;
+      }
+      return;
+    }
+    case "shell": {
+      const [id, host] = args;
+      if (!id || !host) throw new Error(USAGE);
+      const peer = await findPeer(id);
+      const cookie = await store.readCookie(peer.id);
+      if (!cookie) throw new Error(`peer ${peer.id} 尚未登录（scope peer login）`);
+      await shellOnPeer(peer, cookie, {
+        host: `peer:${peer.id}/${host}`,
+        cwd: flagValues(rest, "--cwd")[0] || "",
+      });
       return;
     }
     default:
