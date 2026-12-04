@@ -13,7 +13,7 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { activityLabel } from "@/lib/session-activity";
 import { filterProjects } from "@/lib/project-view";
 import { ProjectFilterBar, useProjectFilters } from "./project-filters";
@@ -41,7 +41,7 @@ export type ProjectEntry = {
   sessions: ProjectSession[];
 };
 
-export function ProjectSidebar({
+export const ProjectSidebar = memo(function ProjectSidebar({
   projects,
   selectedKey,
   selectedSessionId,
@@ -83,7 +83,10 @@ export function ProjectSidebar({
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [showOfflineHosts, setShowOfflineHosts] = useState(false);
   const needle = query.trim().toLocaleLowerCase();
-  const visible = filterProjects(projects, filters, query);
+  const visible = useMemo(
+    () => filterProjects(projects, filters, query),
+    [projects, filters, query],
+  );
   const defaultExpandedKey =
     selectedKey ||
     visible.find((project) =>
@@ -371,4 +374,4 @@ export function ProjectSidebar({
       </div>
     </section>
   );
-}
+});

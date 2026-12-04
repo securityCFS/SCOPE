@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /** Called after the bridge's origin checks. New features don't grow server.mjs. */
 export function workbenchRoutes(service, { readJsonBody, jsonResponse }) {
   return async (request, response, url) => {
@@ -5,7 +7,15 @@ export function workbenchRoutes(service, { readJsonBody, jsonResponse }) {
     try {
       response.setHeader("Cache-Control", "no-store");
       if (url.pathname === "/api/workbench" && request.method === "GET") {
-        jsonResponse(response, 200, service.state());
+        const state = service.state();
+        const etag = `"${createHash("sha1").update(JSON.stringify(state)).digest("hex").slice(0, 24)}"`;
+        response.setHeader("ETag", etag);
+        if (request.headers["if-none-match"] === etag) {
+          response.writeHead(304);
+          response.end();
+          return true;
+        }
+        jsonResponse(response, 200, state);
         return true;
       }
       if (request.method !== "POST") {

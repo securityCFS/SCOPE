@@ -26,7 +26,7 @@ import {
   Check,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 export default function Home() {
   return (
@@ -37,8 +37,10 @@ export default function Home() {
 }
 
 function HomeShell() {
+  const [section, setSection] = useState<Section>("manager");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const workspace = useWorkspaceController();
-  const workbench = useWorkbench();
+  const workbench = useWorkbench({ active: section !== "projects" });
   const catalog = useSessionCatalog(workspace);
   const archives = useSessionArchives((host, id) => {
     if (
@@ -47,8 +49,6 @@ function HomeShell() {
     )
       workspace.setSelectedAgentId(null);
   });
-  const [section, setSection] = useState<Section>("manager");
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [openCodexSubagent, setOpenCodexSubagent] = useState<{
     agentId: string;
@@ -114,6 +114,48 @@ function HomeShell() {
     setSection(next);
     workspace.setMobileHostsOpen(false);
   }
+  const localHostRecord = useMemo(
+    () => workspace.snapshot.hosts.find((item) => item.alias === "@local"),
+    [workspace.snapshot.hosts],
+  );
+  const localCliSupported = Boolean(localHostRecord?.nativeCliSupported);
+  const localDesktopAgySupported = Boolean(
+    localHostRecord?.localProviders?.antigravity,
+  );
+  const activeConversationHost = catalog.selected
+    ? catalog.selected.host
+    : workspace.selectedAgent?.host;
+  const activeConversationCwd = catalog.selected
+    ? catalog.selected.cwd
+    : workspace.selectedAgent?.cwd;
+  const candidateSessions = useMemo(
+    () =>
+      activeConversationHost
+        ? catalog.projects
+            .filter(
+              (p) =>
+                p.host === activeConversationHost &&
+                p.cwd === activeConversationCwd,
+            )
+            .flatMap((p) =>
+              p.sessions.map((s) => ({
+                key: s.id,
+                sessionId: s.sessionId || "",
+                provider: (s.provider || "codex") as
+                  | "codex"
+                  | "claude"
+                  | "antigravity",
+                title: s.title,
+              })),
+            )
+        : [],
+    [catalog.projects, activeConversationHost, activeConversationCwd],
+  );
+  const refreshCatalog = catalog.refresh;
+  const handleCatalogChanged = useCallback(() => {
+    void refreshCatalog();
+  }, [refreshCatalog]);
+  const openTools = useCallback(() => setToolsOpen(true), []);
   const {
     bridgeState,
     copied,
@@ -193,31 +235,10 @@ function HomeShell() {
             key={catalog.selected.key}
             entry={catalog.selected}
             management={workspace.snapshot.management}
-            localCliSupported={Boolean(
-              workspace.snapshot.hosts.find((item) => item.alias === "@local")
-                ?.nativeCliSupported,
-            )}
-            localDesktopAgySupported={Boolean(
-              workspace.snapshot.hosts.find((item) => item.alias === "@local")
-                ?.localProviders?.antigravity,
-            )}
-            candidateSessions={catalog.projects
-              .filter(
-                (p) =>
-                  p.host === catalog.selected?.host &&
-                  p.cwd === catalog.selected?.cwd,
-              )
-              .flatMap((p) =>
-                p.sessions.map((s) => ({
-                  key: s.id,
-                  sessionId: s.sessionId || "",
-                  provider: (s.provider || "codex") as "codex" | "claude" | "antigravity",
-                  title: s.title,
-                })),
-              )}
-            onChanged={() => {
-              void catalog.refresh();
-            }}
+            localCliSupported={localCliSupported}
+            localDesktopAgySupported={localDesktopAgySupported}
+            candidateSessions={candidateSessions}
+            onChanged={handleCatalogChanged}
             onAccounts={() => {
               workspace.openAccountProfiles(catalog.selected?.host);
             }}
@@ -260,29 +281,10 @@ function HomeShell() {
           <SessionConversation
             key={workspace.selectedAgentId || "empty"}
             workspace={navigationWorkspace}
-            onTools={() => setToolsOpen(true)}
-            localCliSupported={Boolean(
-              workspace.snapshot.hosts.find((item) => item.alias === "@local")
-                ?.nativeCliSupported,
-            )}
-            localDesktopAgySupported={Boolean(
-              workspace.snapshot.hosts.find((item) => item.alias === "@local")
-                ?.localProviders?.antigravity,
-            )}
-            candidateSessions={catalog.projects
-              .filter(
-                (p) =>
-                  p.host === workspace.selectedAgent?.host &&
-                  p.cwd === workspace.selectedAgent?.cwd,
-              )
-              .flatMap((p) =>
-                p.sessions.map((s) => ({
-                  key: s.id,
-                  sessionId: s.sessionId || "",
-                  provider: (s.provider || "codex") as "codex" | "claude" | "antigravity",
-                  title: s.title,
-                })),
-              )}
+            onTools={openTools}
+            localCliSupported={localCliSupported}
+            localDesktopAgySupported={localDesktopAgySupported}
+            candidateSessions={candidateSessions}
             onSwitchSession={(target: HandoffTargetResult, isNew = false) => {
               if (target.provider === "codex") {
                 catalog.clear();

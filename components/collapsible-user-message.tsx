@@ -1,5 +1,5 @@
 "use client";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
@@ -7,12 +7,34 @@ import "./collapsible-user-message.css";
 
 const OVERFLOW_THRESHOLD_PX = 216;
 
+// Single shared ResizeObserver across all mounted user message bubbles avoids
+// creating dozens/hundreds of observer instances and reflows in long sessions.
+const resizeCallbacks = new WeakMap<Element, () => void>();
+let sharedResizeObserver: ResizeObserver | null = null;
+
+function observeResize(el: Element, callback: () => void) {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!sharedResizeObserver) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        resizeCallbacks.get(entry.target)?.();
+      }
+    });
+  }
+  resizeCallbacks.set(el, callback);
+  sharedResizeObserver.observe(el);
+  return () => {
+    resizeCallbacks.delete(el);
+    sharedResizeObserver?.unobserve(el);
+  };
+}
+
 function formatCompactCount(count: number): string {
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
   return String(count);
 }
 
-export function CollapsibleUserMessage({
+export const CollapsibleUserMessage = memo(function CollapsibleUserMessage({
   value,
   remoteHost,
   remoteCwd,
@@ -34,6 +56,7 @@ export function CollapsibleUserMessage({
     return {
       lines,
       chars,
+      mightOverflow: lines >= 3 || chars >= 100,
       likelyOverflow: lines >= 7 || chars >= 320,
     };
   }, [value]);
@@ -44,17 +67,19 @@ export function CollapsibleUserMessage({
   );
 
   useLayoutEffect(() => {
+    if (!stats.mightOverflow) {
+      setMeasuredOverflow((prev) => (prev === false ? prev : false));
+      return;
+    }
     const el = innerRef.current;
     if (!el) return;
     const measure = () => {
-      setMeasuredOverflow(el.scrollHeight > OVERFLOW_THRESHOLD_PX);
+      const next = el.scrollHeight > OVERFLOW_THRESHOLD_PX;
+      setMeasuredOverflow((prev) => (prev === next ? prev : next));
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [value]);
+    return observeResize(el, measure);
+  }, [value, stats.mightOverflow]);
 
   const collapsible = measuredOverflow ?? stats.likelyOverflow;
   const isCollapsed = collapsible && !expanded;
@@ -120,4 +145,4 @@ export function CollapsibleUserMessage({
       )}
     </div>
   );
-}
+});

@@ -1,7 +1,16 @@
 "use client";
-import { useSessionDraft } from "@/features/conversation/use-session-draft";
+import {
+  getSessionDraft,
+  setSessionDraft,
+} from "@/features/conversation/use-session-draft";
 import { type SshTerminalTarget } from "@/app/components/ssh-terminal";
-import { useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 import type {
   Agent,
   AuthProfilesState,
@@ -211,8 +220,21 @@ export function useWorkspaceState() {
     yolo: true,
     transport: "app-server" as "app-server" | "tmux",
   });
-  const [instructionDraft, setInstructionDraft] =
-    useSessionDraft(selectedAgentId);
+  const selectedAgentIdRef = useRef(selectedAgentId);
+  useEffect(() => {
+    selectedAgentIdRef.current = selectedAgentId;
+  }, [selectedAgentId]);
+  const getInstructionDraft = useCallback(
+    () => getSessionDraft(selectedAgentIdRef.current),
+    [],
+  );
+  const setInstructionDraft = useCallback(
+    (value: SetStateAction<string>) => {
+      setSessionDraft(selectedAgentIdRef.current, value);
+    },
+    [],
+  );
+  const instructionDraft = "";
   const [instructionAttachments, setInstructionAttachments] = useState<
     InstructionAttachment[]
   >([]);
@@ -380,6 +402,7 @@ export function useWorkspaceState() {
     newTaskDraft,
     setNewTaskDraft,
     instructionDraft,
+    getInstructionDraft,
     setInstructionDraft,
     instructionAttachments,
     setInstructionAttachments,

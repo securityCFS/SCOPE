@@ -8,7 +8,8 @@ import { readJsonResponse } from "@/lib/http-json";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkbenchState } from "./types";
 
-export function useWorkbench() {
+export function useWorkbench(options?: { active?: boolean }) {
+  const active = options?.active ?? true;
   const [state, setState] = useState<WorkbenchState | null>(null);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -17,28 +18,62 @@ export function useWorkbench() {
   const sequence = useRef(0);
   const loadedRef = useRef(false);
   const failuresRef = useRef(0);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const etagRef = useRef("");
+  const lastJsonRef = useRef("");
+  const activeRef = useRef(active);
+  const hasRunningTasksRef = useRef(false);
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+  const refresh = useCallback(async (signal?: AbortSignal, force = false) => {
     const current = ++sequence.current;
+    const headers: Record<string, string> = {};
+    if (!force && etagRef.current) headers["If-None-Match"] = etagRef.current;
     const response = await fetch(bridgeUrl("/api/workbench"), {
       cache: "no-store",
       signal,
+      headers,
     });
+    if (response.status === 304) {
+      if (mounted.current && current === sequence.current) {
+        loadedRef.current = true;
+        failuresRef.current = 0;
+        setError((prev) => (prev ? "" : prev));
+      }
+      return;
+    }
     const value = await readJsonResponse(response, "无法连接工作台");
     if (!response.ok) throw new Error(value.error || "无法连接工作台");
+    const nextEtag = response.headers.get("etag") || "";
+    const serialized = JSON.stringify(value);
     if (mounted.current && current === sequence.current) {
       loadedRef.current = true;
       failuresRef.current = 0;
-      setState(value);
-      setError("");
+      if (nextEtag) etagRef.current = nextEtag;
+      hasRunningTasksRef.current = Boolean(
+        Array.isArray(value?.tasks) &&
+          value.tasks.some((t: { status?: string }) =>
+            ["queued", "running", "starting", "waiting_permission"].includes(
+              t?.status || "",
+            ),
+          ),
+      );
+      if (serialized !== lastJsonRef.current) {
+        lastJsonRef.current = serialized;
+        setState(value);
+      }
+      setError((prev) => (prev ? "" : prev));
     }
   }, []);
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    const nextInterval = () =>
+      activeRef.current || hasRunningTasksRef.current ? 3000 : 15_000;
     async function poll() {
       if (typeof document !== "undefined" && document.hidden) {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 3000);
+        if (!controller.signal.aborted) timer = setTimeout(poll, nextInterval());
         return;
       }
       try {
@@ -51,7 +86,7 @@ export function useWorkbench() {
           }
         }
       }
-      if (!controller.signal.aborted) timer = setTimeout(poll, 3000);
+      if (!controller.signal.aborted) timer = setTimeout(poll, nextInterval());
     }
     void poll();
     return () => {
@@ -59,7 +94,7 @@ export function useWorkbench() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refresh, active]);
   async function mutate(path: string, body: unknown) {
     setBusy(true);
     setActionError("");
@@ -73,7 +108,7 @@ export function useWorkbench() {
       if (!response.ok) throw new Error(result.error || "操作失败");
       // A successful write stays successful even if the following refresh disconnects.
       try {
-        await refresh();
+        await refresh(undefined, true);
       } catch (e) {
         if (mounted.current) setError((e as Error).message);
       }

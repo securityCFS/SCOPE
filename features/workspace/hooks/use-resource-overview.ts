@@ -165,17 +165,21 @@ export function useResourceOverview({
   }, [gpuUsage.episodes]);
   const snapshotSubmissionTracker =
     snapshot.submissionTracker || emptySnapshot.submissionTracker;
-  const submissionTracker = {
-    ...emptySnapshot.submissionTracker,
-    ...snapshotSubmissionTracker,
-    items: snapshotSubmissionTracker.items || [],
-    calls: snapshotSubmissionTracker.calls || [],
-    launches: snapshotSubmissionTracker.launches || [],
-    alerts: snapshotSubmissionTracker.alerts || [],
-    hosts: snapshotSubmissionTracker.hosts || [],
-  };
-  const submissionHostFailures = submissionTracker.hosts.filter((host) =>
-    Boolean(host.error),
+  const submissionTracker = useMemo(
+    () => ({
+      ...emptySnapshot.submissionTracker,
+      ...snapshotSubmissionTracker,
+      items: snapshotSubmissionTracker.items || [],
+      calls: snapshotSubmissionTracker.calls || [],
+      launches: snapshotSubmissionTracker.launches || [],
+      alerts: snapshotSubmissionTracker.alerts || [],
+      hosts: snapshotSubmissionTracker.hosts || [],
+    }),
+    [snapshotSubmissionTracker],
+  );
+  const submissionHostFailures = useMemo(
+    () => submissionTracker.hosts.filter((host) => Boolean(host.error)),
+    [submissionTracker.hosts],
   );
   const submissionWindowLabel = submissionTracker.windowDays
     ? `最近 ${submissionTracker.windowDays} 天`
@@ -291,38 +295,43 @@ export function useResourceOverview({
     () => excludeActiveSessions(historyState.sessions, allAgents) as Agent[],
     [allAgents, historyState.sessions],
   );
-  const projects = projectList(
-    snapshot.management.projects || [],
-    [...allAgents, ...inactiveAgents].filter((agent) => {
-      const record =
-        snapshot.management.sessions[managementKey(agent)]?.archive;
-      return record
-        ? !["archived", "restoring"].includes(record.phase)
-        : !agent.rollout?.archived;
-    }),
-  ).map((project) => ({
-    ...project,
-    sessions: (project.sessions as Agent[]).map((agent) => ({
-      id: agent.id,
-      sessionId: agent.rollout?.id || "",
-      title:
-        resolvedSummary(agent, snapshot.management).theme ||
-        agent.title ||
-        pathName(agent.cwd),
-      status: agent.status,
-      category: resolvedSummary(agent, snapshot.management).category || "other",
-      historical: Boolean(agent.historical),
-      lastActivityAt: agent.lastActivityAt || agent.rollout?.mtimeMs || agent.pane?.activityAt || null,
-      externalTerminal: !agent.historical && !agent.appServerManaged && !agent.pane && agent.pid > 0,
-      reserved: Boolean(snapshot.management.sessions[managementKey(agent)]?.reserved),
-    })),
-  })) as ProjectEntry[];
+  const projects = useMemo(
+    () =>
+      projectList(
+        snapshot.management.projects || [],
+        [...allAgents, ...inactiveAgents].filter((agent) => {
+          const record =
+            snapshot.management.sessions[managementKey(agent)]?.archive;
+          return record
+            ? !["archived", "restoring"].includes(record.phase)
+            : !agent.rollout?.archived;
+        }),
+      ).map((project) => ({
+        ...project,
+        sessions: (project.sessions as Agent[]).map((agent) => ({
+          id: agent.id,
+          sessionId: agent.rollout?.id || "",
+          title:
+            resolvedSummary(agent, snapshot.management).theme ||
+            agent.title ||
+            pathName(agent.cwd),
+          status: agent.status,
+          category: resolvedSummary(agent, snapshot.management).category || "other",
+          historical: Boolean(agent.historical),
+          lastActivityAt: agent.lastActivityAt || agent.rollout?.mtimeMs || agent.pane?.activityAt || null,
+          externalTerminal: !agent.historical && !agent.appServerManaged && !agent.pane && agent.pid > 0,
+          reserved: Boolean(snapshot.management.sessions[managementKey(agent)]?.reserved),
+        })),
+      })) as ProjectEntry[],
+    [allAgents, inactiveAgents, snapshot.management],
+  );
   const selectedProjectKey =
     hostFilter !== "all" && cwdFilter !== "all"
       ? projectIdentity(hostFilter, cwdFilter)?.key || null
       : null;
-  const selectedProject = projects.find(
-    (project) => project.key === selectedProjectKey,
+  const selectedProject = useMemo(
+    () => projects.find((project) => project.key === selectedProjectKey),
+    [projects, selectedProjectKey],
   );
   const sourceAgents = viewMode === "history" ? inactiveAgents : allAgents;
   const cwdOptions = useMemo(

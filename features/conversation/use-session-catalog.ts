@@ -164,13 +164,15 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [selected, setSelected] = useState<CatalogEntry | null>(null);
   const etag = useRef("");
+  const managedEtag = useRef("");
+  const lastManagedJson = useRef("");
   const loadedRef = useRef(false);
   const failureCount = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const [response, jobs] = await Promise.all([
         fetch(bridgeUrl("/api/session-catalog"), { signal, headers: etag.current ? { "If-None-Match": etag.current } : {} }),
-        fetch(bridgeUrl("/api/cli-conversations"), { signal }),
+        fetch(bridgeUrl("/api/cli-conversations"), { signal, headers: managedEtag.current ? { "If-None-Match": managedEtag.current } : {} }),
       ]);
       if (response.status !== 304) {
         const value = await readJsonResponse(response, "无法扫描会话");
@@ -178,11 +180,20 @@ export function useSessionCatalog(workspace: WorkspaceController) {
         etag.current = response.headers.get("etag") || "";
         setEntries(value.entries); setScans(value.scans); setScanning(value.scanning);
       }
-      const jobsValue = await readJsonResponse<{ entries: CatalogEntry[]; error?: string }>(jobs, "无法读取网页会话");
-      if (!jobs.ok) throw new Error(jobsValue.error || "无法读取网页会话");
+      if (jobs.status !== 304) {
+        const jobsValue = await readJsonResponse<{ entries: CatalogEntry[]; error?: string }>(jobs, "无法读取网页会话");
+        if (!jobs.ok) throw new Error(jobsValue.error || "无法读取网页会话");
+        managedEtag.current = jobs.headers.get("etag") || "";
+        const serialized = JSON.stringify(jobsValue.entries);
+        if (serialized !== lastManagedJson.current) {
+          lastManagedJson.current = serialized;
+          setManaged(jobsValue.entries);
+        }
+      }
       failureCount.current = 0;
       loadedRef.current = true;
-      setManaged(jobsValue.entries); setError(""); setLoaded(true);
+      setError((prev) => (prev ? "" : prev));
+      setLoaded((prev) => (prev ? prev : true));
     } catch (cause) {
       if (signal?.aborted) return;
       failureCount.current += 1;
@@ -198,9 +209,31 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     return () => { controller.abort(); clearInterval(timer); };
   }, [refresh, scanning]);
   const combined = useMemo(() => {
-    const ids = new Set(managed.filter((entry) => entry.sessionId).map((entry) => JSON.stringify([entry.host, entry.provider, entry.sessionId])));
-    const enriched = managed.map(item => { const native = entries.find(entry => entry.host === item.host && entry.provider === item.provider && entry.sessionId === item.sessionId); const activeSubagents = Math.max(item.activeSubagents || 0, native?.activeSubagents || 0); return { ...item, historyVersion: native?.historyVersion, phase: native?.phase || item.phase, profile: item.profile || native?.profile, activeSubagents, externalLock: native?.externalLock || null }; });
-    return [...enriched, ...entries.filter((entry) => !ids.has(entry.key) && !managed.some((item) => item.key === entry.key))];
+    const entriesByNative = new Map<string, CatalogEntry>();
+    for (const entry of entries) {
+      if (entry.sessionId) {
+        entriesByNative.set(`${entry.host}\0${entry.provider}\0${entry.sessionId}`, entry);
+      }
+    }
+    const ids = new Set<string>();
+    const managedKeys = new Set<string>();
+    const enriched = managed.map((item) => {
+      managedKeys.add(item.key);
+      if (item.sessionId) ids.add(JSON.stringify([item.host, item.provider, item.sessionId]));
+      const native = item.sessionId
+        ? entriesByNative.get(`${item.host}\0${item.provider}\0${item.sessionId}`)
+        : undefined;
+      const activeSubagents = Math.max(item.activeSubagents || 0, native?.activeSubagents || 0);
+      return {
+        ...item,
+        historyVersion: native?.historyVersion,
+        phase: native?.phase || item.phase,
+        profile: item.profile || native?.profile,
+        activeSubagents,
+        externalLock: native?.externalLock || null,
+      };
+    });
+    return [...enriched, ...entries.filter((entry) => !ids.has(entry.key) && !managedKeys.has(entry.key))];
   }, [entries, managed]);
   const selectedHistory = workspace.selectedAgent?.historical ? workspace.selectedAgent : null;
   const historyUpdate = selectedHistory && entries.find(entry => entry.provider === "codex" && entry.host === selectedHistory.host && entry.sessionId === selectedHistory.rollout?.id);
@@ -220,6 +253,7 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   }, [historyId, historyActivity, setHistoryState]);
   const projects = useMemo(() => {
     const result: ProjectEntry[] = workspace.projects.map((project) => ({ ...project, sessions: project.sessions.map(session => ({ ...session })) }));
+    const projectByKey = new Map<string, ProjectEntry>(result.map((project) => [project.key, project]));
     const codexSessions = new Map(result.flatMap(project => project.sessions.filter(session => session.sessionId).map(session => [JSON.stringify([project.host, session.sessionId]), session] as const)));
     for (const entry of combined) {
       if (["archived", "deleted"].includes(entry.phase || "")) continue;
@@ -227,8 +261,8 @@ export function useSessionCatalog(workspace: WorkspaceController) {
       const matched = entry.provider === "codex" ? codexSessions.get(JSON.stringify([entry.host, entry.sessionId])) : undefined;
       if (matched) { matched.lastActivityAt = Math.max(matched.lastActivityAt || 0, activityTime(entry.updatedAt)); continue; }
       const key = projectIdentity(entry.host, entry.cwd)?.key || JSON.stringify([entry.host, entry.cwd]);
-      let project = result.find((item) => item.key === key);
-      if (!project) { project = { key, host: entry.host, cwd: entry.cwd, name: entry.cwd ? entry.cwd.split(/[\\/]/).filter(Boolean).at(-1) || entry.cwd : "未记录目录", pinned: false, sessions: [] }; result.push(project); }
+      let project = projectByKey.get(key);
+      if (!project) { project = { key, host: entry.host, cwd: entry.cwd, name: entry.cwd ? entry.cwd.split(/[\\/]/).filter(Boolean).at(-1) || entry.cwd : "未记录目录", pinned: false, sessions: [] }; result.push(project); projectByKey.set(key, project); }
       const management = workspace.snapshot.management.sessions[`${entry.host}:${entry.sessionId}`];
       const activeSubagents = entry.activeSubagents || 0;
       const externalTerminal = Boolean(entry.externalLock?.locked && !["running", "launching", "waiting_permission", "stopping", "finishing"].includes(entry.status || ""));
@@ -252,18 +286,23 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     return true;
   }
   async function scan() { await conversationRequest("/api/session-catalog/scan", {}); await refresh(); }
-  function created(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); setManaged((value) => [...value.filter((item) => item.key !== entry.key), { ...entry, managed: true }]); setSelected({ ...entry, managed: true }); workspace.setSelectedAgentId(null); void refresh(); }
-  const currentSelection = selected ? combined.find(entry => entry.key === selected.key) || selected : null;
+  function created(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); managedEtag.current = ""; lastManagedJson.current = ""; setManaged((value) => [...value.filter((item) => item.key !== entry.key), { ...entry, managed: true }]); setSelected({ ...entry, managed: true }); workspace.setSelectedAgentId(null); void refresh(); }
+  const currentSelection = useMemo(() => (selected ? combined.find(entry => entry.key === selected.key) || selected : null), [selected, combined]);
   async function archiveNative(key: string, action: string) {
     setArchiveBusy(true);
     try {
       await conversationRequest("/api/cli-conversations/state", { key, action });
       if (selected?.key === key) setSelected(null);
       etag.current = "";
+      managedEtag.current = "";
       await refresh();
     } catch (cause) { workspace.setActionNotice({ kind: "error", text: (cause as Error).message }); }
     finally { setArchiveBusy(false); }
   }
-  const nativeArchives = combined.filter(entry => ["claude", "antigravity"].includes(entry.provider) && ["archived", "deleted"].includes(entry.phase || ""));
-  return { projects, loaded, selected: currentSelection, select, clear: () => setSelected(null), created, scans, scanning, error, scan, refresh, archiveNative, archiveBusy, nativeArchives };
+  const nativeArchives = useMemo(
+    () => combined.filter(entry => ["claude", "antigravity"].includes(entry.provider) && ["archived", "deleted"].includes(entry.phase || "")),
+    [combined],
+  );
+  const clear = useCallback(() => setSelected(null), []);
+  return { projects, loaded, selected: currentSelection, select, clear, created, scans, scanning, error, scan, refresh, archiveNative, archiveBusy, nativeArchives };
 }
