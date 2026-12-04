@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, ChevronRight, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import {
   historyContainsUserPrompt,
@@ -12,6 +12,7 @@ import { useNativeHistory, type NativeSubagent } from "./use-native-history";
 import { InlineTaskSubagentGroup, NativeHistoryView } from "./NativeHistoryView";
 import { NativeErrorCard } from "./NativeErrorCard";
 import { useNativeScroll } from "./use-native-scroll";
+import { setSessionDraft, useSessionDraft } from "./use-session-draft";
 import { NativeModelControl } from "./NativeModelControl";
 import { NativeElicitation } from "./NativeElicitation";
 import {
@@ -175,7 +176,7 @@ function mergeNativeSubagents(
   return Array.from(byKey.values());
 }
 
-function NativeSubagentsPanel({
+const NativeSubagentsPanel = memo(function NativeSubagentsPanel({
   subagents,
   totalCount,
   canInspect,
@@ -302,7 +303,339 @@ function NativeSubagentsPanel({
       )}
     </details>
   );
-}
+});
+
+type ComposerSubmitPayload = {
+  rawDraft: string;
+  preview: string;
+  tokens: Array<{ token: string }>;
+  modeOverride?: DeliveryMode;
+  clearAttachments: () => void;
+};
+
+const NativeComposerForm = memo(function NativeComposerForm({
+  entry,
+  liveCommands,
+  isLocalReadOnly,
+  isLocalDesktopAgy,
+  isExternalLocked,
+  isComposerReadOnly,
+  working,
+  canControl,
+  sending,
+  controlBusy,
+  hasPendingControl,
+  conversationInteractive,
+  deliveryMode,
+  setDeliveryMode,
+  permissionMode,
+  setPermissionMode,
+  model,
+  setModel,
+  effort,
+  setEffort,
+  autoSupported,
+  setAutoSupported,
+  localCliSupported,
+  activeAgyProfile,
+  providerName,
+  onError,
+  onStop,
+  onSubmitPayload,
+}: {
+  entry: CatalogEntry;
+  liveCommands?: { name: string; description?: string }[];
+  isLocalReadOnly: boolean;
+  isLocalDesktopAgy: boolean;
+  isExternalLocked: boolean;
+  isComposerReadOnly: boolean;
+  working: boolean;
+  canControl: boolean;
+  sending: boolean;
+  controlBusy: boolean;
+  hasPendingControl: boolean;
+  conversationInteractive: boolean;
+  deliveryMode: DeliveryMode;
+  setDeliveryMode: React.Dispatch<React.SetStateAction<DeliveryMode>>;
+  permissionMode: NativePermission;
+  setPermissionMode: React.Dispatch<React.SetStateAction<NativePermission>>;
+  model: string;
+  setModel: React.Dispatch<React.SetStateAction<string>>;
+  effort: string;
+  setEffort: React.Dispatch<React.SetStateAction<string>>;
+  autoSupported: boolean | null;
+  setAutoSupported: React.Dispatch<React.SetStateAction<boolean | null>>;
+  localCliSupported: boolean;
+  activeAgyProfile: string;
+  providerName: string;
+  onError: (msg: string) => void;
+  onStop: () => void;
+  onSubmitPayload: (payload: ComposerSubmitPayload) => Promise<void>;
+}) {
+  const [draft, setDraft] = useSessionDraft(entry.key);
+  const composer = useRef<HTMLFormElement>(null);
+  const { tr } = useLocale();
+  const attach = useComposerAttachments({
+    host: entry.host,
+    scope: entry.key,
+    onError,
+  });
+  const slash = useSlashCommands({
+    provider: entry.provider,
+    host: entry.host,
+    cwd: entry.cwd,
+    sessionId: entry.sessionId,
+    draft,
+    setDraft,
+    disabled: isLocalReadOnly,
+    liveCommands: liveCommands?.length ? liveCommands : undefined,
+    onLocal: (name) => {
+      if (name === "stop") {
+        onStop();
+        return;
+      }
+      const button = composer.current?.querySelector<HTMLButtonElement>(
+        name === "permissions"
+          ? ".native-permission-control button"
+          : ".native-model-trigger",
+      );
+      if (button?.disabled)
+        onError("本轮结束后可调整下一轮的模型、强度和权限。");
+      else button?.click();
+    },
+  });
+
+  function formatPreview(rawText: string) {
+    const trimmed = rawText.trim();
+    const names = attach.attachments.map((item) => item.name).filter(Boolean);
+    if (!names.length) return trimmed;
+    const badge = `[附件: ${names.join(", ")}]`;
+    return trimmed ? `${trimmed}\n${badge}` : badge;
+  }
+
+  function submit(modeOverride?: DeliveryMode) {
+    if (sending) return;
+    if (slash.handleLocal()) return;
+    const hasContent = Boolean(draft.trim() || attach.readyTokens.length > 0);
+    if (
+      !hasContent ||
+      attach.hasUnready ||
+      (working && !canControl) ||
+      isComposerReadOnly ||
+      !entry.cwd
+    ) {
+      return;
+    }
+    void onSubmitPayload({
+      rawDraft: draft,
+      preview: formatPreview(draft),
+      tokens: attach.readyTokens,
+      modeOverride,
+      clearAttachments: attach.clear,
+    });
+  }
+
+  return (
+    <>
+      <form
+        ref={composer}
+        className="native-composer"
+        onDragOver={attach.onDragOver}
+        onDrop={attach.onDrop}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <ComposerAttachmentList
+          attachments={attach.attachments}
+          onRemove={attach.remove}
+        />
+        <ComposerAttachmentInput
+          inputRef={attach.inputRef}
+          onFiles={attach.uploadFiles}
+        />
+        {slash.panel}
+        <textarea
+          {...slash.inputProps}
+          aria-label={tr("发送消息", "Send message")}
+          placeholder={
+            isLocalDesktopAgy
+              ? tr(
+                  "本机 Antigravity Desktop 支持新建派发、进度监控与归档；多轮续聊请在 Antigravity 客户端中继续",
+                  "Local Antigravity Desktop supports dispatching new sessions, live monitoring & archiving; continue multi-turn replies in the Antigravity app",
+                )
+              : isLocalReadOnly
+                ? tr("本机历史记录仅支持只读查看", "Local history is read-only")
+                : isExternalLocked
+                  ? tr(
+                      "原外部终端占用中（只读锁定）· 请在原终端继续或退出后接管",
+                      "Locked by external terminal (read-only) · Reply in original terminal or exit it to take over",
+                    )
+                  : !entry.cwd
+                    ? tr("缺少工作目录，暂无法继续发送", "Working directory is required")
+                    : working && canControl
+                      ? deliveryMode === "steer"
+                        ? tr("输入实时引导消息，立即调整当前任务…", "Steer the active turn immediately…")
+                        : tr("加入消息队列（当前轮完成后自动发送，或点 → 立即引导）…", "Queue a follow-up (runs next, or tap → to steer)…")
+                      : tr("继续对话…（支持拖拽或粘贴附件）", "Continue conversation… (drop or paste files)")
+          }
+          rows={2}
+          disabled={isComposerReadOnly || !entry.cwd}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onPaste={attach.onPaste}
+          onKeyDown={(event) => {
+            if (slash.onKeyDown(event)) return;
+            if (
+              working &&
+              canControl &&
+              event.altKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              event.key.toLowerCase() === "m"
+            ) {
+              event.preventDefault();
+              if (draft.trim() || attach.readyTokens.length > 0) {
+                submit("steer");
+              } else {
+                setDeliveryMode((mode) => (mode === "queue" ? "steer" : "queue"));
+              }
+              return;
+            }
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229
+            ) {
+              event.preventDefault();
+              const forceSteer =
+                working && canControl && (event.ctrlKey || event.metaKey);
+              submit(forceSteer ? "steer" : undefined);
+            }
+          }}
+        />
+        <footer>
+          <span className="native-provider-badge" title={providerName}>
+            <AgentLogo provider={entry.provider} />
+            <span>{providerName}</span>
+          </span>
+          <ComposerAttachmentButton
+            compact
+            uploading={attach.uploading}
+            disabled={isComposerReadOnly || !entry.cwd || (working && !canControl)}
+            onClick={attach.openPicker}
+          />
+          <NativePermissionControl
+            autoSupported={autoSupported}
+            provider={entry.provider}
+            compact
+            value={permissionMode}
+            onChange={setPermissionMode}
+            disabled={working || isComposerReadOnly}
+          />
+          <NativeModelControl
+            onAutoSupportChange={setAutoSupported}
+            allowLocal={localCliSupported}
+            agyProfile={activeAgyProfile}
+            effort={effort}
+            onEffortChange={setEffort}
+            compact
+            host={entry.host}
+            provider={entry.provider}
+            value={model}
+            onChange={setModel}
+            disabled={working || isComposerReadOnly}
+          />
+          {working && canControl && (
+            <DeliveryModeToggle
+              mode={deliveryMode}
+              onChange={setDeliveryMode}
+              disabled={isComposerReadOnly}
+            />
+          )}
+          {canControl && (
+            <button
+              className="native-stop"
+              type="button"
+              aria-label={`停止 ${providerName}`}
+              title="停止当前 SCOPE 任务"
+              disabled={controlBusy || hasPendingControl}
+              onClick={onStop}
+            >
+              <Square size={14} />
+            </button>
+          )}
+          <button
+            type="submit"
+            className={working && canControl && deliveryMode === "steer" ? "is-steer-submit" : undefined}
+            aria-label={
+              working && canControl && deliveryMode === "steer"
+                ? tr("立即引导发送", "Steer now")
+                : tr("发送消息", "Send message")
+            }
+            title={
+              working && canControl
+                ? deliveryMode === "steer"
+                  ? tr("立即引导发送 (Ctrl+Enter / Alt+M)", "Steer now (Ctrl+Enter / Alt+M)")
+                  : tr("加入队列 (Enter)，Ctrl+Enter 或 Alt+M 立即引导", "Queue (Enter), Ctrl+Enter or Alt+M to steer")
+                : tr("发送消息 (Enter)", "Send (Enter)")
+            }
+            disabled={
+              sending ||
+              (working && !canControl) ||
+              (!working && (controlBusy || hasPendingControl)) ||
+              (!draft.trim() && attach.attachments.length === 0) ||
+              attach.hasUnready ||
+              isComposerReadOnly ||
+              !entry.cwd
+            }
+          >
+            {working && canControl && deliveryMode === "steer" ? (
+              <ArrowRight size={16} />
+            ) : (
+              <ArrowUp size={16} />
+            )}
+          </button>
+        </footer>
+      </form>
+      <p
+        className={`native-note${!isLocalReadOnly && !isExternalLocked ? " native-compose-hint" : ""}`}
+      >
+        {isLocalDesktopAgy
+          ? tr(
+              "本机 Antigravity Desktop 实时同步 / 新建本机 AGY 会话请点「新建会话」或在工作台派发",
+              "Local Antigravity Desktop live sync / Use New Conversation or Workbench to dispatch a new local AGY session",
+            )
+          : isLocalReadOnly
+            ? tr(
+                "本机历史只读 / 新建 Claude / Antigravity 会话请选择远程设备",
+                "Local history is read-only / Choose a remote host for new Claude / Antigravity sessions",
+              )
+          : isExternalLocked
+            ? tr(
+                "正在只读监控外部终端会话 / 原终端退出后自动解锁发送",
+                "Watching external terminal session (read-only) / Unlocks automatically after terminal exits",
+              )
+            : working && canControl
+              ? deliveryMode === "steer"
+                ? tr(
+                    "Enter 立即引导 / Alt+M 切换模式 / Shift + Enter 换行",
+                    "Enter to steer now / Alt+M to toggle mode / Shift + Enter for newline",
+                  )
+                : tr(
+                    "Enter 加入队列 / Ctrl+Enter 或 Alt+M 立即引导 / Shift + Enter 换行",
+                    "Enter to queue / Ctrl+Enter or Alt+M to steer now / Shift + Enter for newline",
+                  )
+              : tr(
+                  `${permissionMode === "full" ? "完全访问 / 跳过权限审批 / " : ""}Enter 发送 / Shift + Enter 换行${working && !conversationInteractive ? " / 回复在本轮结束后显示" : ""}`,
+                  `${permissionMode === "full" ? "Full access / Skipping approvals / " : ""}Enter to send / Shift + Enter for newline${working && !conversationInteractive ? " / Reply displays after turn finishes" : ""}`,
+                )}
+      </p>
+    </>
+  );
+});
 
 export function NativeConversation({
   entry,
@@ -340,7 +673,6 @@ export function NativeConversation({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("queue");
   const [readError, setReadError] = useState("");
   const [controlBusy, setControlBusy] = useState(false);
-  const [draft, setDraft] = useState("");
   const [model, setModel] = useState(entry.model || "");
   const [effort, setEffort] = useState("");
   const [autoSupported, setAutoSupported] = useState<boolean | null>(null);
@@ -360,14 +692,8 @@ export function NativeConversation({
     id: string | null;
   } | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const composer = useRef<HTMLFormElement>(null);
   const { tr } = useLocale();
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
-  const attach = useComposerAttachments({
-    host: entry.host,
-    scope: entry.key,
-    onError: setError,
-  });
   const isLocalReadOnly = entry.host === LOCAL_HOST && !localCliSupported;
   const isLocalDesktopAgy =
     isLocalReadOnly &&
@@ -377,14 +703,6 @@ export function NativeConversation({
     entry.provider === "antigravity"
       ? conversation?.agyProfile || entry.profile || ""
       : "";
-  const slash = useSlashCommands({provider:entry.provider,host:entry.host,cwd:entry.cwd,sessionId:entry.sessionId,
-    draft,setDraft,disabled:isLocalReadOnly,liveCommands:conversation?.commands?.length ? conversation.commands : undefined,
-    onLocal: name => {
-      if (name === "stop") { void control("stop"); return; }
-      const button = composer.current?.querySelector<HTMLButtonElement>(name === "permissions" ? '.native-permission-control button' : '.native-model-trigger');
-      if (button?.disabled) setError("本轮结束后可调整下一轮的模型、强度和权限。");
-      else button?.click();
-    }});
   const working =
     sending ||
     ACTIVE.includes(conversation?.status || "");
@@ -398,11 +716,11 @@ export function NativeConversation({
     if (pendingControl) {
       const receipt = value.controlResults?.find(item => item.id === pendingControl.id);
       if (receipt) {
-        if (receipt.status === "rejected") { setError(receipt.error || "操作未接收"); if (pendingControl.prompt) setDraft(pendingControl.prompt); }
+        if (receipt.status === "rejected") { setError(receipt.error || "操作未接收"); if (pendingControl.prompt) setSessionDraft(entry.key, pendingControl.prompt); }
         pendingControlRef.current = null; setPendingControl(null);
       } else if (!ACTIVE.includes(value.status)) {
         setError("本轮已结束，控制请求未确认，请核对后重试");
-        if (pendingControl.prompt) setDraft(pendingControl.prompt);
+        if (pendingControl.prompt) setSessionDraft(entry.key, pendingControl.prompt);
         pendingControlRef.current = null; setPendingControl(null);
       }
     }
@@ -419,7 +737,7 @@ export function NativeConversation({
       if (receipt) {
         if (receipt.status === "rejected") {
           setError(receipt.error || "操作未接收");
-          if (item.rawDraft) setDraft((cur) => (cur ? cur : item.rawDraft!));
+          if (item.rawDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : item.rawDraft!));
         }
         continue;
       }
@@ -435,7 +753,7 @@ export function NativeConversation({
       if (!isActive && !item.inFlight) {
         if (item.rawDraft) {
           setError("本轮已结束，消息未确认，已恢复到输入框");
-          setDraft((cur) => (cur ? cur : item.rawDraft!));
+          setSessionDraft(entry.key, (cur) => (cur ? cur : item.rawDraft!));
         }
         continue;
       }
@@ -646,13 +964,6 @@ export function NativeConversation({
     finally { setControlBusy(false); }
   }
   const canControl = Boolean(conversation?.interactive && ["running", "waiting_permission"].includes(conversation.status));
-  function formatOptimisticPreview(rawText: string) {
-    const trimmed = rawText.trim();
-    const names = attach.attachments.map((item) => item.name).filter(Boolean);
-    if (!names.length) return trimmed;
-    const badge = `[附件: ${names.join(", ")}]`;
-    return trimmed ? `${trimmed}\n${badge}` : badge;
-  }
   function resolveAttemptId(rawText: string, tokens: Array<{ token: string }>) {
     const signature = JSON.stringify({
       text: rawText.trim(),
@@ -666,17 +977,18 @@ export function NativeConversation({
     sendAttemptRef.current = { key: entry.key, signature, id };
     return id;
   }
-  async function sendLiveControl(mode: DeliveryMode) {
+  async function sendLiveControl(
+    mode: DeliveryMode,
+    payload: ComposerSubmitPayload,
+  ) {
     if (sendLockRef.current) return;
-    const rawDraft = draft;
-    const preview = formatOptimisticPreview(rawDraft);
-    const tokens = attach.readyTokens;
+    const { rawDraft, preview, tokens, clearAttachments } = payload;
     const id = resolveAttemptId(rawDraft, tokens);
     sendLockRef.current = true;
     setError("");
     // Instant mobile-first feedback: clear composer and surface the item immediately.
-    setDraft("");
-    attach.clear();
+    setSessionDraft(entry.key, "");
+    clearAttachments();
     const optimistic: OptimisticControl = {
       id,
       action: mode === "steer" ? "steer" : "message",
@@ -712,7 +1024,7 @@ export function NativeConversation({
     } catch (cause) {
       updateOptimisticControls((prev) => prev.filter((item) => item.id !== id));
       setError((cause as Error).message);
-      if (rawDraft) setDraft((cur) => (cur ? cur : rawDraft));
+      if (rawDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : rawDraft));
     } finally {
       sendLockRef.current = false;
     }
@@ -765,28 +1077,26 @@ export function NativeConversation({
       setError((cause as Error).message);
     }
   }
-  async function send(modeOverride?: DeliveryMode) {
+  async function sendPayload(payload: ComposerSubmitPayload) {
     if (sendLockRef.current || sending) return;
-    if (slash.handleLocal()) return;
-    const hasContent = Boolean(draft.trim() || attach.readyTokens.length > 0);
-    if (!hasContent || attach.hasUnready || (working && !canControl) || isComposerReadOnly || !entry.cwd)
+    const { rawDraft, preview, tokens, modeOverride, clearAttachments } = payload;
+    const hasContent = Boolean(rawDraft.trim() || tokens.length > 0);
+    if (!hasContent || (working && !canControl) || isComposerReadOnly || !entry.cwd)
       return;
     if (working && canControl) {
-      void sendLiveControl(modeOverride || deliveryMode);
+      void sendLiveControl(modeOverride || deliveryMode, payload);
       return;
     }
     if (controlBusy || pendingControl) return;
     sendLockRef.current = true;
-    const prevDraft = draft;
-    const preview = formatOptimisticPreview(prevDraft);
-    const tokens = attach.readyTokens;
+    const prevDraft = rawDraft;
     const requestId = resolveAttemptId(prevDraft, tokens);
     const optId = `opt-${requestId}`;
     setSending(true);
     setError("");
     // Instant mobile feedback: clear input and display user bubble before network roundtrip.
-    setDraft("");
-    attach.clear();
+    setSessionDraft(entry.key, "");
+    clearAttachments();
     setOptimisticTurn({ id: optId, prompt: preview, createdAt: Date.now() });
     toBottom();
     try {
@@ -810,7 +1120,7 @@ export function NativeConversation({
       onChanged();
     } catch (cause) {
       setOptimisticTurn(null);
-      if (prevDraft) setDraft((cur) => (cur ? cur : prevDraft));
+      if (prevDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : prevDraft));
       setError((cause as Error).message);
     } finally {
       sendLockRef.current = false;
@@ -892,6 +1202,97 @@ export function NativeConversation({
   const providerQuota =
     providerQuotaState?.key === quotaScopeKey ? providerQuotaState.quota : null;
   const providerName = entry.provider === "claude" ? "Claude" : "Antigravity";
+  const loadEarlierHistory = useCallback(
+    () => older(nativeHistory.earlier),
+    [older, nativeHistory.earlier],
+  );
+  const handleInspectSubagent = useCallback(
+    (item: NativeSubagent) =>
+      setOpenSubagent({
+        entryKey: entry.key,
+        id: item.childId || item.agentId || item.id,
+      }),
+    [entry.key],
+  );
+  const handleInspectSubagentId = useCallback(
+    (subId: string) => setOpenSubagent({ entryKey: entry.key, id: subId }),
+    [entry.key],
+  );
+  const handleOpenSubagentDirectory = useCallback(
+    () => setOpenSubagent({ entryKey: entry.key, id: null }),
+    [entry.key],
+  );
+  const handleContinueDraft = useCallback(
+    (promptText: string) => setSessionDraft(entry.key, promptText),
+    [entry.key],
+  );
+  const preparedSpoolTurns = useMemo(() => {
+    const historyMessages = nativeHistory.history?.messages || [];
+    const historyInlineSubagentIds = new Set(
+      historyMessages
+        .filter((m) => m.role === "subagent_group")
+        .flatMap((m) =>
+          (m.subagents || [])
+            .map((s) => s.childId || s.agentId || s.id)
+            .filter(Boolean),
+        ),
+    );
+    return visibleSpoolTurns(historyMessages, conversation?.turns || []).map(
+      (turn) => ({
+        turn,
+        turnSubagents: (turn.subagents || []).filter((item) => {
+          const sid = item.childId || item.agentId || item.id;
+          if (sid && historyInlineSubagentIds.has(sid)) return false;
+          if (
+            turn.createdAt &&
+            item.updatedAt &&
+            item.updatedAt < turn.createdAt - 5_000
+          ) {
+            return false;
+          }
+          return true;
+        }),
+        promptAlreadyInHistory: historyContainsUserTurn(historyMessages, turn),
+        visibleEvents: (turn.events || []).filter(
+          (event) =>
+            !(
+              event.kind === "user" &&
+              event.text &&
+              historyContainsUserPrompt(
+                historyMessages,
+                event.text,
+                turn.createdAt || 0,
+              )
+            ),
+        ),
+      }),
+    );
+  }, [nativeHistory.history?.messages, conversation?.turns]);
+  const showFooterSubagentsPanel = useMemo(() => {
+    if (!subagentPrefs.showInlineCards) return false;
+    if (workingSubagentsCount > 0) return true;
+    if (subagents.length === 0) return false;
+    const inlineIds = new Set(
+      (nativeHistory.history?.messages || [])
+        .filter((m) => m.role === "subagent_group")
+        .flatMap((m) =>
+          (m.subagents || []).map((s) => s.childId || s.agentId || s.id),
+        ),
+    );
+    return inlineIds.size === 0 || subagents.length > inlineIds.size;
+  }, [
+    subagentPrefs.showInlineCards,
+    workingSubagentsCount,
+    subagents.length,
+    nativeHistory.history?.messages,
+  ]);
+  const footerSubagents = useMemo(
+    () =>
+      workingSubagentsCount > 0
+        ? subagents.filter((item) => item.status === "working")
+        : subagents.slice(0, 6),
+    [workingSubagentsCount, subagents],
+  );
   const taskGroup = useMemo(
     () =>
       findTaskGroupForSession(management, {
@@ -1057,61 +1458,21 @@ export function NativeConversation({
             cwd={entry.cwd}
             canInspectSubagent={canInspectSubagents}
             onAccounts={!isLocalReadOnly ? onAccounts : undefined}
-            onInspectSubagent={(item) =>
-              setOpenSubagent({
-                entryKey: entry.key,
-                id: item.childId || item.agentId || item.id,
-              })
-            }
-            value={{
-              ...nativeHistory,
-              earlier: () => older(nativeHistory.earlier),
-            }}
+            onInspectSubagent={handleInspectSubagent}
+            history={nativeHistory.history}
+            busy={nativeHistory.busy}
+            error={nativeHistory.error}
+            available={nativeHistory.available}
+            earlier={loadEarlierHistory}
+            refresh={nativeHistory.refresh}
           />
-          {(() => {
-            const historyMessages = nativeHistory.history?.messages || [];
-            const historyInlineSubagentIds = new Set(
-              historyMessages
-                .filter((m) => m.role === "subagent_group")
-                .flatMap((m) =>
-                  (m.subagents || [])
-                    .map((s) => s.childId || s.agentId || s.id)
-                    .filter(Boolean),
-                ),
-            );
-            return visibleSpoolTurns(
-              historyMessages,
-              conversation?.turns || [],
-            ).map((turn) => {
-              const turnSubagents = (turn.subagents || []).filter((item) => {
-                const sid = item.childId || item.agentId || item.id;
-                if (sid && historyInlineSubagentIds.has(sid)) return false;
-                if (
-                  turn.createdAt &&
-                  item.updatedAt &&
-                  item.updatedAt < turn.createdAt - 5_000
-                ) {
-                  return false;
-                }
-                return true;
-              });
-              const promptAlreadyInHistory = historyContainsUserTurn(
-                historyMessages,
-                turn,
-              );
-              const visibleEvents = (turn.events || []).filter(
-                (event) =>
-                  !(
-                    event.kind === "user" &&
-                    event.text &&
-                    historyContainsUserPrompt(
-                      historyMessages,
-                      event.text,
-                      turn.createdAt || 0,
-                    )
-                  ),
-              );
-              return (
+          {preparedSpoolTurns.map(
+            ({
+              turn,
+              turnSubagents,
+              promptAlreadyInHistory,
+              visibleEvents,
+            }) => (
               <div className="native-turn" key={turn.id}>
                 {!promptAlreadyInHistory && (
                   <div className="native-message-block is-user">
@@ -1134,21 +1495,14 @@ export function NativeConversation({
                   cwd={entry.cwd}
                   subagents={subagents}
                   canInspectSubagent={canInspectSubagents}
-                  onInspectSubagent={(subId) =>
-                    setOpenSubagent({ entryKey: entry.key, id: subId })
-                  }
+                  onInspectSubagent={handleInspectSubagentId}
                 />
                 {subagentPrefs.showInlineCards &&
                   turnSubagents.length > 0 && (
                   <InlineTaskSubagentGroup
                     subagents={turnSubagents}
                     canInspect={canInspectSubagents}
-                    onInspect={(item) =>
-                      setOpenSubagent({
-                        entryKey: entry.key,
-                        id: item.childId || item.agentId || item.id,
-                      })
-                    }
+                    onInspect={handleInspectSubagent}
                   />
                 )}
                 {turn.status === "stopped" && <p className="native-note">已停止，保留已产生的消息和操作记录。</p>}
@@ -1170,14 +1524,13 @@ export function NativeConversation({
                     errorDetail={turn.errorDetail}
                     rateLimit={turn.rateLimit}
                     canContinue={!working && !isComposerReadOnly}
-                    onContinue={(promptText) => setDraft(promptText)}
+                    onContinue={handleContinueDraft}
                     onAccounts={!isLocalReadOnly ? onAccounts : undefined}
                   />
                 )}
               </div>
-              );
-            });
-          })()}
+            ),
+          )}
           {optimisticTurn &&
             !historyContainsUserPrompt(
               nativeHistory.history?.messages || [],
@@ -1206,36 +1559,13 @@ export function NativeConversation({
               respond={(decision, content) => void control("permission", { requestId: request.id, decision, content })} />
             : <NativePermissionRequest key={request.id} request={request} provider={providerName} disabled={controlBusy || Boolean(pendingControl) || !canControl}
               respond={(decision, answers, optionId) => void control("permission", { requestId: request.id, decision, answers, optionId })} />)}
-          {subagentPrefs.showInlineCards &&
-            (workingSubagentsCount > 0 ||
-            (subagents.length > 0 &&
-              (() => {
-                const inlineIds = new Set(
-                  (nativeHistory.history?.messages || [])
-                    .filter((m) => m.role === "subagent_group")
-                    .flatMap((m) =>
-                      (m.subagents || []).map((s) => s.childId || s.agentId || s.id),
-                    ),
-                );
-                return inlineIds.size === 0 || subagents.length > inlineIds.size;
-              })())) && (
+          {showFooterSubagentsPanel && (
             <NativeSubagentsPanel
-              subagents={
-                workingSubagentsCount > 0
-                  ? subagents.filter((item) => item.status === "working")
-                  : subagents.slice(0, 6)
-              }
+              subagents={footerSubagents}
               totalCount={totalSubagentsCount}
               canInspect={canInspectSubagents}
-              onInspect={(item) =>
-                setOpenSubagent({
-                  entryKey: entry.key,
-                  id: item.childId || item.agentId || item.id,
-                })
-              }
-              onOpenDirectory={() =>
-                setOpenSubagent({ entryKey: entry.key, id: null })
-              }
+              onInspect={handleInspectSubagent}
+              onOpenDirectory={handleOpenSubagentDirectory}
             />
           )}
           {working && (
@@ -1311,189 +1641,36 @@ export function NativeConversation({
             disabled={isComposerReadOnly}
           />
         )}
-        <form
-          ref={composer}
-          className="native-composer"
-          onDragOver={attach.onDragOver}
-          onDrop={attach.onDrop}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <ComposerAttachmentList
-            attachments={attach.attachments}
-            onRemove={attach.remove}
-          />
-          <ComposerAttachmentInput
-            inputRef={attach.inputRef}
-            onFiles={attach.uploadFiles}
-          />
-          {slash.panel}
-          <textarea
-            {...slash.inputProps}
-            aria-label={tr("发送消息", "Send message")}
-            placeholder={
-              isLocalDesktopAgy
-                ? tr(
-                    "本机 Antigravity Desktop 支持新建派发、进度监控与归档；多轮续聊请在 Antigravity 客户端中继续",
-                    "Local Antigravity Desktop supports dispatching new sessions, live monitoring & archiving; continue multi-turn replies in the Antigravity app",
-                  )
-                : isLocalReadOnly
-                  ? tr("本机历史记录仅支持只读查看", "Local history is read-only")
-                  : isExternalLocked
-                    ? tr(
-                        "原外部终端占用中（只读锁定）· 请在原终端继续或退出后接管",
-                        "Locked by external terminal (read-only) · Reply in original terminal or exit it to take over",
-                      )
-                    : !entry.cwd
-                      ? tr("缺少工作目录，暂无法继续发送", "Working directory is required")
-                      : working && canControl
-                        ? deliveryMode === "steer"
-                          ? tr("输入实时引导消息，立即调整当前任务…", "Steer the active turn immediately…")
-                          : tr("加入消息队列（当前轮完成后自动发送，或点 → 立即引导）…", "Queue a follow-up (runs next, or tap → to steer)…")
-                        : tr("继续对话…（支持拖拽或粘贴附件）", "Continue conversation… (drop or paste files)")
-            }
-            rows={2}
-            disabled={isComposerReadOnly || !entry.cwd}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onPaste={attach.onPaste}
-            onKeyDown={(event) => {
-              if (slash.onKeyDown(event)) return;
-              if (
-                working &&
-                canControl &&
-                event.altKey &&
-                !event.ctrlKey &&
-                !event.metaKey &&
-                event.key.toLowerCase() === "m"
-              ) {
-                event.preventDefault();
-                if (draft.trim() || attach.readyTokens.length > 0) {
-                  void send("steer");
-                } else {
-                  setDeliveryMode((mode) => (mode === "queue" ? "steer" : "queue"));
-                }
-                return;
-              }
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
-                event.preventDefault();
-                const forceSteer =
-                  working && canControl && (event.ctrlKey || event.metaKey);
-                void send(forceSteer ? "steer" : undefined);
-              }
-            }}
-          />
-          <footer>
-            <span className="native-provider-badge" title={providerName}>
-              <AgentLogo provider={entry.provider} />
-              <span>{providerName}</span>
-            </span>
-            <ComposerAttachmentButton
-              compact
-              uploading={attach.uploading}
-              disabled={isComposerReadOnly || !entry.cwd || (working && !canControl)}
-              onClick={attach.openPicker}
-            />
-            <NativePermissionControl autoSupported={autoSupported}
-              provider={entry.provider}
-              compact
-              value={permissionMode}
-              onChange={setPermissionMode}
-              disabled={working || isComposerReadOnly}
-            />
-            <NativeModelControl onAutoSupportChange={setAutoSupported}
-              allowLocal={localCliSupported}
-              agyProfile={activeAgyProfile}
-              effort={effort}
-              onEffortChange={setEffort}
-              compact
-              host={entry.host}
-              provider={entry.provider}
-              value={model}
-              onChange={setModel}
-              disabled={working || isComposerReadOnly}
-            />
-            {working && canControl && (
-              <DeliveryModeToggle
-                mode={deliveryMode}
-                onChange={setDeliveryMode}
-                disabled={isComposerReadOnly}
-              />
-            )}
-            {canControl && <button className="native-stop" type="button" aria-label={`停止 ${providerName}`} title="停止当前 SCOPE 任务" disabled={controlBusy || Boolean(pendingControl)} onClick={() => void control("stop")}><Square size={14} /></button>}
-            <button
-              type="submit"
-              className={working && canControl && deliveryMode === "steer" ? "is-steer-submit" : undefined}
-              aria-label={
-                working && canControl && deliveryMode === "steer"
-                  ? tr("立即引导发送", "Steer now")
-                  : tr("发送消息", "Send message")
-              }
-              title={
-                working && canControl
-                  ? deliveryMode === "steer"
-                    ? tr("立即引导发送 (Ctrl+Enter / Alt+M)", "Steer now (Ctrl+Enter / Alt+M)")
-                    : tr("加入队列 (Enter)，Ctrl+Enter 或 Alt+M 立即引导", "Queue (Enter), Ctrl+Enter or Alt+M to steer")
-                  : tr("发送消息 (Enter)", "Send (Enter)")
-              }
-              disabled={
-                sending ||
-                (working && !canControl) ||
-                (!working && (controlBusy || Boolean(pendingControl))) ||
-                (!draft.trim() && attach.attachments.length === 0) ||
-                attach.hasUnready ||
-                isComposerReadOnly ||
-                !entry.cwd
-              }
-            >
-              {working && canControl && deliveryMode === "steer" ? (
-                <ArrowRight size={16} />
-              ) : (
-                <ArrowUp size={16} />
-              )}
-            </button>
-          </footer>
-        </form>
-        <p
-          className={`native-note${!isLocalReadOnly && !isExternalLocked ? " native-compose-hint" : ""}`}
-        >
-          {isLocalDesktopAgy
-            ? tr(
-                "本机 Antigravity Desktop 实时同步 / 新建本机 AGY 会话请点「新建会话」或在工作台派发",
-                "Local Antigravity Desktop live sync / Use New Conversation or Workbench to dispatch a new local AGY session",
-              )
-            : isLocalReadOnly
-              ? tr(
-                  "本机历史只读 / 新建 Claude / Antigravity 会话请选择远程设备",
-                  "Local history is read-only / Choose a remote host for new Claude / Antigravity sessions",
-                )
-            : isExternalLocked
-              ? tr(
-                  "正在只读监控外部终端会话 / 原终端退出后自动解锁发送",
-                  "Watching external terminal session (read-only) / Unlocks automatically after terminal exits",
-                )
-              : working && canControl
-                ? deliveryMode === "steer"
-                  ? tr(
-                      "Enter 立即引导 / Alt+M 切换模式 / Shift + Enter 换行",
-                      "Enter to steer now / Alt+M to toggle mode / Shift + Enter for newline",
-                    )
-                  : tr(
-                      "Enter 加入队列 / Ctrl+Enter 或 Alt+M 立即引导 / Shift + Enter 换行",
-                      "Enter to queue / Ctrl+Enter or Alt+M to steer now / Shift + Enter for newline",
-                    )
-                : tr(
-                    `${permissionMode === "full" ? "完全访问 / 跳过权限审批 / " : ""}Enter 发送 / Shift + Enter 换行${working && !conversation?.interactive ? " / 回复在本轮结束后显示" : ""}`,
-                    `${permissionMode === "full" ? "Full access / Skipping approvals / " : ""}Enter to send / Shift + Enter for newline${working && !conversation?.interactive ? " / Reply displays after turn finishes" : ""}`,
-                  )}
-        </p>
+        <NativeComposerForm
+          entry={entry}
+          liveCommands={conversation?.commands}
+          isLocalReadOnly={isLocalReadOnly}
+          isLocalDesktopAgy={isLocalDesktopAgy}
+          isExternalLocked={isExternalLocked}
+          isComposerReadOnly={isComposerReadOnly}
+          working={working}
+          canControl={canControl}
+          sending={sending}
+          controlBusy={controlBusy}
+          hasPendingControl={Boolean(pendingControl)}
+          conversationInteractive={Boolean(conversation?.interactive)}
+          deliveryMode={deliveryMode}
+          setDeliveryMode={setDeliveryMode}
+          permissionMode={permissionMode}
+          setPermissionMode={setPermissionMode}
+          model={model}
+          setModel={setModel}
+          effort={effort}
+          setEffort={setEffort}
+          autoSupported={autoSupported}
+          setAutoSupported={setAutoSupported}
+          localCliSupported={localCliSupported}
+          activeAgyProfile={activeAgyProfile}
+          providerName={providerName}
+          onError={setError}
+          onStop={() => void control("stop")}
+          onSubmitPayload={sendPayload}
+        />
       </div>
       <SubagentWorkflowDrawer
         open={isDrawerOpen}

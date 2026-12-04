@@ -34,18 +34,88 @@ export function useSnapshotConnection({
     let currentSnapshot: Snapshot | null = null;
     let pendingCache: CachedSnapshotSync | null = null;
     let cacheTimer: number | null = null;
+    let cacheIdleId: number | null = null;
+    let cacheDelayMs = 180_000;
 
-    function flushSnapshotCache() {
+    function hasDurableChange(payload: SnapshotSyncPayload): boolean {
+      if (payload.reset || payload.overview) return true;
+      const patches = (
+        payload as SnapshotSyncPayload & {
+          overviewPatches?: Array<{
+            set?: Record<string, unknown>;
+            hosts?: {
+              order?: string[];
+              changes?: Array<{
+                replace?: boolean;
+                sessionChanges?: unknown;
+                set?: Record<string, unknown>;
+                unset?: string[];
+              }>;
+            };
+          }>;
+        }
+      ).overviewPatches;
+      if (!Array.isArray(patches)) return false;
+      for (const patch of patches) {
+        if (patch.set && Object.hasOwn(patch.set, "management")) return true;
+        if (patch.hosts?.order) return true;
+        for (const change of patch.hosts?.changes || []) {
+          if (
+            change.replace ||
+            change.sessionChanges ||
+            (change.set &&
+              (Object.hasOwn(change.set, "sessions") ||
+                Object.hasOwn(change.set, "agents"))) ||
+            (change.unset || []).some((k) => k === "sessions" || k === "agents")
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function cancelIdleCache() {
+      if (
+        cacheIdleId !== null &&
+        typeof window !== "undefined" &&
+        typeof window.cancelIdleCallback === "function"
+      ) {
+        window.cancelIdleCallback(cacheIdleId);
+        cacheIdleId = null;
+      }
+    }
+
+    function flushSnapshotCache(immediate = false) {
       if (cacheTimer !== null) {
         window.clearTimeout(cacheTimer);
         cacheTimer = null;
       }
+      cancelIdleCache();
       const record = pendingCache;
       pendingCache = null;
-      if (record) void saveBrowserSnapshotCache(record).catch(() => {});
+      if (!record) return;
+      if (
+        !immediate &&
+        typeof window !== "undefined" &&
+        typeof window.requestIdleCallback === "function"
+      ) {
+        cacheIdleId = window.requestIdleCallback(
+          () => {
+            cacheIdleId = null;
+            void saveBrowserSnapshotCache(record).catch(() => {});
+          },
+          { timeout: 5_000 },
+        );
+      } else {
+        void saveBrowserSnapshotCache(record).catch(() => {});
+      }
     }
 
-    function scheduleSnapshotCache(snapshotValue: Snapshot) {
+    function scheduleSnapshotCache(
+      snapshotValue: Snapshot,
+      durableChanged: boolean,
+    ) {
       if (!syncEpoch || syncRevision <= 0) return;
       pendingCache = {
         protocol: 1,
@@ -54,8 +124,17 @@ export function useSnapshotConnection({
         savedAt: Date.now(),
         snapshot: snapshotValue,
       };
-      if (cacheTimer !== null) return;
-      cacheTimer = window.setTimeout(flushSnapshotCache, 30_000);
+      const desiredDelay = durableChanged ? 30_000 : 180_000;
+      if (cacheTimer !== null) {
+        if (desiredDelay < cacheDelayMs) {
+          window.clearTimeout(cacheTimer);
+          cacheDelayMs = desiredDelay;
+          cacheTimer = window.setTimeout(() => flushSnapshotCache(false), desiredDelay);
+        }
+        return;
+      }
+      cacheDelayMs = desiredDelay;
+      cacheTimer = window.setTimeout(() => flushSnapshotCache(false), desiredDelay);
     }
 
     async function refreshSnapshot() {
@@ -95,7 +174,7 @@ export function useSnapshotConnection({
           syncRevision = payload.revision;
           setSnapshot(latest);
           setBridgeState("connected");
-          scheduleSnapshotCache(latest);
+          scheduleSnapshotCache(latest, hasDurableChange(payload));
         } while (refreshPending && !disposed);
       } catch {
         if (!disposed) setBridgeState("offline");
@@ -147,7 +226,9 @@ export function useSnapshotConnection({
             if (notice.type !== "snapshot-invalidated") return;
             setBridgeState("connected");
             if (notice.scanning) {
-              setSnapshot((current) => ({ ...current, scanning: true }));
+              setSnapshot((current) =>
+                current.scanning ? current : { ...current, scanning: true },
+              );
               return;
             }
             if (
@@ -171,7 +252,7 @@ export function useSnapshotConnection({
     }
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") flushSnapshotCache();
+      if (document.visibilityState === "hidden") flushSnapshotCache(true);
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
     const reconnect = () => { void refreshSnapshot(); };
@@ -182,7 +263,7 @@ export function useSnapshotConnection({
       eventSource?.close();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("scope:reconnect", reconnect);
-      flushSnapshotCache();
+      flushSnapshotCache(true);
     };
   }, [setBridgeState, setSnapshot]);
 }

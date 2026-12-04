@@ -1,4 +1,5 @@
 "use client";
+import { memo, useMemo } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -124,7 +125,9 @@ function formatToolSummaryTitle(
   return cleanTitle;
 }
 
-export function NativeLiveEvents({
+const EMPTY_TOOL_RESULTS: LiveEvent[] = [];
+
+export const NativeLiveEvents = memo(function NativeLiveEvents({
   events,
   partial,
   host,
@@ -143,6 +146,29 @@ export function NativeLiveEvents({
 }) {
   const { tr } = useLocale();
   const { prefs } = useSubagentDisplayPrefs();
+  const toolResultsById = useMemo(() => {
+    const map = new Map<string, LiveEvent[]>();
+    for (const item of events) {
+      if (item.kind === "tool_result" && item.id) {
+        const list = map.get(item.id);
+        if (list) list.push(item);
+        else map.set(item.id, [item]);
+      }
+    }
+    return map;
+  }, [events]);
+  const subagentLookup = useMemo(() => {
+    const byKey = new Map<string, NativeSubagent>();
+    const byRole = new Map<string, NativeSubagent>();
+    for (const s of subagents) {
+      if (s.childId && !byKey.has(s.childId)) byKey.set(s.childId, s);
+      if (s.agentId && !byKey.has(s.agentId)) byKey.set(s.agentId, s);
+      if (s.toolUseId && !byKey.has(s.toolUseId)) byKey.set(s.toolUseId, s);
+      if (s.id && !byKey.has(s.id)) byKey.set(s.id, s);
+      if (s.role && !byRole.has(s.role)) byRole.set(s.role, s);
+    }
+    return { byKey, byRole };
+  }, [subagents]);
   return (
     <>
       {events.map((event, index) => {
@@ -189,10 +215,8 @@ export function NativeLiveEvents({
               ? (inp.rawInput as Record<string, unknown>)
               : inp;
           const baseName = normalizeLiveToolName(event.name);
-          const results = events.filter(
-            (item) => item.kind === "tool_result" && item.id === event.id,
-          );
-          const resultText = results.map((r) => r.text || "").join("\n");
+          const results = (event.id && toolResultsById.get(event.id)) || EMPTY_TOOL_RESULTS;
+          const resultText = results.length ? results.map((r) => r.text || "").join("\n") : "";
           const isAgySpawn =
             baseName === "invoke_subagent" ||
             (baseName === "swarm" && toolArgs?.action === "add") ||
@@ -208,15 +232,9 @@ export function NativeLiveEvents({
             const prompt = String(
               toolArgs?.Prompt || toolArgs?.brief || toolArgs?.prompt || "",
             );
-            const matched = subagents.find(
-              (s) =>
-                (event.childId &&
-                  (s.childId === event.childId ||
-                    s.agentId === event.childId ||
-                    s.id === event.childId)) ||
-                (event.id && s.toolUseId === event.id) ||
-                (event.id && s.id === event.id),
-            );
+            const matched =
+              (event.childId ? subagentLookup.byKey.get(event.childId) : undefined) ||
+              (event.id ? subagentLookup.byKey.get(event.id) : undefined);
             const createdChildId =
               event.childId ||
               matched?.childId ||
@@ -307,13 +325,7 @@ export function NativeLiveEvents({
               toolArgs?.Message || toolArgs?.message || toolArgs?.content || "",
             );
             const matched = to
-              ? subagents.find(
-                  (s) =>
-                    s.childId === to ||
-                    s.agentId === to ||
-                    s.id === to ||
-                    s.role === to,
-                )
+              ? subagentLookup.byKey.get(to) || subagentLookup.byRole.get(to) || null
               : null;
             const peerLabel = matched?.role || to;
             const jumpId = matched?.childId || matched?.agentId || matched?.id || "";
@@ -559,4 +571,4 @@ export function NativeLiveEvents({
       )}
     </>
   );
-}
+});

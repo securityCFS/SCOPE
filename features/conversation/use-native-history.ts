@@ -126,6 +126,23 @@ export function useNativeHistory(
           if (request !== state.generation || controller.signal.aborted) return;
           state.failures = 0;
           setHistory((previous) => {
+            if (
+              before === undefined &&
+              previous &&
+              value.version &&
+              previous.version === value.version &&
+              !value.reset &&
+              previous.messages.length === value.messages.length &&
+              (previous.totalSubagents || 0) === (value.totalSubagents || 0) &&
+              previous.nextBefore === value.nextBefore &&
+              previous.summaryOnly === value.summaryOnly &&
+              JSON.stringify(previous.subagents || []) ===
+                JSON.stringify(value.subagents || []) &&
+              JSON.stringify(previous.externalLock || null) ===
+                JSON.stringify(value.externalLock || null)
+            ) {
+              return previous;
+            }
             const next =
               before !== undefined &&
               previous &&

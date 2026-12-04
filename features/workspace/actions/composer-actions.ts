@@ -506,6 +506,7 @@ export async function uploadInstructionFiles(
 export async function sendInstruction(
   {
     instructionDraft,
+    getInstructionDraft,
     selectedDialogue,
     instructionAttachments,
     setActionNotice,
@@ -516,7 +517,8 @@ export async function sendInstruction(
     clearInstructionAttachments,
     setPendingInstruction,
   }: {
-    instructionDraft: string;
+    instructionDraft?: string;
+    getInstructionDraft?: () => string;
     selectedDialogue: DialogueSnapshot | null;
     instructionAttachments: InstructionAttachment[];
     setActionNotice: Dispatch<
@@ -538,13 +540,15 @@ export async function sendInstruction(
     setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
   },
   agent: Agent,
-  options?: { deliveryMode?: "queue" | "steer" },
+  options?: { deliveryMode?: "queue" | "steer"; draft?: string },
 ) {
   if (!agent.rollout) return;
   if (instructionAttemptRef.current?.inFlight) return;
   const key = managementKey(agent);
-  const prevDraft = instructionDraft;
-  const text = instructionDraft.trim();
+  const prevDraft =
+    options?.draft ??
+    (getInstructionDraft ? getInstructionDraft() : instructionDraft || "");
+  const text = prevDraft.trim();
   if (!agent.pane && /^\/[\w:-]+(?:\s|$)/.test(text)) {
     setActionNotice({kind:"error",text:"请从 / 菜单选择网页命令；项目技能使用 $技能名，终端专用命令请在原终端执行。"});
     return;

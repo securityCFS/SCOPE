@@ -22,6 +22,7 @@ import type { WorkspaceController } from "./use-workspace-controller";
 import type { ComponentProps, ReactNode } from "react";
 import { useRef } from "react";
 import { useSlashCommands } from "@/features/conversation/use-slash-commands";
+import { useSessionDraft } from "@/features/conversation/use-session-draft";
 import {
   DeliveryModeToggle,
   type DeliveryMode,
@@ -54,8 +55,6 @@ export function SessionComposer({
   uploadInstructionFiles,
   instructionAttachments,
   removeInstructionAttachment,
-  instructionDraft,
-  setInstructionDraft,
   busyAction,
   instructionFileInputRef,
   unarchiveSession,
@@ -77,8 +76,6 @@ export function SessionComposer({
   | "uploadInstructionFiles"
   | "instructionAttachments"
   | "removeInstructionAttachment"
-  | "instructionDraft"
-  | "setInstructionDraft"
   | "busyAction"
   | "instructionFileInputRef"
   | "unarchiveSession"
@@ -99,6 +96,9 @@ export function SessionComposer({
   onSendWithMode?: (mode?: DeliveryMode) => void;
 }) {
   const { tr } = useLocale();
+  const [instructionDraft, setInstructionDraft] = useSessionDraft(
+    selectedAgent?.id || null,
+  );
   const composer = useRef<HTMLFormElement>(null);
   const slash = useSlashCommands({provider:"codex",host:selectedAgent?.host || "",cwd:selectedAgent?.cwd || "",sessionId:selectedAgent?.rollout?.id,
     draft:instructionDraft,setDraft:setInstructionDraft,disabled:!conversation || !selectedAppServerSession,
@@ -112,7 +112,10 @@ export function SessionComposer({
       onSendWithMode(modeOverride);
       return;
     }
-    void sendInstruction(selectedAgent, liveDelivery ? { deliveryMode: modeOverride || deliveryMode } : undefined);
+    void sendInstruction(selectedAgent, {
+      ...(liveDelivery ? { deliveryMode: modeOverride || deliveryMode } : {}),
+      draft: instructionDraft,
+    });
   }
   if (!selectedAgent) return null;
   const Frame = conversation ? ComposerFrame : InspectorModule;

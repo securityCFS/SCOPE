@@ -25,12 +25,17 @@ export function useNativeScroll({
   const follow = useRef(true);
   const settled = useRef(false);
   const lastScrollTop = useRef(0);
+  const historyRef = useRef<unknown>(history);
   const anchor = useRef<{
     height: number;
     top: number;
     history: unknown;
   } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
 
   const syncToBottom = useCallback(() => {
     const element = scroll.current;
@@ -93,18 +98,18 @@ export function useNativeScroll({
     }
     lastScrollTop.current = element.scrollTop;
   }
-  function toBottom() {
+  const toBottom = useCallback(() => {
     follow.current = true;
     anchor.current = null;
     syncToBottom();
-  }
-  async function older(load: () => Promise<void>) {
+  }, [syncToBottom]);
+  const older = useCallback(async (load: () => Promise<void>) => {
     const element = scroll.current;
     if (element)
       anchor.current = {
         height: element.scrollHeight,
         top: element.scrollTop,
-        history,
+        history: historyRef.current,
       };
     follow.current = false;
     setAtBottom((prev) => (!prev ? prev : false));
@@ -115,6 +120,6 @@ export function useNativeScroll({
         anchor.current = null;
       });
     }
-  }
+  }, []);
   return { scroll, content, onScroll, toBottom, older, atBottom };
 }

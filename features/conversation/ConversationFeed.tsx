@@ -7,7 +7,7 @@ import {
   ChevronRight,
   LoaderCircle,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityDisclosure } from "./ActivityDisclosure";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
@@ -221,7 +221,7 @@ function CodexSubagentInteractionCard({
   );
 }
 
-export function ConversationFeed({
+export const ConversationFeed = memo(function ConversationFeed({
   events,
   host,
   cwd,
@@ -300,11 +300,15 @@ export function ConversationFeed({
       anchor.current = null;
     });
   }
-  const entries = conversationEntries(events);
+  const entries = useMemo(() => conversationEntries(events), [events]);
   const activeGroup = working && entries.at(-1)?.type === "activity";
-  const lastUserEntry = [...events]
-    .reverse()
-    .find((ev) => ev.kind === "user" && ev.text?.trim());
+  const lastUserEntry = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (ev.kind === "user" && ev.text?.trim()) return ev;
+    }
+    return undefined;
+  }, [events]);
   const showOptimisticUser = Boolean(
     optimisticPrompt?.text &&
       (!lastUserEntry ||
@@ -446,9 +450,9 @@ export function ConversationFeed({
       )}
     </div>
   );
-}
+});
 
-function Message({
+const Message = memo(function Message({
   event,
   host,
   cwd,
@@ -486,4 +490,4 @@ function Message({
       )}
     </article>
   );
-}
+});

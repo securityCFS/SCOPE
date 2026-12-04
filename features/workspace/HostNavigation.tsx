@@ -14,6 +14,7 @@ import {
   Settings2,
   X,
 } from "lucide-react";
+import { useMemo } from "react";
 import type { WorkspaceController } from "./use-workspace-controller";
 
 export function HostNavigation({
@@ -64,6 +65,27 @@ export function HostNavigation({
   onNavigate: (section: Section) => void;
 }) {
   const { tr } = useLocale();
+  const filteredProjects = useMemo(
+    () =>
+      projects.filter(
+        (project) => projectHost === "all" || project.host === projectHost,
+      ),
+    [projects, projectHost],
+  );
+  const archiveRecords = useMemo(
+    () =>
+      Object.values(snapshot.management.sessions).flatMap((value) =>
+        value.archive ? [value.archive] : [],
+      ),
+    [snapshot.management.sessions],
+  );
+  const filteredNativeArchives = useMemo(
+    () =>
+      sessionCatalog?.nativeArchives.filter(
+        (e) => projectHost === "all" || e.host === projectHost,
+      ) || [],
+    [sessionCatalog?.nativeArchives, projectHost],
+  );
   return (
     <aside
       className={`host-sidebar ${
@@ -118,9 +140,7 @@ export function HostNavigation({
         ))}
       </nav>
       <ProjectSidebar
-        projects={projects.filter(
-          (project) => projectHost === "all" || project.host === projectHost,
-        )}
+        projects={filteredProjects}
         hostFilter={projectHost}
         hosts={snapshot.hosts}
         onHostChange={chooseHost}
@@ -158,10 +178,8 @@ export function HostNavigation({
         client={workbench}
         archives={archives}
         host={projectHost}
-        records={Object.values(snapshot.management.sessions).flatMap((value) =>
-          value.archive ? [value.archive] : [],
-        )}
-        nativeArchives={sessionCatalog?.nativeArchives.filter((e) => projectHost === "all" || e.host === projectHost) || []}
+        records={archiveRecords}
+        nativeArchives={filteredNativeArchives}
         nativeBusy={Boolean(sessionCatalog?.archiveBusy)}
         onNativeChange={sessionCatalog?.archiveNative}
         onTasks={() => onNavigate("resources")}

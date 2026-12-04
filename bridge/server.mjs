@@ -2891,11 +2891,17 @@ function hasConnectedAppServer(alias) {
     );
 }
 
+let lastRoutineSnapshotCacheAt = 0;
+const ROUTINE_SNAPSHOT_CACHE_MIN_MS = 60_000;
+
 async function scanAll({ force = false, hosts: forcedHostList = [] } = {}) {
   if (scanPromise) return scanPromise;
   scanPromise = (async () => {
-    snapshot = { ...snapshot, scanning: true };
-    notifyClients();
+    const announceScanning = force || !snapshot.generatedAt;
+    if (announceScanning) {
+      snapshot = { ...snapshot, scanning: true };
+      notifyClients();
+    }
 
     let aliases = [];
     try {
@@ -3003,9 +3009,13 @@ async function scanAll({ force = false, hosts: forcedHostList = [] } = {}) {
     };
     void sessionCatalog.refresh(force).catch((error) => console.error(`会话目录扫描失败：${error.message}`));
     detectTmuxCapacityFailures(hosts);
-    await persistSnapshotCache().catch((error) => {
-      console.error(`无法保存 snapshot 缓存: ${error.message}`);
-    });
+    const nowMs = Date.now();
+    if (force || nowMs - lastRoutineSnapshotCacheAt >= ROUTINE_SNAPSHOT_CACHE_MIN_MS) {
+      lastRoutineSnapshotCacheAt = nowMs;
+      await persistSnapshotCache().catch((error) => {
+        console.error(`无法保存 snapshot 缓存: ${error.message}`);
+      });
+    }
     notifyClients();
     restorePersistedAppServerSessions().catch((error) =>
       console.error(`app-server Session 补连失败：${error.message}`),

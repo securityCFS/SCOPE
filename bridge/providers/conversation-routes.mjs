@@ -57,7 +57,7 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
         const result = key ? await service.read(key) : { entries: service.entries() };
         if (!result) {
           jsonResponse(response, 404, { error: "会话不存在" });
-        } else if (key) {
+        } else {
           const etag = `"${createHash("sha1").update(JSON.stringify(result)).digest("hex").slice(0, 24)}"`;
           response.setHeader("ETag", etag);
           if (request.headers["if-none-match"] === etag) {
@@ -66,8 +66,6 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
           } else {
             jsonResponse(response, 200, result);
           }
-        } else {
-          jsonResponse(response, 200, result);
         }
       } else if (url.pathname === "/api/cli-conversations/control" && request.method === "POST") {
         jsonResponse(response, 202, await service.control(await readJsonBody(request)));

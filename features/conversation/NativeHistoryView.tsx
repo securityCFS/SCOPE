@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -24,7 +24,7 @@ import type {
   useNativeHistory,
 } from "./use-native-history";
 
-export function InlineTaskSubagentGroup({
+export const InlineTaskSubagentGroup = memo(function InlineTaskSubagentGroup({
   subagents,
   canInspect,
   onInspect,
@@ -144,7 +144,7 @@ export function InlineTaskSubagentGroup({
       )}
     </div>
   );
-}
+});
 
 function AgentInteractionCard({
   message,
@@ -252,8 +252,14 @@ function AgentInteractionCard({
   );
 }
 
-export function NativeHistoryView({
+export const NativeHistoryView = memo(function NativeHistoryView({
   value,
+  history: historyProp,
+  busy: busyProp,
+  error: errorProp,
+  available: availableProp,
+  earlier: earlierProp,
+  refresh: refreshProp,
   provider = "claude",
   host,
   cwd,
@@ -261,7 +267,13 @@ export function NativeHistoryView({
   onInspectSubagent,
   onAccounts,
 }: {
-  value: ReturnType<typeof useNativeHistory>;
+  value?: ReturnType<typeof useNativeHistory>;
+  history?: ReturnType<typeof useNativeHistory>["history"];
+  busy?: boolean;
+  error?: string;
+  available?: boolean;
+  earlier?: () => Promise<void> | void;
+  refresh?: () => Promise<void> | void;
   provider?: string;
   host?: string;
   cwd?: string;
@@ -269,7 +281,12 @@ export function NativeHistoryView({
   onInspectSubagent?: (subagent: NativeSubagent) => void;
   onAccounts?: () => void;
 }) {
-  const { history, busy, error, earlier, refresh } = value;
+  const history = value ? value.history : historyProp ?? null;
+  const busy = value ? value.busy : Boolean(busyProp);
+  const error = value ? value.error : errorProp || "";
+  const available = value ? value.available : Boolean(availableProp);
+  const earlier = value ? value.earlier : earlierProp || (() => {});
+  const refresh = value ? value.refresh : refreshProp || (() => {});
   const { tr } = useLocale();
   const { prefs } = useSubagentDisplayPrefs();
   return (
@@ -282,7 +299,7 @@ export function NativeHistoryView({
         )}
         <button
           type="button"
-          disabled={busy || !value.available}
+          disabled={busy || !available}
           onClick={() => void refresh()}
         >
           {busy ? "同步历史…" : "刷新历史"}
@@ -461,4 +478,4 @@ export function NativeHistoryView({
       ))}
     </>
   );
-}
+});
