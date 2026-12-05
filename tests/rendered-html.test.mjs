@@ -188,7 +188,8 @@ test("keeps SSH discovery, management state, and write paths explicit", async ()
   assert.match(page, /查找会话/);
   assert.match(page, /\/api\/assistant\/query/);
   assert.match(page, /openResearchAssistantCandidate/);
-  assert.match(page, /reward regressed goal z/);
+  assert.match(page, /全文深搜/);
+  assert.doesNotMatch(page, /reward regressed goal z/);
   assert.match(page, /按最近占用的 GPU 过滤/);
   assert.match(page, /最近 GPU 占用/);
   assert.match(page, /gpuActivityEpisodes/);
@@ -293,7 +294,7 @@ test("keeps SSH discovery, management state, and write paths explicit", async ()
   assert.match(bridge, /ASSISTANT_SEARCH_PROBE/);
   assert.match(bridge, /\/api\/assistant\/query/);
   assert.match(bridge, /runLocalCodex/);
-  assert.match(bridge, /科研 Session 检索助手/);
+  assert.match(bridge, /会话检索助手/);
   assert.match(bridge, /gpu-usage-history\.json/);
   assert.match(bridge, /updateGpuUsageHistory/);
   assert.match(bridge, /publicGpuUsage/);

@@ -1123,6 +1123,7 @@ const {
   notifyClients: () => notifyClients(),
 });
 
+let cliConversationsRef = null;
 const {
   generateCodexSummary,
   searchAssistantSessions,
@@ -1135,6 +1136,9 @@ const {
   getSnapshot: () => snapshot,
   publicSnapshot: () => publicSnapshot(),
   getManagementState: () => managementState,
+  getCatalogEntries: () => (catalogRef ? catalogRef.state().entries : []),
+  getManagedConversations: () =>
+    cliConversationsRef ? cliConversationsRef.entries() : [],
   historicalSessions,
   enrichAgentRelations,
   historicalAgent,
@@ -3161,6 +3165,7 @@ const cliConversations = await new CliConversations({
     resolveUploadedAttachments(items, host, expected),
 }).load();
 const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands, defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "" });
+cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 cliConversations.start();
 process.once("exit", () => cliConversations.stop());

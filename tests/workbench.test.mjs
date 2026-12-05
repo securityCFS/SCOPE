@@ -530,3 +530,60 @@ test("manager chat and task queue resolve attachments and preserve previews", as
   assert.equal(launchedTasks[1].attachments[0].remotePath, "/workspace/.codex/scope-attachments/t1.csv");
 });
 
+test("resetManager clears messages and managerSession while preserving project tasks and guarding running turns", async (t) => {
+  const f = await fixture(t);
+  await f.store.update((state) => {
+    state.config.manager = { host: "alpha", cwd: "/work/manager", model: "" };
+  });
+  const projectTask = await f.service.enqueue({
+    ...draft({ prompt: "keep project task" }),
+    requestId: "proj-keep-123",
+  });
+  const mgrTask = await f.service.enqueue(
+    { prompt: "Summarize all repos", requestId: "mgr-reset-123" },
+    "manager",
+  );
+  await f.service.tick();
+  await settle(f);
+
+  // While manager turn is actively running, non-forced reset must reject.
+  await assert.rejects(() => f.service.resetManager(), /正在执行/);
+  assert.equal(f.service.state().messages.length, 1);
+  assert.ok(f.service.state().managerSession);
+
+  // Force reset releases the running manager task, clears messages & managerSession,
+  // and preserves non-manager project tasks untouched.
+  await f.service.resetManager({ force: true });
+  const afterForce = f.service.state();
+  assert.equal(afterForce.messages.length, 0);
+  assert.equal(afterForce.managerSession, null);
+  assert.equal(afterForce.tasks.find((item) => item.id === mgrTask.id).status, "released");
+  assert.equal(afterForce.tasks.find((item) => item.id === projectTask.id).status, "running");
+
+  // Completing the old adapter turn after reset must not resurrect messages or managerSession.
+  f.finish();
+  await f.service.tick();
+  await settle(f);
+  const afterPoll = f.service.state();
+  assert.equal(afterPoll.messages.length, 0);
+  assert.equal(afterPoll.managerSession, null);
+  assert.equal(afterPoll.tasks.find((item) => item.id === projectTask.id).status, "completed");
+
+  // After a normal completed manager turn, non-forced reset succeeds cleanly.
+  const mgr2 = await f.service.enqueue(
+    { prompt: "Fresh session message", requestId: "mgr-reset-456" },
+    "manager",
+  );
+  await f.service.tick();
+  await settle(f);
+  f.finish();
+  await f.service.tick();
+  await settle(f);
+  assert.equal(f.service.state().messages.length, 2);
+  await f.service.resetManager();
+  assert.equal(f.service.state().messages.length, 0);
+  assert.equal(f.service.state().managerSession, null);
+  assert.equal(f.service.state().tasks.find((item) => item.id === mgr2.id).status, "completed");
+});
+
+

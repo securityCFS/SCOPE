@@ -152,6 +152,17 @@ export function WorkspaceTopbar({
             <span>{tr("返回会话", "Sessions")}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="topbar-nav-btn topbar-search-btn"
+          aria-label={tr("查找会话 (Ctrl+K)", "Search sessions (Ctrl+K)")}
+          title={tr("全局查找会话与聊天记录 (Ctrl+K)", "Search sessions & transcripts (Ctrl+K)")}
+          onClick={() => setResearchAssistantOpen(true)}
+        >
+          <Search size={14} />
+          <span>{tr("查找会话", "Search")}</span>
+          <kbd className="topbar-kbd">Ctrl K</kbd>
+        </button>
         <PluginTopbarSlots
           host={selectedProject?.host}
           cwd={selectedProject?.cwd}
@@ -270,7 +281,7 @@ export function WorkspaceTopbar({
               type="button"
               onClick={() => setResearchAssistantOpen(true)}
             >
-              <Search size={15} /> {tr("检索历史工作", "Search history")}
+              <Search size={15} /> {tr("查找会话与聊天记录", "Search sessions")}
             </button>
             {submissionTracker.targetHostname && (
             <button

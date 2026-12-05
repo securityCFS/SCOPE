@@ -3,7 +3,6 @@ import { normalizeProjects, projectIdentity } from "../../lib/projects.js";
 /** Project pinning, session metadata/reservation, resource policy, summaries, W&B, and research search routes. */
 export function managementRoutes(context) {
   const summaryJobs = new Map();
-  let assistantQueryPromise = null;
 
   return async (request, response, url) => {
     const {
@@ -143,23 +142,22 @@ export function managementRoutes(context) {
         const question =
           typeof body.question === "string" ? body.question.trim() : "";
         if (question.length < 2) {
-          jsonResponse(response, 400, { error: "请至少输入两个字符的问题" });
+          jsonResponse(response, 400, { error: "请至少输入两个字符的关键词" });
           return true;
         }
         if (question.length > 800) {
-          jsonResponse(response, 400, { error: "问题不能超过 800 个字符" });
+          jsonResponse(response, 400, { error: "搜索词不能超过 800 个字符" });
           return true;
         }
-        if (assistantQueryPromise) {
-          jsonResponse(response, 409, {
-            error: "科研检索助手正在回答上一条问题，请稍候",
-          });
-          return true;
-        }
-        assistantQueryPromise = searchAssistantSessions(question).finally(() => {
-          assistantQueryPromise = null;
+        const provider =
+          typeof body.provider === "string" ? body.provider : "all";
+        const host = typeof body.host === "string" ? body.host : "all";
+        const useAi = body.useAi === true;
+        const result = await searchAssistantSessions(question, {
+          provider,
+          host,
+          useAi,
         });
-        const result = await assistantQueryPromise;
         jsonResponse(response, 200, {
           ok: true,
           question,
@@ -167,7 +165,7 @@ export function managementRoutes(context) {
         });
       } catch (error) {
         jsonResponse(response, 502, {
-          error: `科研检索失败：${error.message}`,
+          error: `会话检索失败：${error.message}`,
         });
       }
       return true;
