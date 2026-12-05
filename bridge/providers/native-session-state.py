@@ -8,8 +8,14 @@ import re
 import subprocess
 import sys
 import time
+import zlib
 
-config = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "==="))
+raw_arg = sys.argv[1]
+config = json.loads(
+    zlib.decompress(base64.urlsafe_b64decode(raw_arg[2:] + "==="))
+    if raw_arg.startswith("z:")
+    else base64.urlsafe_b64decode(raw_arg + "===")
+)
 provider = config.get("provider", "claude")
 if provider not in ("claude", "antigravity"):
     raise ValueError("Unsupported provider")

@@ -73,6 +73,48 @@ for line in sys.stdin:
             emit({"type": "system", "subtype": "init", "session_id": "native-cmd", "slash_commands": ["compact", "context"]})
             emit({"type": "assistant", "session_id": "native-cmd", "local_command_source": "<local-command-stdout>## Context Usage</local-command-stdout>", "local_command_run": {"command": "context", "args": ""}, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "## Context Usage\n\nTokens: 15.5k / 400k"}]}})
             emit({"type": "result", "session_id": "native-cmd", "subtype": "success", "is_error": False, "result": "## Context Usage\n\nTokens: 15.5k / 400k", "local_command": "context"})
+        elif prompt == "local-bash-bg-test":
+            import threading
+            emit({"type": "system", "subtype": "task_started", "task_id": "bash-bg-1", "task_type": "local_bash", "is_backgrounded": True, "description": "Wait for training script"})
+            emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-bg-1", "name": "Bash", "input": {"command": "sleep 1", "run_in_background": True}}]}})
+            emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-bg-1", "content": "Command running in background with ID: bash-bg-1. You will be notified when it completes.", "is_error": False}]}})
+            text("started background script")
+            emit({"type": "result", "session_id": "native-bg-bash", "is_error": False, "result": "started background script"})
+            emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+            def finish_bg():
+                time.sleep(0.5)
+                emit({"type": "system", "subtype": "task_notification", "task_id": "bash-bg-1", "status": "completed", "summary": "Training finished"})
+                # Simulate realistic 0.3s gap between task_notification and Claude waking up for follow-up turn.
+                time.sleep(0.3)
+                emit({"type": "system", "subtype": "session_state_changed", "state": "running"})
+                text("background script finished, starting fine-tune")
+                emit({"type": "result", "session_id": "native-bg-bash", "is_error": False, "result": "background script finished, starting fine-tune"})
+                emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+            threading.Thread(target=finish_bg, daemon=True).start()
+        elif prompt == "promoted-bash-and-ambient-test":
+            import threading
+            emit({"type": "system", "subtype": "task_started", "task_id": "amb-1", "task_type": "monitor_ws", "ambient": True, "description": "ambient monitor"})
+            emit({"type": "system", "subtype": "task_started", "task_id": "fg-1", "task_type": "local_bash", "is_backgrounded": False, "description": "foreground then backgrounded"})
+            emit({"type": "system", "subtype": "task_updated", "task_id": "fg-1", "task_type": "local_bash", "patch": {"is_backgrounded": True}})
+            text("promoted to background")
+            emit({"type": "result", "session_id": "native-promoted", "is_error": False, "result": "promoted to background"})
+            emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+            def finish_promoted():
+                time.sleep(0.4)
+                emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "amb-1", "task_type": "monitor_ws", "ambient": True}]})
+                time.sleep(0.2)
+                text("promoted done")
+                emit({"type": "result", "session_id": "native-promoted", "is_error": False, "result": "promoted done"})
+            threading.Thread(target=finish_promoted, daemon=True).start()
+        elif prompt == "detached-child-survives-test":
+            import subprocess as _sp
+            # Spawn a detached background script in the SAME process group (like `nohup sleep 30 &`).
+            bg = _sp.Popen(["sleep", "30"], stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            Path("detached.pid").write_text(str(bg.pid))
+            text("launched detached")
+            emit({"type": "result", "session_id": "native-detached", "is_error": False, "result": "launched detached"})
+            # Ignore EOF so worker hits closing timeout / normal termination path.
+            time.sleep(30)
         elif turn == 1:
             if prompt == "question-test":
                 emit({"type":"control_request", "request_id":"question-1", "request":{"subtype":"can_use_tool", "tool_name":"AskUserQuestion", "input":{"questions":[{"question":"Colors?", "multiSelect":True, "options":[{"label":"Red"},{"label":"Green"}]}]}}})
@@ -322,5 +364,38 @@ class InteractiveTest(unittest.TestCase):
         asst = [e["text"] for e in done["events"] if e["kind"] == "assistant"]
         self.assertTrue(any("Context Usage" in t for t in asst))
         self.worker.wait(timeout=3)
+
+    def test_local_bash_background_task_stays_alive_until_followup_turn(self):
+        self.start("local-bash-bg-test")
+        # While background bash is active, worker must stay running with a live bg_task notice.
+        running = self.wait(lambda v: any(e.get("subtype") == "bg_task" for e in v.get("events", [])))
+        self.assertEqual(running["status"], "running")
+        # Even after background bash finishes and a 0.3s gap elapses, worker stays open for Claude's follow-up turn.
+        done = self.wait(lambda v: v["status"] == "completed", timeout=6)
+        self.assertEqual(done["text"], "background script finished, starting fine-tune")
+        self.assertFalse(any(e.get("subtype") == "bg_task" for e in done.get("events", [])))
+        self.worker.wait(timeout=3)
+
+    def test_promoted_bash_stays_alive_and_ambient_monitor_does_not_hang(self):
+        self.start("promoted-bash-and-ambient-test")
+        done = self.wait(lambda v: v["status"] == "completed", timeout=6)
+        self.assertEqual(done["text"], "promoted done")
+        self.worker.wait(timeout=3)
+
+    def test_normal_completion_does_not_kill_detached_background_script(self):
+        self.start("detached-child-survives-test")
+        # Wait until fake Claude has written detached.pid and emitted result.
+        self.wait(lambda v: (self.home / "detached.pid").exists(), timeout=5)
+        bg_pid = int((self.home / "detached.pid").read_text())
+        def cleanup_bg():
+            try: os.kill(bg_pid, 15)
+            except ProcessLookupError: pass
+        self.addCleanup(cleanup_bg)
+        # Worker closes stdin and terminates ONLY child after 15s (not killpg).
+        done = self.wait(lambda v: v["status"] == "completed", timeout=22)
+        self.assertEqual(done["text"], "launched detached")
+        self.worker.wait(timeout=5)
+        # Detached background script sharing child's PGID MUST still be alive!
+        os.kill(bg_pid, 0)
 
 if __name__ == "__main__": unittest.main()

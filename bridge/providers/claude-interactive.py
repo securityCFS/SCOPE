@@ -37,6 +37,9 @@ last_snapshot = None
 signal_stage = 0
 inflight = set()
 agent_task_ids = set()
+background_tasks = {}
+completed_task_ids = set()
+last_task_completed_at = 0.0
 session_state = None
 last_assistant_error = None
 last_stream_error = None
@@ -45,6 +48,9 @@ last_system_error = ""
 non_json_stdout = []
 emitted_compact_boundary = False
 LOCAL_CMD_TAG_RE = re.compile(r"<local-command-(stdout|stderr)>([\s\S]*?)</local-command-\1>")
+BG_BASH_RESULT_RE = re.compile(r"Command running in background with ID:\s*([a-zA-Z0-9_-]+)")
+TASK_NOTIF_ID_RE = re.compile(r"<task-notification>[\s\S]*?<task-id>\s*([^<\s]+)\s*</task-id>")
+AGENT_TASK_TYPES = ("local_agent", "local_workflow", "in_process_teammate", "remote_agent")
 
 def _format_compact_tokens(val):
     if not isinstance(val, (int, float)) or val < 0:
@@ -229,6 +235,14 @@ def clear_transient_notices(subtypes):
         if ev.get("kind") == "system_notice" and ev.get("subtype") in subtypes:
             state["events"].pop(i)
 
+def sync_background_task_notice():
+    if not background_tasks:
+        clear_transient_notices({"bg_task"})
+        return
+    descs = [str(item.get("description") or item.get("id") or "后台任务")[:80] for item in list(background_tasks.values())[-3:]]
+    summary = " / ".join(descs)
+    upsert_notice("bg_task", f"后台任务运行中（{len(background_tasks)} 个，会话保持等待完成后继续）：{summary}")
+
 def send(value):
     child.stdin.write((json.dumps(value) + "\n").encode())
     child.stdin.flush()
@@ -318,7 +332,7 @@ def append_subagent_step(entry, step):
 
 def frame(value):
     global initialized, partial, result_value, finished, turn_failed, session_state, emitted_compact_boundary
-    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error
+    global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error, last_task_completed_at
     kind = value.get("type")
     now_ms = int(time.time() * 1000)
     if value.get("session_id"):
@@ -342,7 +356,11 @@ def frame(value):
                     merged.append(existing_by_name.get(cname) or (item if isinstance(item, dict) else {"name": cname}))
                 state["commands"] = merged
         task_id = value.get("task_id")
-        if subtype == "session_state_changed": session_state = value.get("state")
+        if subtype == "session_state_changed":
+            session_state = value.get("state")
+            if session_state == "running":
+                finished = False
+                last_task_completed_at = 0.0
         elif subtype == "status":
             if value.get("status") == "compacting":
                 upsert_notice("compacting", "正在压缩会话上下文…")
@@ -372,40 +390,70 @@ def frame(value):
             prefix = " · ".join(parts)
             notice_text = f"Claude 接口异常自动重试（{prefix}）：{err_txt[:220]}" if prefix else f"Claude 接口异常：{err_txt[:260]}"
             upsert_notice("api_retry", notice_text, detail=err_txt[:1000])
-        elif subtype == "task_started" and value.get("task_type") in ("local_agent", "local_workflow"):
-            if task_id:
+        elif subtype == "task_started":
+            task_type = str(value.get("task_type") or "")
+            is_ambient = value.get("ambient") is True
+            is_fg_only = value.get("is_backgrounded") is False
+            if task_id and not is_ambient and not is_fg_only:
+                completed_task_ids.discard(task_id)
                 inflight.add(task_id)
-                agent_task_ids.add(task_id)
-            tool_id = value.get("tool_use_id")
-            entry = find_subagent(task_id=task_id, tool_id=tool_id, promote=True)
-            if entry is None:
-                entry = {
-                    "id": str(tool_id or task_id),
-                    "toolUseId": str(tool_id) if tool_id else "",
-                    "taskId": str(task_id or ""),
-                    "role": str(value.get("description") or "后台子代理")[:120],
-                    "typeName": str(value.get("task_type") or "agent")[:60],
-                    "background": True,
-                    "status": "working",
-                    "lastAction": "运行中",
-                    "updatedAt": now_ms,
-                    "hasWorkflow": True,
-                    "steps": [],
-                    "partial": "",
-                }
-                subagents[entry["id"]] = entry
-            else:
+            if task_type in AGENT_TASK_TYPES:
                 if task_id:
-                    entry["taskId"] = str(task_id)
-                if tool_id and not entry.get("toolUseId"):
-                    entry["toolUseId"] = str(tool_id)
-                entry["status"] = "working"
-                entry["updatedAt"] = now_ms
+                    agent_task_ids.add(task_id)
+                tool_id = value.get("tool_use_id")
+                entry = find_subagent(task_id=task_id, tool_id=tool_id, promote=True)
+                if entry is None:
+                    entry = {
+                        "id": str(tool_id or task_id),
+                        "toolUseId": str(tool_id) if tool_id else "",
+                        "taskId": str(task_id or ""),
+                        "role": str(value.get("description") or "后台子代理")[:120],
+                        "typeName": str(task_type or "agent")[:60],
+                        "background": True,
+                        "status": "working",
+                        "lastAction": "运行中",
+                        "updatedAt": now_ms,
+                        "hasWorkflow": True,
+                        "steps": [],
+                        "partial": "",
+                    }
+                    subagents[entry["id"]] = entry
+                else:
+                    if task_id:
+                        entry["taskId"] = str(task_id)
+                    if tool_id and not entry.get("toolUseId"):
+                        entry["toolUseId"] = str(tool_id)
+                    entry["status"] = "working"
+                    entry["updatedAt"] = now_ms
+            elif task_id and not is_ambient and not is_fg_only:
+                background_tasks[task_id] = {
+                    "id": str(task_id),
+                    "type": task_type or "local_bash",
+                    "description": str(value.get("description") or "后台脚本")[:120],
+                }
+                sync_background_task_notice()
         elif subtype in ("task_progress", "task_updated"):
-            patch_status = value.get("patch", {}).get("status") if isinstance(value.get("patch"), dict) else None
+            patch = value.get("patch") if isinstance(value.get("patch"), dict) else {}
+            patch_status = patch.get("status")
+            if subtype == "task_updated" and patch.get("is_backgrounded") is True and task_id and value.get("ambient") is not True:
+                completed_task_ids.discard(task_id)
+                inflight.add(task_id)
+                if task_id not in agent_task_ids:
+                    background_tasks[task_id] = {
+                        "id": str(task_id),
+                        "type": str(value.get("task_type") or "local_bash"),
+                        "description": str(patch.get("description") or value.get("description") or background_tasks.get(task_id, {}).get("description") or "后台脚本")[:120],
+                    }
+                    sync_background_task_notice()
             if subtype == "task_updated" and patch_status in ("completed", "failed", "stopped", "killed"):
                 if task_id:
+                    was_inflight = task_id in inflight
                     inflight.discard(task_id)
+                    completed_task_ids.add(task_id)
+                    background_tasks.pop(task_id, None)
+                    sync_background_task_notice()
+                    if was_inflight and finished and not inflight:
+                        last_task_completed_at = time.monotonic()
             entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
             if entry is not None:
                 action = value.get("last_tool_name") or value.get("description") or patch_status
@@ -415,7 +463,13 @@ def frame(value):
                 entry["updatedAt"] = now_ms
         elif subtype == "task_notification":
             if task_id:
+                was_inflight = task_id in inflight
                 inflight.discard(task_id)
+                completed_task_ids.add(task_id)
+                background_tasks.pop(task_id, None)
+                sync_background_task_notice()
+                if was_inflight and finished and not inflight:
+                    last_task_completed_at = time.monotonic()
             entry = find_subagent(task_id=task_id, tool_id=value.get("tool_use_id"), promote=True)
             if entry is None and task_id and task_id in agent_task_ids:
                 entry = {
@@ -434,6 +488,34 @@ def frame(value):
                 entry["status"] = "stopped" if done_status == "killed" else (done_status if done_status in ("completed", "failed", "stopped") else "completed")
                 entry["lastAction"] = str(value.get("summary") or "已完成")[:120]
                 entry["updatedAt"] = now_ms
+        elif subtype == "background_tasks_changed" and isinstance(value.get("tasks"), list):
+            prev_non_empty = bool(inflight)
+            live_ids = set()
+            for t in value["tasks"]:
+                if not isinstance(t, dict):
+                    continue
+                tid = t.get("task_id")
+                if not isinstance(tid, str) or not tid or t.get("ambient") is True:
+                    continue
+                live_ids.add(tid)
+                completed_task_ids.discard(tid)
+                ttype = str(t.get("task_type") or "")
+                if ttype not in AGENT_TASK_TYPES and tid not in agent_task_ids:
+                    background_tasks[tid] = {
+                        "id": tid,
+                        "type": ttype or "local_bash",
+                        "description": str(t.get("description") or background_tasks.get(tid, {}).get("description") or "后台脚本")[:120],
+                    }
+            for stale_id in list(inflight - live_ids):
+                inflight.discard(stale_id)
+                completed_task_ids.add(stale_id)
+                background_tasks.pop(stale_id, None)
+            for stale_bg in list(set(background_tasks.keys()) - live_ids):
+                background_tasks.pop(stale_bg, None)
+            inflight.update(live_ids)
+            sync_background_task_notice()
+            if prev_non_empty and finished and not inflight:
+                last_task_completed_at = time.monotonic()
     elif kind == "rate_limit_event":
         info = value.get("rate_limit_info") if isinstance(value.get("rate_limit_info"), dict) else value
         state["rateLimit"] = info
@@ -465,6 +547,7 @@ def frame(value):
             clear_transient_notices({"rate_limit"})
     if kind in ("assistant", "stream_event") and value.get("parent_tool_use_id") is None:
         finished = False
+        last_task_completed_at = 0.0
     if kind == "control_response" and value.get("response", {}).get("request_id") == "scope-init":
         if value["response"].get("subtype") == "error":
             raise RuntimeError(value["response"].get("error", "Claude initialization failed"))
@@ -696,9 +779,26 @@ def frame(value):
                         entry["status"] = "failed" if is_err else "completed"
                         entry["lastAction"] = "失败" if is_err else "已完成"
                         entry["updatedAt"] = now_ms
+                if not is_err and isinstance(text_val, str):
+                    bg_m = BG_BASH_RESULT_RE.search(text_val)
+                    if bg_m:
+                        bg_id = bg_m.group(1)
+                        if bg_id not in completed_task_ids:
+                            inflight.add(bg_id)
+                            if bg_id not in agent_task_ids and bg_id not in background_tasks:
+                                background_tasks[bg_id] = {"id": bg_id, "type": "local_bash", "description": "后台脚本"}
+                                sync_background_task_notice()
                 event("tool_result", id=tid, text=text_val[-12000:], isError=is_err)
     elif kind == "user" and not value.get("parent_tool_use_id") and isinstance(value.get("message", {}).get("content"), str):
         raw_user_text = value["message"]["content"]
+        for bg_id in TASK_NOTIF_ID_RE.findall(raw_user_text):
+            was_inflight = bg_id in inflight
+            inflight.discard(bg_id)
+            completed_task_ids.add(bg_id)
+            background_tasks.pop(bg_id, None)
+            sync_background_task_notice()
+            if was_inflight and finished and not inflight:
+                last_task_completed_at = time.monotonic()
         for stream_kind, body in LOCAL_CMD_TAG_RE.findall(raw_user_text):
             cleaned = body.strip()
             if not cleaned:
@@ -779,6 +879,7 @@ def frame(value):
                 code, summary, detail = classify_claude_error(denials=denials)
                 upsert_notice("permission_denial", summary, code=code, detail=detail[:1000])
         finished = True
+        last_task_completed_at = 0.0
 
 args = [config["executable"], "-p", "--input-format", "stream-json", "--output-format", "stream-json",
         "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
@@ -907,16 +1008,15 @@ try:
                         cancelling_for_steer = False
                         steer_cancel_at = 0.0
                         dispatch_queued_item(target, delivery="steer")
-                    elif not inflight and session_state in (None, "idle"):
-                        if queue and not turn_failed:
-                            dispatch_queued_item(queue.pop(0), delivery="queued")
-                        else:
-                            if queue and turn_failed:
-                                event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
-                                queue.clear()
-                            closing = time.monotonic()
-                            state["status"] = "finishing"
-                            child.stdin.close()
+                    elif queue and not turn_failed and session_state in (None, "idle") and not (inflight & agent_task_ids):
+                        dispatch_queued_item(queue.pop(0), delivery="queued")
+                    elif not inflight and session_state in (None, "idle") and (not last_task_completed_at or time.monotonic() - last_task_completed_at >= 2.5):
+                        if queue and turn_failed:
+                            event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
+                            queue.clear()
+                        closing = time.monotonic()
+                        state["status"] = "finishing"
+                        child.stdin.close()
                 elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
                     target = steering_item
                     steering_item = None
@@ -934,8 +1034,15 @@ try:
                     os.killpg(child.pid, [None, signal.SIGINT, signal.SIGTERM, signal.SIGKILL][stage])
                     signal_stage = stage
             elif closing and now - closing > 15:
-                # The completed turn's CLI is owned by this worker only.
-                os.killpg(child.pid, signal.SIGTERM)
+                # Normal completion: signal ONLY the Claude CLI process, NEVER os.killpg(),
+                # so detached background scripts (e.g. `nohup ... &`) sharing its PGID survive.
+                try:
+                    if now - closing > 22:
+                        child.kill()
+                    else:
+                        child.terminate()
+                except ProcessLookupError:
+                    pass
         # Drain any trailing buffered bytes after process exit so final JSON frames are not lost.
         try:
             trailing = child.stdout.read()
@@ -1005,11 +1112,22 @@ except Exception as error:
     state["errorDetail"] = detail
 finally:
     if child and child.poll() is None:
-        os.killpg(child.pid, signal.SIGTERM)
-        try: child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        if stopping:
+            try: os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                child.wait()
+        else:
+            try: child.terminate()
+            except ProcessLookupError: pass
+            try: child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try: child.kill()
+                except ProcessLookupError: pass
+                child.wait()
     pending.clear()
     queue.clear()
     steering_item = None

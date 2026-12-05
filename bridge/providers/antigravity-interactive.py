@@ -679,7 +679,20 @@ except Exception as error:
     state.update(status="failed", error=str(error))
 finally:
     if child and child.poll() is None:
-        os.killpg(child.pid, signal.SIGTERM)
-        try: child.wait(timeout=3)
-        except subprocess.TimeoutExpired: os.killpg(child.pid, signal.SIGKILL); child.wait()
+        if stopping:
+            try: os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                child.wait()
+        else:
+            try: child.terminate()
+            except ProcessLookupError: pass
+            try: child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try: child.kill()
+                except ProcessLookupError: pass
+                child.wait()
     pending.clear(); queue.clear(); steering_item = None; save()

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 SOURCE = (base64.b64decode(os.environ["SCOPE_TEST_GUARD_B64"]).decode()
           if "SCOPE_TEST_GUARD_B64" in os.environ else
@@ -59,6 +60,13 @@ class NativeStateTest(unittest.TestCase):
         registry.parent.mkdir(parents=True)
         registry.write_text(json.dumps(dict(sessionId=SID, pid=os.getpid())))
         self.assertNotEqual(self.call("archive", "claude").returncode, 0)
+
+    def test_compressed_payload_prefix_decodes_cleanly(self):
+        raw = json.dumps(dict(action="status", sessionId=SID, provider="claude")).encode()
+        payload = "z:" + base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode().rstrip("=")
+        result = subprocess.run([sys.executable, "-c", SOURCE, payload], env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "active")
 
 if __name__ == "__main__":
     unittest.main()

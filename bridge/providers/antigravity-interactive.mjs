@@ -5,7 +5,7 @@ import { shellQuote } from "./cli-command.mjs";
 export async function antigravityInteractiveCommand(task, providerSettings = {}) {
   const [forms, worker] = await Promise.all(["acp-forms.py", "antigravity-interactive.py"].map((file) => readFile(new URL(file, import.meta.url), "utf8")));
   const source = `import types,sys\nm=types.ModuleType('scope_acp_forms')\nexec(${JSON.stringify(forms)},m.__dict__)\nsys.modules[m.__name__]=m\n${worker}`;
-  const encoded = deflateSync(Buffer.from(source)).toString("base64");
+  const encoded = deflateSync(Buffer.from(source), { level: 9 }).toString("base64");
   const setup = String(providerSettings?.preLaunchCommand || "").trim();
   const bootstrap = setup
     ? `${setup}\nscope_proxy_status=$?\nif [ "$scope_proxy_status" -ne 0 ]; then exit "$scope_proxy_status"; fi\n`
