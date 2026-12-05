@@ -11,9 +11,7 @@ import {
   useLoginPolling,
 } from "./hooks/account-effects";
 import {
-  useAttachmentCleanup,
   useAttachmentOwnership,
-  useAttachmentReferences,
   useDialogueBatchProgress,
   useDialogueBatchReset,
   useDialogueConnection,
@@ -96,12 +94,8 @@ export function useWorkspaceController() {
     researchAssistantOpen,
     researchAssistantBusy,
     researchAssistantMessages,
-    instructionAttachments,
-    setInstructionAttachments,
     pendingInstruction,
     setPendingInstruction,
-    instructionAttachmentOwnerRef,
-    instructionAttachmentsRef,
     instructionFileInputRef,
     monitorColumnsRef,
     researchAssistantMessagesRef,
@@ -121,16 +115,7 @@ export function useWorkspaceController() {
 
   useWorkspaceClock({ snapshot, setClockNow });
 
-  useAttachmentReferences({
-    instructionAttachmentsRef,
-    instructionAttachments,
-  });
-
-  useAttachmentCleanup({ instructionAttachmentsRef });
-
   useAttachmentOwnership({
-    instructionAttachmentOwnerRef,
-    setInstructionAttachments,
     instructionFileInputRef,
     selectedAgentId,
   });

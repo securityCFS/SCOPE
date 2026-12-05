@@ -378,6 +378,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
   const attach = useComposerAttachments({
     host: entry.host,
     scope: entry.key,
+    persist: true,
     onError,
   });
   const slash = useSlashCommands({

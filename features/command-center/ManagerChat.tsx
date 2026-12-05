@@ -22,6 +22,7 @@ import {
   ComposerAttachmentList,
   useComposerAttachments,
 } from "@/features/conversation/use-composer-attachments";
+import { useSessionDraft } from "@/features/conversation/use-session-draft";
 import { useLocale } from "@/lib/i18n";
 import { taskStatus } from "./types";
 import type { WorkbenchClient } from "./use-workbench";
@@ -40,7 +41,7 @@ export function ManagerChat({
   onDraft?: (draft: TaskDraft) => void;
 }) {
   const { tr } = useLocale();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useSessionDraft("workbench:manager");
   const [attachError, setAttachError] = useState("");
   const [setup, setSetup] = useState(false);
   const [sendAfterSetup, setSendAfterSetup] = useState(false);
@@ -55,6 +56,7 @@ export function ManagerChat({
   const attach = useComposerAttachments({
     host: configured ? state.config.manager.host : "",
     scope: "manager",
+    persist: true,
     onError: setAttachError,
   });
   const pending = state.tasks.filter(

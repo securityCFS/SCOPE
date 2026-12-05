@@ -1,4 +1,13 @@
 import { type ProjectEntry } from "@/components/project-sidebar";
+import {
+  clearCodexAttachments,
+  codexDraftKey,
+  getCodexAttachments,
+  getSessionDraft,
+  removeCodexAttachment,
+  setCodexAttachments,
+  setSessionDraft,
+} from "@/features/conversation/use-session-draft";
 import { readJsonResponse, readJsonResponseSafe } from "@/lib/http-json";
 import {
   MAX_INSTRUCTION_ATTACHMENTS,
@@ -318,36 +327,29 @@ export async function saveNewTaskRuntimeConfig({
 
 export function removeInstructionAttachment(
   {
-    setInstructionAttachments,
+    selectedAgent,
   }: {
-    setInstructionAttachments: Dispatch<
-      SetStateAction<InstructionAttachment[]>
-    >;
+    selectedAgent: Agent | null;
   },
   localId: string,
+  agent?: Agent | null,
 ) {
-  setInstructionAttachments((current) => {
-    const removed = current.find(
-      (attachment) => attachment.localId === localId,
-    );
-    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
-    return current.filter((attachment) => attachment.localId !== localId);
-  });
+  const scopeKey = codexDraftKey(agent || selectedAgent);
+  removeCodexAttachment(scopeKey, localId);
 }
 
-export function clearInstructionAttachments({
-  setInstructionAttachments,
-  instructionFileInputRef,
-}: {
-  setInstructionAttachments: Dispatch<SetStateAction<InstructionAttachment[]>>;
-  instructionFileInputRef: RefObject<HTMLInputElement | null>;
-}) {
-  setInstructionAttachments((current) => {
-    for (const attachment of current) {
-      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
-    }
-    return [];
-  });
+export function clearInstructionAttachments(
+  {
+    selectedAgent,
+    instructionFileInputRef,
+  }: {
+    selectedAgent: Agent | null;
+    instructionFileInputRef: RefObject<HTMLInputElement | null>;
+  },
+  agent?: Agent | null,
+) {
+  const scopeKey = codexDraftKey(agent || selectedAgent);
+  clearCodexAttachments(scopeKey);
   if (instructionFileInputRef.current) {
     instructionFileInputRef.current.value = "";
   }
@@ -355,19 +357,11 @@ export function clearInstructionAttachments({
 
 export async function uploadInstructionFiles(
   {
-    instructionAttachments,
     setActionNotice,
-    instructionAttachmentOwnerRef,
-    setInstructionAttachments,
     instructionFileInputRef,
   }: {
-    instructionAttachments: InstructionAttachment[];
     setActionNotice: Dispatch<
       SetStateAction<{ kind: "success" | "error"; text: string } | null>
-    >;
-    instructionAttachmentOwnerRef: RefObject<string>;
-    setInstructionAttachments: Dispatch<
-      SetStateAction<InstructionAttachment[]>
     >;
     instructionFileInputRef: RefObject<HTMLInputElement | null>;
   },
@@ -375,23 +369,24 @@ export async function uploadInstructionFiles(
   selectedFiles: File[],
 ) {
   if (!agent.rollout || !selectedFiles.length) return;
+  const scopeKey = codexDraftKey(agent);
+  if (!scopeKey) return;
+  const currentAttachments = getCodexAttachments(scopeKey);
   if (
-    instructionAttachments.some(
+    currentAttachments.some(
       (attachment) => attachment.status === "uploading",
     )
   ) {
     setActionNotice({ kind: "error", text: "上一批附件仍在上传，请稍候。" });
     return;
   }
-  const ownerKey = managementKey(agent);
-  instructionAttachmentOwnerRef.current = ownerKey;
-  let totalBytes = instructionAttachments.reduce(
+  let totalBytes = currentAttachments.reduce(
     (sum, attachment) => sum + attachment.size,
     0,
   );
   let remainingSlots = Math.max(
     0,
-    MAX_INSTRUCTION_ATTACHMENTS - instructionAttachments.length,
+    MAX_INSTRUCTION_ATTACHMENTS - currentAttachments.length,
   );
   const accepted: Array<{ file: File; attachment: InstructionAttachment }> = [];
   const rejected: string[] = [];
@@ -433,7 +428,7 @@ export async function uploadInstructionFiles(
     remainingSlots -= 1;
   }
   if (accepted.length) {
-    setInstructionAttachments((current) => [
+    setCodexAttachments(scopeKey, (current) => [
       ...current,
       ...accepted.map(({ attachment }) => attachment),
     ]);
@@ -474,8 +469,7 @@ export async function uploadInstructionFiles(
       if (!response.ok || !result.attachment) {
         throw new Error(result.error || `HTTP ${response.status}`);
       }
-      if (instructionAttachmentOwnerRef.current !== ownerKey) continue;
-      setInstructionAttachments((current) =>
+      setCodexAttachments(scopeKey, (current) =>
         current.map((item) =>
           item.localId === attachment.localId
             ? {
@@ -488,8 +482,7 @@ export async function uploadInstructionFiles(
         ),
       );
     } catch (error) {
-      if (instructionAttachmentOwnerRef.current !== ownerKey) continue;
-      setInstructionAttachments((current) =>
+      setCodexAttachments(scopeKey, (current) =>
         current.map((item) =>
           item.localId === attachment.localId
             ? { ...item, status: "error", error: (error as Error).message }
@@ -505,22 +498,15 @@ export async function uploadInstructionFiles(
 
 export async function sendInstruction(
   {
-    instructionDraft,
-    getInstructionDraft,
     selectedDialogue,
-    instructionAttachments,
     setActionNotice,
     instructionAttemptRef,
     setBusyAction,
     postJson,
-    setInstructionDraft,
-    clearInstructionAttachments,
+    instructionFileInputRef,
     setPendingInstruction,
   }: {
-    instructionDraft?: string;
-    getInstructionDraft?: () => string;
     selectedDialogue: DialogueSnapshot | null;
-    instructionAttachments: InstructionAttachment[];
     setActionNotice: Dispatch<
       SetStateAction<{ kind: "success" | "error"; text: string } | null>
     >;
@@ -535,8 +521,7 @@ export async function sendInstruction(
       path: string,
       body: unknown,
     ) => Promise<T & { error?: string | undefined }>;
-    setInstructionDraft: Dispatch<SetStateAction<string>>;
-    clearInstructionAttachments: () => void;
+    instructionFileInputRef: RefObject<HTMLInputElement | null>;
     setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
   },
   agent: Agent,
@@ -545,15 +530,15 @@ export async function sendInstruction(
   if (!agent.rollout) return;
   if (instructionAttemptRef.current?.inFlight) return;
   const key = managementKey(agent);
-  const prevDraft =
-    options?.draft ??
-    (getInstructionDraft ? getInstructionDraft() : instructionDraft || "");
+  const scopeKey = codexDraftKey(agent);
+  const prevDraft = options?.draft ?? getSessionDraft(scopeKey);
   const text = prevDraft.trim();
   if (!agent.pane && /^\/[\w:-]+(?:\s|$)/.test(text)) {
     setActionNotice({kind:"error",text:"请从 / 菜单选择网页命令；项目技能使用 $技能名，终端专用命令请在原终端执行。"});
     return;
   }
-  const blockedAttachment = instructionAttachments.find(
+  const currentAttachments = getCodexAttachments(scopeKey);
+  const blockedAttachment = currentAttachments.find(
     (attachment) => attachment.status !== "ready",
   );
   if (blockedAttachment) {
@@ -566,14 +551,14 @@ export async function sendInstruction(
     });
     return;
   }
-  if (!text && !instructionAttachments.length) return;
-  const attachmentNames = instructionAttachments.map((item) => item.name).filter(Boolean);
+  if (!text && !currentAttachments.length) return;
+  const attachmentNames = currentAttachments.map((item) => item.name).filter(Boolean);
   const displayPreview = attachmentNames.length
     ? text
       ? `${text}\n[附件: ${attachmentNames.join(", ")}]`
       : `[附件: ${attachmentNames.join(", ")}]`
     : text;
-  const attachmentTokens = instructionAttachments.map((attachment) => ({
+  const attachmentTokens = currentAttachments.map((attachment) => ({
     token: attachment.token,
   }));
   const action = `instruct:${key}`;
@@ -593,8 +578,11 @@ export async function sendInstruction(
   setBusyAction(action);
   setActionNotice(null);
   // Instant mobile feedback: clear input and display user bubble before network roundtrip.
-  setInstructionDraft("");
-  clearInstructionAttachments();
+  setSessionDraft(scopeKey, "");
+  clearCodexAttachments(scopeKey);
+  if (instructionFileInputRef.current) {
+    instructionFileInputRef.current.value = "";
+  }
   if (!isQueueMode) {
     setPendingInstruction({
       key,
@@ -655,7 +643,7 @@ export async function sendInstruction(
       );
     }
     if (prevDraft) {
-      setInstructionDraft((current) => (current ? current : prevDraft));
+      setSessionDraft(scopeKey, (current) => (current ? current : prevDraft));
     }
     setActionNotice({ kind: "error", text: (error as Error).message });
   } finally {

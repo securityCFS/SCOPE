@@ -53,33 +53,17 @@ export function useAttachmentCleanup({
 }
 
 export function useAttachmentOwnership({
-  instructionAttachmentOwnerRef,
-  setInstructionAttachments,
   instructionFileInputRef,
   selectedAgentId,
 }: {
-  instructionAttachmentOwnerRef: RefObject<string>;
-  setInstructionAttachments: Dispatch<SetStateAction<InstructionAttachment[]>>;
   instructionFileInputRef: RefObject<HTMLInputElement | null>;
   selectedAgentId: string | null;
 }) {
   useEffect(() => {
-    instructionAttachmentOwnerRef.current = "";
-    setInstructionAttachments((current) => {
-      for (const attachment of current) {
-        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
-      }
-      return [];
-    });
     if (instructionFileInputRef.current) {
       instructionFileInputRef.current.value = "";
     }
-  }, [
-    instructionAttachmentOwnerRef,
-    instructionFileInputRef,
-    selectedAgentId,
-    setInstructionAttachments,
-  ]);
+  }, [instructionFileInputRef, selectedAgentId]);
 }
 
 export function useInstructionReceipt({

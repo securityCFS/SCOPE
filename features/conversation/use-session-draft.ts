@@ -1,74 +1,101 @@
 "use client";
-import { useCallback, useSyncExternalStore, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useSyncExternalStore,
+  type SetStateAction,
+} from "react";
+import {
+  codexAttachmentStore,
+  codexDraftKey,
+  draftKey,
+  sessionDraftStore,
+} from "@/lib/session-draft-store";
+import type { InstructionAttachment } from "@/features/workspace/types";
 
-const MAX_STORED_DRAFTS = 200;
-const drafts = new Map<string, string>();
-const listeners = new Map<string, Set<() => void>>();
+export { codexDraftKey };
 
-function draftKey(sessionId: string | null | undefined) {
-  return sessionId || "new";
-}
-
-function notify(key: string) {
-  const subs = listeners.get(key);
-  if (!subs) return;
-  for (const listener of subs) listener();
-}
+const EMPTY_CODEX_ATTACHMENTS: readonly InstructionAttachment[] = [];
 
 export function getSessionDraft(sessionId: string | null | undefined): string {
-  return drafts.get(draftKey(sessionId)) || "";
+  return sessionDraftStore.get(sessionId);
 }
 
 export function setSessionDraft(
   sessionId: string | null | undefined,
   value: SetStateAction<string>,
 ) {
-  const key = draftKey(sessionId);
-  const current = drafts.get(key) || "";
-  const next = typeof value === "function" ? value(current) : value;
-  if (next === current) return;
-  if (!next) {
-    drafts.delete(key);
-  } else {
-    if (drafts.has(key)) drafts.delete(key);
-    drafts.set(key, next);
-    while (drafts.size > MAX_STORED_DRAFTS) {
-      const oldest = drafts.keys().next().value;
-      if (oldest === undefined) break;
-      drafts.delete(oldest);
-    }
-  }
-  notify(key);
+  sessionDraftStore.set(sessionId, value);
 }
 
-/** Drafts belong to a chat, stored outside root React state so typing never re-renders HomeShell. */
+/** Drafts belong to a chat, stored outside root React state and synced to sessionStorage. */
 export function useSessionDraft(sessionId: string | null) {
   const key = draftKey(sessionId);
+  useEffect(() => {
+    sessionDraftStore.hydrate();
+  }, []);
   const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      let subs = listeners.get(key);
-      if (!subs) {
-        subs = new Set();
-        listeners.set(key, subs);
-      }
-      subs.add(onStoreChange);
-      return () => {
-        subs?.delete(onStoreChange);
-        if (subs && subs.size === 0) listeners.delete(key);
-      };
-    },
+    (onStoreChange: () => void) => sessionDraftStore.subscribe(key, onStoreChange),
     [key],
   );
-  const value = useSyncExternalStore(
-    subscribe,
-    () => drafts.get(key) || "",
-    () => "",
-  );
+  const getSnapshot = useCallback(() => sessionDraftStore.get(key), [key]);
+  const value = useSyncExternalStore(subscribe, getSnapshot, () => "");
   const setDraft = useCallback(
     (next: SetStateAction<string>) => {
-      setSessionDraft(key, next);
+      sessionDraftStore.set(key, next);
     },
     [key],
   );
   return [value, setDraft] as const;
+}
+
+export function getCodexAttachments(
+  scopeKey: string | null | undefined,
+): InstructionAttachment[] {
+  if (!scopeKey) return [];
+  return codexAttachmentStore.get(scopeKey) as InstructionAttachment[];
+}
+
+export function setCodexAttachments(
+  scopeKey: string | null | undefined,
+  value: SetStateAction<InstructionAttachment[]>,
+) {
+  if (!scopeKey) return;
+  codexAttachmentStore.set(scopeKey, value);
+}
+
+export function removeCodexAttachment(
+  scopeKey: string | null | undefined,
+  localId: string,
+) {
+  if (!scopeKey) return;
+  codexAttachmentStore.remove(scopeKey, localId);
+}
+
+export function clearCodexAttachments(scopeKey: string | null | undefined) {
+  if (!scopeKey) return;
+  codexAttachmentStore.clear(scopeKey);
+}
+
+export function useCodexAttachments(
+  scopeKey: string | null | undefined,
+): readonly InstructionAttachment[] {
+  const key = scopeKey || "";
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      key ? codexAttachmentStore.subscribe(key, onStoreChange) : () => {},
+    [key],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      (key
+        ? codexAttachmentStore.get(key)
+        : EMPTY_CODEX_ATTACHMENTS) as readonly InstructionAttachment[],
+    [key],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    () => EMPTY_CODEX_ATTACHMENTS,
+  );
 }
