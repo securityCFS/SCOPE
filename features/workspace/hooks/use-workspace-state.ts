@@ -1,16 +1,6 @@
 "use client";
-import {
-  getSessionDraft,
-  setSessionDraft,
-} from "@/features/conversation/use-session-draft";
 import { type SshTerminalTarget } from "@/app/components/ssh-terminal";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type SetStateAction,
-} from "react";
+import { useRef, useState } from "react";
 import type {
   Agent,
   AuthProfilesState,
@@ -18,7 +8,6 @@ import type {
   DeviceLoginJob,
   DialogueCategory,
   DialogueSnapshot,
-  InstructionAttachment,
   ModelOption,
   PendingInstruction,
   RemoteDirectoryListing,
@@ -220,24 +209,6 @@ export function useWorkspaceState() {
     yolo: true,
     transport: "app-server" as "app-server" | "tmux",
   });
-  const selectedAgentIdRef = useRef(selectedAgentId);
-  useEffect(() => {
-    selectedAgentIdRef.current = selectedAgentId;
-  }, [selectedAgentId]);
-  const getInstructionDraft = useCallback(
-    () => getSessionDraft(selectedAgentIdRef.current),
-    [],
-  );
-  const setInstructionDraft = useCallback(
-    (value: SetStateAction<string>) => {
-      setSessionDraft(selectedAgentIdRef.current, value);
-    },
-    [],
-  );
-  const instructionDraft = "";
-  const [instructionAttachments, setInstructionAttachments] = useState<
-    InstructionAttachment[]
-  >([]);
   const [pendingInstruction, setPendingInstruction] =
     useState<PendingInstruction | null>(null);
   const instructionAttemptRef = useRef<{
@@ -246,8 +217,6 @@ export function useWorkspaceState() {
     deliveryId: string;
     inFlight?: boolean;
   } | null>(null);
-  const instructionAttachmentOwnerRef = useRef("");
-  const instructionAttachmentsRef = useRef<InstructionAttachment[]>([]);
   const instructionFileInputRef = useRef<HTMLInputElement>(null);
   const monitorColumnsRef = useRef<HTMLDivElement>(null);
   const researchAssistantMessagesRef = useRef<HTMLDivElement>(null);
@@ -401,16 +370,9 @@ export function useWorkspaceState() {
     setResearchAssistantMessages,
     newTaskDraft,
     setNewTaskDraft,
-    instructionDraft,
-    getInstructionDraft,
-    setInstructionDraft,
-    instructionAttachments,
-    setInstructionAttachments,
     pendingInstruction,
     setPendingInstruction,
     instructionAttemptRef,
-    instructionAttachmentOwnerRef,
-    instructionAttachmentsRef,
     instructionFileInputRef,
     monitorColumnsRef,
     researchAssistantMessagesRef,

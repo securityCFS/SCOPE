@@ -1,13 +1,15 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FileText, ImageIcon, LoaderCircle, Paperclip, X } from "lucide-react";
 import { bridgeUrl, formatAttachmentSize } from "@/features/workspace/shared";
 import { readJsonResponseSafe } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
+import { composerAttachmentStore } from "@/lib/session-draft-store";
 
 export const MAX_COMPOSER_ATTACHMENTS = 8;
 export const MAX_COMPOSER_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const MAX_COMPOSER_TOTAL_BYTES = 100 * 1024 * 1024;
+const EMPTY_ATTACHMENTS: ComposerAttachment[] = [];
 
 export type ComposerAttachment = {
   localId: string;
@@ -25,41 +27,69 @@ export type ComposerAttachment = {
 export function useComposerAttachments({
   host,
   scope,
+  persist = false,
   onError,
 }: {
   host: string;
   scope: string;
+  persist?: boolean;
   onError?: (message: string) => void;
 }) {
   const { tr } = useLocale();
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const attachmentsRef = useRef<ComposerAttachment[]>([]);
-  attachmentsRef.current = attachments;
+  const [localAttachments, setLocalAttachments] = useState<ComposerAttachment[]>([]);
+  const localAttachmentsRef = useRef<ComposerAttachment[]>([]);
+  localAttachmentsRef.current = localAttachments;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const ownerKey = `${host}::${scope}`;
   const ownerRef = useRef(ownerKey);
 
-  useEffect(() => {
-    ownerRef.current = ownerKey;
-    setAttachments((current) => {
-      for (const item of current) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
-      return [];
-    });
-    if (inputRef.current) inputRef.current.value = "";
-  }, [ownerKey]);
+  const subscribePersisted = useCallback(
+    (onStoreChange: () => void) =>
+      persist ? composerAttachmentStore.subscribe(ownerKey, onStoreChange) : () => {},
+    [persist, ownerKey],
+  );
+  const getPersistedSnapshot = useCallback(
+    () =>
+      (persist
+        ? composerAttachmentStore.get(ownerKey)
+        : EMPTY_ATTACHMENTS) as ComposerAttachment[],
+    [persist, ownerKey],
+  );
+  const persistedAttachments = useSyncExternalStore(
+    subscribePersisted,
+    getPersistedSnapshot,
+    () => EMPTY_ATTACHMENTS,
+  );
+  const attachments = persist ? persistedAttachments : localAttachments;
 
   useEffect(() => {
+    ownerRef.current = ownerKey;
+    if (!persist) {
+      setLocalAttachments((current) => {
+        for (const item of current) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return [];
+      });
+    }
+    if (inputRef.current) inputRef.current.value = "";
+  }, [ownerKey, persist]);
+
+  useEffect(() => {
+    if (persist) return;
     return () => {
-      for (const item of attachmentsRef.current) {
+      for (const item of localAttachmentsRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
-  }, []);
+  }, [persist]);
 
   function remove(localId: string) {
-    setAttachments((current) => {
+    if (persist) {
+      composerAttachmentStore.remove(ownerKey, localId);
+      return;
+    }
+    setLocalAttachments((current) => {
       const target = current.find((item) => item.localId === localId);
       if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
       return current.filter((item) => item.localId !== localId);
@@ -67,12 +97,16 @@ export function useComposerAttachments({
   }
 
   function clear() {
-    setAttachments((current) => {
-      for (const item of current) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
-      return [];
-    });
+    if (persist) {
+      composerAttachmentStore.clear(ownerKey);
+    } else {
+      setLocalAttachments((current) => {
+        for (const item of current) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return [];
+      });
+    }
     if (inputRef.current) inputRef.current.value = "";
   }
 
@@ -87,7 +121,11 @@ export function useComposerAttachments({
       );
       return;
     }
-    if (attachments.some((item) => item.status === "uploading")) {
+    const activeOwner = ownerKey;
+    const currentList = persist
+      ? (composerAttachmentStore.get(activeOwner) as ComposerAttachment[])
+      : localAttachmentsRef.current;
+    if (currentList.some((item) => item.status === "uploading")) {
       onError?.(
         tr(
           "上一批附件仍在上传，请稍候。",
@@ -97,10 +135,9 @@ export function useComposerAttachments({
       return;
     }
 
-    const activeOwner = ownerKey;
     ownerRef.current = activeOwner;
-    let totalBytes = attachments.reduce((sum, item) => sum + item.size, 0);
-    let remainingSlots = Math.max(0, MAX_COMPOSER_ATTACHMENTS - attachments.length);
+    let totalBytes = currentList.reduce((sum, item) => sum + item.size, 0);
+    let remainingSlots = Math.max(0, MAX_COMPOSER_ATTACHMENTS - currentList.length);
     const accepted: Array<{ file: File; attachment: ComposerAttachment }> = [];
     const rejected: string[] = [];
 
@@ -155,8 +192,20 @@ export function useComposerAttachments({
       remainingSlots -= 1;
     }
 
+    const updateTarget = (
+      updater: (current: ComposerAttachment[]) => ComposerAttachment[],
+    ) => {
+      if (persist) {
+        composerAttachmentStore.set(activeOwner, (current: ComposerAttachment[]) =>
+          updater(current),
+        );
+      } else if (ownerRef.current === activeOwner) {
+        setLocalAttachments(updater);
+      }
+    };
+
     if (accepted.length) {
-      setAttachments((current) => [
+      updateTarget((current) => [
         ...current,
         ...accepted.map(({ attachment }) => attachment),
       ]);
@@ -195,8 +244,7 @@ export function useComposerAttachments({
         if (!response.ok || !result.attachment) {
           throw new Error(result.error || `HTTP ${response.status}`);
         }
-        if (ownerRef.current !== activeOwner) continue;
-        setAttachments((current) =>
+        updateTarget((current) =>
           current.map((item) =>
             item.localId === attachment.localId
               ? {
@@ -209,8 +257,7 @@ export function useComposerAttachments({
           ),
         );
       } catch (error) {
-        if (ownerRef.current !== activeOwner) continue;
-        setAttachments((current) =>
+        updateTarget((current) =>
           current.map((item) =>
             item.localId === attachment.localId
               ? { ...item, status: "error", error: (error as Error).message }
