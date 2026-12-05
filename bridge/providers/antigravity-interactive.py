@@ -23,11 +23,15 @@ state = {"status": "running", "sessionId": config.get("resumeSessionId"), "event
 pending, requests, seen, queue, subagents, pending_spawns = {}, {}, set(), [], {}, {}
 child, stopping, finished, ready = None, None, False, False
 steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
+native_steer_supported, steer_retry_at = True, 0.0
+active_prompt_id, prompt_meta, last_subagent_active_at = None, {}, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
 saw_acp_thought, seen_brain_thoughts, turn_started_at = False, set(), time.time()
 preexisting_cids, baseline_captured = set(), False
 commands_received, deferred_prompt, deferred_prompt_deadline = False, None, 0.0
 COMMANDS_WAIT_TIMEOUT_SEC = float(os.environ.get("SCOPE_ACP_COMMANDS_WAIT_SEC", "5.0"))
+SUBAGENT_GRACE_SEC = float(os.environ.get("SCOPE_ACP_SUBAGENT_GRACE_SEC", "3.0"))
+SUBAGENT_POLL_SEC = float(os.environ.get("SCOPE_ACP_SUBAGENT_POLL_SEC", "1.0"))
 SLASH_CMD_RE = re.compile(r"^/([\w:-]+)(?:\s|$)")
 CREATED_SUBAGENT_RE = re.compile(r'Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})"')
 SENDER_RE = re.compile(r'sender=([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})')
@@ -239,6 +243,7 @@ def sync_brain_subagents():
             c_logs = brain_root / cid / ".system_generated/logs"
             c_file = next((p for p in (c_logs / "transcript_full.jsonl", c_logs / "transcript.jsonl") if p.is_file()), None)
             if c_file is not None and brain_root in c_file.resolve().parents:
+                entry["_diskBacked"] = True
                 st = c_file.stat()
                 entry["updatedAt"] = int(st.st_mtime * 1000)
                 with c_file.open("rb") as ch:
@@ -291,7 +296,10 @@ def save():
     while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800000:
         state["events"].pop(0); state["truncated"] = True
     state["controlResults"] = state["controlResults"][-30:]
-    state["subagents"] = list(subagents.values())[-24:]
+    state["subagents"] = [
+        {k: v for k, v in s.items() if not k.startswith("_")}
+        for s in list(subagents.values())[-24:]
+    ]
     encoded = json.dumps(state)
     if encoded != last_snapshot:
         (root / "interactive.tmp").write_text(encoded)
@@ -301,6 +309,34 @@ def save():
 def emit(kind, **values):
     state["events"].append({"kind": kind, "at": int(time.time() * 1000), **values})
 
+def upsert_notice(subtype, text, **extra):
+    now_ms = int(time.time() * 1000)
+    for ev in reversed(state["events"]):
+        if ev.get("kind") == "user":
+            break
+        if ev.get("kind") == "system_notice" and ev.get("subtype") == subtype:
+            ev.update({"at": now_ms, "text": text, **extra})
+            return
+    emit("system_notice", subtype=subtype, text=text, **extra)
+
+def clear_transient_notices(subtypes):
+    for i in range(len(state["events"]) - 1, -1, -1):
+        ev = state["events"][i]
+        if ev.get("kind") == "user":
+            break
+        if ev.get("kind") == "system_notice" and ev.get("subtype") in subtypes:
+            state["events"].pop(i)
+
+def _active_disk_subagents():
+    return [e for e in subagents.values() if e.get("_diskBacked") and e.get("status") == "working"]
+
+def sync_active_subagent_notice(active_entries):
+    if not active_entries:
+        clear_transient_notices({"bg_subagent"})
+        return
+    names = [str(e.get("role") or e.get("childId") or "子代理")[:60] for e in active_entries[-3:]]
+    upsert_notice("bg_subagent", f"子代理运行中（{len(active_entries)} 个，会话保持等待完成后继续）：{' / '.join(names)}")
+
 def send(value):
     child.stdin.write((json.dumps({"jsonrpc": "2.0", **value}) + "\n").encode()); child.stdin.flush()
 
@@ -308,16 +344,22 @@ def call(method, params, phase):
     global counter
     counter += 1; requests[counter] = phase
     send({"id": counter, "method": method, "params": params})
+    return counter
 
-def prompt(text):
-    global finished, active_prompt, turn_started_at
+def prompt(text, is_steer=False, steer_item=None, retries=0):
+    global finished, active_prompt, turn_started_at, active_prompt_id, last_subagent_active_at
     finished = False
+    last_subagent_active_at = 0.0
+    clear_transient_notices({"bg_subagent"})
     turn_started_at = time.time()
     name = SLASH_CMD_RE.match(text.strip())
     if name and commands_received and not any(c.get("name") == name[1] for c in state["commands"]):
         raise ValueError("/" + name[1] + " 不在当前 AGY ACP 命令目录中；请在原终端执行")
     active_prompt = text
-    call("session/prompt", {"sessionId": state["sessionId"], "prompt": [{"type": "text", "text": text}]}, "prompt")
+    rid = call("session/prompt", {"sessionId": state["sessionId"], "prompt": [{"type": "text", "text": text}]}, "prompt")
+    active_prompt_id = rid
+    prompt_meta[rid] = {"is_steer": is_steer, "item": steer_item, "retries": retries}
+    return rid
 
 def flush_deferred_prompt():
     global ready, deferred_prompt, deferred_prompt_deadline
@@ -330,32 +372,55 @@ def flush_deferred_prompt():
     prompt(pending_text)
     return True
 
-def dispatch_queued_item(item, delivery="queued"):
-    emit("user", text=item["display"], controlId=item["id"], delivery=delivery, queued=(delivery == "queued"), steered=(delivery == "steer"))
-    prompt(item["prompt"])
+def dispatch_queued_item(item, delivery="queued", retries=0):
+    if not item.get("_emitted"):
+        emit("user", text=item["display"], controlId=item["id"], delivery=delivery, queued=(delivery == "queued"), steered=(delivery == "steer"))
+        item["_emitted"] = True
+    prompt(item["prompt"], is_steer=(delivery == "steer"), steer_item=(item if delivery == "steer" else None), retries=retries)
+
+def cancel_pending_interactions():
+    if not pending:
+        return False
+    for req in list(pending.values()):
+        send({"id": req["rpcId"], "result": {"action": "cancel"} if req["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
+    pending.clear()
+    return True
+
+def dispatch_native_steer(item, retries=0):
+    global steering_item, cancelling_for_steer, steer_cancel_at, steer_retry_at
+    steering_item = None
+    cancelling_for_steer = False
+    steer_cancel_at = 0.0
+    steer_retry_at = 0.0
+    dispatch_queued_item(item, delivery="steer", retries=retries)
+    state["status"] = "running"
 
 def begin_steer(item):
-    global steering_item, cancelling_for_steer, steer_cancel_at
+    global steering_item, cancelling_for_steer, steer_cancel_at, steer_retry_at
     if steering_item is not None:
         queue.insert(0, steering_item)
     steering_item = item
     if ready and finished and not pending:
         target = steering_item
-        steering_item = None
-        cancelling_for_steer = False
-        steer_cancel_at = 0.0
-        dispatch_queued_item(target, delivery="steer")
-        state["status"] = "running"
+        dispatch_native_steer(target, retries=int(target.get("_retries", 0)))
         return
     if ready:
-        for req in list(pending.values()):
-            send({"id": req["rpcId"], "result": {"action": "cancel"} if req["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
-        pending.clear()
-        if not cancelling_for_steer:
-            cancelling_for_steer = True
-            steer_cancel_at = time.monotonic()
-            send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
-        state["status"] = "running"
+        had_pending = cancel_pending_interactions()
+        if native_steer_supported:
+            # AGY ACP natively steers an active turn via a concurrent session/prompt
+            # WITHOUT calling session/cancel (which triggers ForceStopTree and kills
+            # all running subagents and background tasks).
+            if had_pending:
+                steer_retry_at = time.monotonic() + 0.05
+                state["status"] = "running"
+            else:
+                dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
+        else:
+            if not cancelling_for_steer:
+                cancelling_for_steer = True
+                steer_cancel_at = time.monotonic()
+                send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+            state["status"] = "running"
 
 def next_setting():
     global ready, deferred_prompt, deferred_prompt_deadline
@@ -373,6 +438,8 @@ def next_setting():
 
 def frame(value):
     global finished, settings, saw_acp_thought, commands_received
+    global active_prompt_id, native_steer_supported, steering_item, cancelling_for_steer, steer_cancel_at, steer_retry_at
+    global last_subagent_scan, last_subagent_active_at
     if "method" in value:
         method, params = value["method"], value.get("params", {})
         if "id" in value:
@@ -509,10 +576,40 @@ def frame(value):
                 state["commands"] = update.get("availableCommands", [])
                 commands_received = True
                 flush_deferred_prompt()
+            if finished and last_subagent_active_at > 0.0 and kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"):
+                last_subagent_active_at = time.monotonic()
         return
-    phase = requests.pop(value.get("id"), None)
+    rpc_id = value.get("id")
+    phase = requests.pop(rpc_id, None)
     if not phase: return
-    if "error" in value: raise RuntimeError(value["error"].get("message", "ACP request failed"))
+    meta = prompt_meta.pop(rpc_id, None) if phase == "prompt" else None
+    if "error" in value:
+        err_msg = str(value["error"].get("message", "ACP request failed"))
+        if phase == "prompt":
+            if isinstance(meta, dict) and meta.get("is_steer") and meta.get("item") is not None and not stopping:
+                item = meta["item"]
+                retries = int(meta.get("retries", 0))
+                if ("permission" in err_msg.lower() or "question" in err_msg.lower()) and retries < 3:
+                    item["_retries"] = retries + 1
+                    steering_item = item
+                    steer_retry_at = time.monotonic() + 0.3
+                    if active_prompt_id == rpc_id:
+                        active_prompt_id = max(prompt_meta.keys(), default=None)
+                    return
+                if native_steer_supported:
+                    # Legacy ACP servers that reject concurrent session/prompt fall back to session/cancel.
+                    native_steer_supported = False
+                    steering_item = item
+                    steer_retry_at = 0.0
+                    if active_prompt_id == rpc_id:
+                        active_prompt_id = max(prompt_meta.keys(), default=None)
+                    cancelling_for_steer = True
+                    steer_cancel_at = time.monotonic()
+                    send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+                    return
+            if active_prompt_id is not None and rpc_id != active_prompt_id:
+                return
+        raise RuntimeError(err_msg)
     result = value.get("result", {})
     if phase == "initialize":
         if result.get("protocolVersion") != 1: raise RuntimeError("Unsupported ACP version")
@@ -533,6 +630,9 @@ def frame(value):
         next_setting()
     elif phase == "setting": next_setting()
     elif phase == "prompt":
+        if active_prompt_id is not None and rpc_id != active_prompt_id:
+            # Earlier prompt superseded by a native concurrent steer session/prompt; keep waiting for active_prompt_id.
+            return
         if cancelling_for_steer:
             state["error"] = None
         else:
@@ -541,6 +641,9 @@ def frame(value):
             if active_prompt.strip().startswith("/") and result.get("stopReason") == "end_turn":
                 emit("permission", text="原生命令已完成：" + active_prompt.strip().split()[0])
         finished = True
+        active_prompt_id = None
+        last_subagent_scan = time.monotonic()
+        sync_brain_subagents()
 
 args = [config["executable"], "acp"]
 if config["permissionMode"] in ("workspace", "auto"): args.append("--sandbox")
@@ -624,10 +727,10 @@ try:
                             state["status"] = "waiting_permission" if pending else "running"
                         elif action == "stop":
                             stopping = time.monotonic(); queue.clear(); steering_item = None; cancelling_for_steer = False
+                            steer_retry_at = 0.0; last_subagent_active_at = 0.0
                             deferred_prompt = None; deferred_prompt_deadline = 0.0
-                            for request in pending.values():
-                                send({"id": request["rpcId"], "result": {"action": "cancel"} if request["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
-                            pending.clear()
+                            clear_transient_notices({"bg_subagent"})
+                            cancel_pending_interactions()
                             if state["sessionId"]:
                                 send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
                             if not ready:
@@ -638,32 +741,42 @@ try:
                     except (ValueError, KeyError) as error:
                         state["controlResults"].append({"id": control.get("id"), "status": "rejected", "error": str(error)})
                 if ready and steering_item is not None and not cancelling_for_steer and not finished and not stopping:
-                    for req in list(pending.values()):
-                        send({"id": req["rpcId"], "result": {"action": "cancel"} if req["kind"] == "acp-form" else {"outcome": {"outcome": "cancelled"}}})
-                    pending.clear()
-                    cancelling_for_steer = True
-                    steer_cancel_at = time.monotonic()
-                    send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
-                    state["status"] = "running"
+                    if native_steer_supported:
+                        if steer_retry_at == 0.0 or time.monotonic() >= steer_retry_at:
+                            if cancel_pending_interactions():
+                                steer_retry_at = time.monotonic() + 0.05
+                                state["status"] = "running"
+                            else:
+                                dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
+                    else:
+                        cancel_pending_interactions()
+                        cancelling_for_steer = True
+                        steer_cancel_at = time.monotonic()
+                        send({"method": "session/cancel", "params": {"sessionId": state["sessionId"]}})
+                        state["status"] = "running"
                 if finished and not pending:
                     if stopping:
                         break
                     if steering_item is not None:
-                        target = steering_item
-                        steering_item = None
-                        cancelling_for_steer = False
-                        steer_cancel_at = 0.0
-                        dispatch_queued_item(target, delivery="steer")
+                        dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
                     elif queue:
                         dispatch_queued_item(queue.pop(0), delivery="queued")
                     else:
-                        break
+                        now_mono = time.monotonic()
+                        if now_mono - last_subagent_scan >= SUBAGENT_POLL_SEC:
+                            last_subagent_scan = now_mono
+                            sync_brain_subagents()
+                        active_subs = _active_disk_subagents()
+                        if active_subs:
+                            last_subagent_active_at = now_mono
+                            sync_active_subagent_notice(active_subs)
+                        elif last_subagent_active_at > 0.0 and now_mono - last_subagent_active_at < SUBAGENT_GRACE_SEC:
+                            pass
+                        else:
+                            clear_transient_notices({"bg_subagent"})
+                            break
                 elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
-                    target = steering_item
-                    steering_item = None
-                    cancelling_for_steer = False
-                    steer_cancel_at = 0.0
-                    dispatch_queued_item(target, delivery="steer")
+                    dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
                 if time.monotonic() - last_subagent_scan >= 2.0:
                     last_subagent_scan = time.monotonic()
                     sync_brain_subagents()
