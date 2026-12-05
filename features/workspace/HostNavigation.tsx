@@ -130,6 +130,7 @@ export function HostNavigation({
           <button
             key={item.id}
             title={item.label}
+            aria-label={item.id === "settings" ? tr("打开设置", "Open settings") : undefined}
             className={section === item.id ? "active" : ""}
             aria-current={section === item.id ? "page" : undefined}
             onClick={() => onNavigate(item.id)}

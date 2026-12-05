@@ -5,13 +5,13 @@ import {
   Search,
   CircleDot,
   KeyRound,
+  Languages,
   Moon,
   PanelLeft,
   Pencil,
   Plus,
   RefreshCw,
   Save,
-  Settings2,
   SquareTerminal,
   Sun,
   Wifi,
@@ -168,40 +168,6 @@ export function WorkspaceTopbar({
           cwd={selectedProject?.cwd}
           onChanged={refresh}
         />
-        {onOpenSettings && (
-          <button
-            type="button"
-            className={`topbar-nav-btn ${section === "settings" ? "active" : ""}`}
-            aria-label={tr("打开设置", "Open settings")}
-            onClick={() =>
-              section === "settings" && onNavigate
-                ? onNavigate("projects")
-                : onOpenSettings("general")
-            }
-          >
-            <Settings2 size={14} />
-            <span>{tr("设置", "Settings")}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="theme-toggle topbar-lang-toggle"
-          style={{ width: "auto", padding: "0 8px", fontSize: 11, fontWeight: 600 }}
-          aria-label={locale === "zh-CN" ? "Switch to English" : "切换为中文"}
-          title={locale === "zh-CN" ? "Switch to English" : "切换为中文"}
-          onClick={toggleLocale}
-        >
-          {locale === "zh-CN" ? "EN" : "中"}
-        </button>
-        <button
-          type="button"
-          className="theme-toggle topbar-theme-toggle"
-          aria-label={uiTheme === "dark" ? tr("切换到浅色主题", "Switch to light theme") : tr("切换到深色主题", "Switch to dark theme")}
-          title={uiTheme === "dark" ? tr("切换到浅色主题", "Switch to light theme") : tr("切换到深色主题", "Switch to dark theme")}
-          onClick={toggleUiTheme}
-        >
-          {uiTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-        </button>
         <details className="system-status-menu">
           <summary className="connection-badge system-status-summary">
             <Wifi size={13} /> {tr("系统状态", "Status")}
@@ -277,37 +243,60 @@ export function WorkspaceTopbar({
               event.currentTarget.parentElement?.removeAttribute("open")
             }
           >
-            <button
-              type="button"
-              onClick={() => setResearchAssistantOpen(true)}
-            >
-              <Search size={15} /> {tr("查找会话与聊天记录", "Search sessions")}
-            </button>
-            {submissionTracker.targetHostname && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!submissionTracker.scannedAt && !submissionTracker.scanning)
-                  void refreshSubmissions();
-                else setSubmissionTrackerOpen(true);
-              }}
-            >
-              <BarChart3 size={15} /> {tr("提交追踪", "Job tracker")}
-              {submissionTracker.alerts.length > 0 && <small>{tr("有告警", "Alerts")}</small>}
-            </button>
-            )}
             <button type="button" onClick={openWebTerminal}>
               <SquareTerminal size={15} /> {tr("SSH 终端", "SSH Terminal")}
             </button>
             <button type="button" onClick={openAccountProfiles}>
               <KeyRound size={15} /> {tr("主机账号", "Accounts")}
             </button>
+            {submissionTracker.targetHostname && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!submissionTracker.scannedAt && !submissionTracker.scanning)
+                    void refreshSubmissions();
+                  else setSubmissionTrackerOpen(true);
+                }}
+              >
+                <BarChart3 size={15} /> {tr("提交追踪", "Job tracker")}
+                {submissionTracker.alerts.length > 0 && (
+                  <small>{tr("有告警", "Alerts")}</small>
+                )}
+              </button>
+            )}
             <button type="button" onClick={refresh}>
               <RefreshCw
                 size={15}
                 className={snapshot.scanning ? "is-spinning" : ""}
               />
               {snapshot.scanning ? tr("扫描中", "Scanning") : tr("立即扫描", "Scan now")}
+            </button>
+            <div className="topbar-more-divider" role="separator" />
+            <button
+              type="button"
+              aria-label={
+                uiTheme === "dark"
+                  ? tr("切换到浅色主题", "Switch to light theme")
+                  : tr("切换到深色主题", "Switch to dark theme")
+              }
+              onClick={toggleUiTheme}
+            >
+              {uiTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+              <span>{tr("外观主题", "Theme")}</span>
+              <span className="topbar-more-meta">
+                {uiTheme === "dark" ? tr("浅色", "Light") : tr("深色", "Dark")}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={locale === "zh-CN" ? "Switch to English" : "切换为中文"}
+              onClick={toggleLocale}
+            >
+              <Languages size={15} />
+              <span>{tr("界面语言", "Language")}</span>
+              <span className="topbar-more-meta">
+                {locale === "zh-CN" ? "EN" : "中文"}
+              </span>
             </button>
           </div>
         </details>

@@ -186,6 +186,8 @@ test("keeps SSH discovery, management state, and write paths explicit", async ()
   assert.match(page, /agent\.localWorkloads/);
   assert.match(page, /agent\.remoteJobs/);
   assert.match(page, /查找会话/);
+  assert.match(page, /topbar-more-divider/);
+  assert.doesNotMatch(page, /tr\("查找会话与聊天记录"/);
   assert.match(page, /\/api\/assistant\/query/);
   assert.match(page, /openResearchAssistantCandidate/);
   assert.match(page, /全文深搜/);
