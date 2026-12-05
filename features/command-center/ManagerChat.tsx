@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Bot,
   LoaderCircle,
+  RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -104,6 +105,36 @@ export function ManagerChat({
       submittingRef.current = false;
     }
   }
+  const canReset =
+    state.messages.length > 0 ||
+    Boolean(state.managerSession) ||
+    pending.length > 0;
+  const hasRunningPending = pending.some(
+    (t) => t.status === "starting" || t.status === "running",
+  );
+  async function resetConversation() {
+    if (busy || !canReset) return;
+    const message = hasRunningPending
+      ? tr(
+          "总调度当前仍在执行回复，确定强制清空对话并开启全新会话吗？（不会终止已派发的项目任务）",
+          "Coordinator is still replying. Force-clear the conversation and start a fresh session? (Dispatched project tasks are unaffected.)",
+        )
+      : tr(
+          "清空当前总调度对话并开启全新会话？（不会影响已派发的项目任务）",
+          "Clear this coordinator conversation and start a fresh session? (Dispatched project tasks are unaffected.)",
+        );
+    if (typeof window !== "undefined" && !window.confirm(message)) return;
+    setAttachError("");
+    try {
+      await mutate("manager/reset", { force: hasRunningPending });
+      setDraft("");
+      attach.clear();
+      request.current = { text: "", id: "" };
+      setNewBelow(false);
+    } catch {
+      /* shown by the shared error region */
+    }
+  }
   return (
     <section className="manager-chat" aria-label="跨项目总调度">
       <header className="center-page-heading">
@@ -111,13 +142,32 @@ export function ManagerChat({
           <span className="center-eyebrow">SCOPE / 总调度</span>
           <h1>总调度</h1>
         </div>
-        <button
-          className="center-icon-button"
-          onClick={onSettings}
-          aria-label="配置总调度"
-        >
-          <SlidersHorizontal size={18} />
-        </button>
+        <div className="manager-head-actions">
+          {canReset && (
+            <button
+              type="button"
+              className="center-secondary manager-reset-button"
+              disabled={busy}
+              onClick={() => void resetConversation()}
+              aria-label={tr("重置并开启新对话", "Reset and start new session")}
+              title={tr(
+                "清空总调度对话记录并断开旧会话上下文，下一条消息开启全新会话",
+                "Clear coordinator history and detach previous session context",
+              )}
+            >
+              <RotateCcw size={14} />
+              <span>{tr("新对话 / 重置", "New chat")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="center-icon-button"
+            onClick={onSettings}
+            aria-label={tr("配置总调度", "Coordinator settings")}
+          >
+            <SlidersHorizontal size={18} />
+          </button>
+        </div>
       </header>
       <div
         className="manager-conversation"
@@ -222,6 +272,18 @@ export function ManagerChat({
                       ? " · 正在思考"
                       : ""}
               </span>
+              {task.status === "unknown" && (
+                <button
+                  type="button"
+                  className="center-secondary manager-release-btn"
+                  disabled={busy}
+                  onClick={() =>
+                    void mutate("task-action", { id: task.id, action: "release" })
+                  }
+                >
+                  {tr("释放占用", "Release")}
+                </button>
+              )}
             </div>
           ),
         )}

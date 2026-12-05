@@ -379,6 +379,9 @@ export type SubmissionItem = {
 };
 
 export type ResearchAssistantCandidate = {
+  provider?: "codex" | "claude" | "antigravity";
+  key?: string;
+  profile?: string;
   host: string;
   sessionId: string;
   sourceSessionId: string;

@@ -181,9 +181,39 @@ export class WorkbenchService {
           : "排队任务已取消";
     });
   }
+  async resetManager({ force = false } = {}) {
+    await this.store.update((state) => {
+      const running = state.tasks.filter(
+        (t) =>
+          t.kind === "manager" &&
+          (t.status === "starting" || t.status === "running"),
+      );
+      if (running.length > 0 && !force) {
+        throw new Error(
+          "总调度正在执行当前回复，请等待本轮结束后再重置；若任务已卡住可确认强制重置",
+        );
+      }
+      const now = timestamp();
+      for (const task of state.tasks) {
+        if (task.kind !== "manager") continue;
+        if (task.status === "queued") {
+          task.status = "cancelled";
+          task.updatedAt = now;
+          task.note = "总调度重置，已取消排队消息";
+        } else if (HELD_STATES.has(task.status)) {
+          task.status = "released";
+          task.updatedAt = now;
+          task.note = "总调度重置，已断开旧会话上下文；未终止远端进程";
+        }
+      }
+      state.messages = [];
+      state.managerSession = null;
+    });
+  }
   async checkpoint(id, remote) {
     await this.store.update((state) => {
       const task = state.tasks.find((t) => t.id === id);
+      if (!task || !HELD_STATES.has(task.status)) return;
       task.remote = remote;
       if (task.kind === "manager") state.managerSession = remote;
     });
@@ -197,6 +227,7 @@ export class WorkbenchService {
       );
       await this.store.update((state) => {
         const record = state.tasks.find((t) => t.id === task.id);
+        if (!record || !HELD_STATES.has(record.status)) return;
         record.remote = remote;
         record.status = "running";
         record.updatedAt = timestamp();
@@ -207,6 +238,7 @@ export class WorkbenchService {
       // Keep the slot and receipt for reconciliation; never silently relaunch.
       await this.store.update((state) => {
         const record = state.tasks.find((t) => t.id === task.id);
+        if (!record || !HELD_STATES.has(record.status)) return;
         record.status = error.beforeLaunch === true ? "failed" : "unknown";
         record.error = error.message;
         record.updatedAt = timestamp();

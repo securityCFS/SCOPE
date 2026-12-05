@@ -287,6 +287,7 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   }
   async function scan() { await conversationRequest("/api/session-catalog/scan", {}); await refresh(); }
   function created(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); managedEtag.current = ""; lastManagedJson.current = ""; setManaged((value) => [...value.filter((item) => item.key !== entry.key), { ...entry, managed: true }]); setSelected({ ...entry, managed: true }); workspace.setSelectedAgentId(null); void refresh(); }
+  function openEntry(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); setSelected(entry); workspace.setSelectedAgentId(null); }
   const currentSelection = useMemo(() => (selected ? combined.find(entry => entry.key === selected.key) || selected : null), [selected, combined]);
   async function archiveNative(key: string, action: string) {
     setArchiveBusy(true);
@@ -304,5 +305,5 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     [combined],
   );
   const clear = useCallback(() => setSelected(null), []);
-  return { projects, loaded, selected: currentSelection, select, clear, created, scans, scanning, error, scan, refresh, archiveNative, archiveBusy, nativeArchives };
+  return { projects, loaded, selected: currentSelection, select, clear, created, openEntry, scans, scanning, error, scan, refresh, archiveNative, archiveBusy, nativeArchives };
 }

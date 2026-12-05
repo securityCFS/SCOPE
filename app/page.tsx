@@ -14,6 +14,7 @@ import { useSessionCatalog } from "@/features/conversation/use-session-catalog";
 import { useConversationLocation } from "@/features/conversation/use-conversation-location";
 import { NativeConversation } from "@/features/conversation/NativeConversation";
 import type { HandoffTargetResult } from "@/features/conversation/TaskHandoffModal";
+import type { ResearchAssistantCandidate } from "@/features/workspace/types";
 import { SessionConversation } from "@/features/conversation/SessionConversation";
 import { WorkspaceTools } from "@/features/conversation/WorkspaceTools";
 import { SubmissionDialog } from "@/features/workspace/SubmissionDialog";
@@ -364,7 +365,53 @@ function HomeShell() {
         }
       />
       <NewTaskDialog {...navigationWorkspace} onNativeCreated={(entry) => { if (projectHost !== "all") setProjectHost(entry.host); catalog.created(entry); setSection("projects"); }} />
-      <ResearchAssistant {...workspace} />
+      <ResearchAssistant
+        {...workspace}
+        projects={catalog.projects}
+        onOpenProjectSession={(project, session) => {
+          if (projectHost !== "all" && projectHost !== project.host) {
+            setProjectHost(project.host);
+          }
+          navigationWorkspace.selectProjectSession(project, session);
+        }}
+        onOpenDeepCandidate={async (candidate: ResearchAssistantCandidate) => {
+          location.cancel();
+          setSection("projects");
+          const provider = candidate.provider || "codex";
+          if (projectHost !== "all" && projectHost !== candidate.host) {
+            setProjectHost(candidate.host);
+          }
+          if (provider === "claude" || provider === "antigravity") {
+            const targetKey =
+              candidate.key ||
+              JSON.stringify([candidate.host, provider, candidate.sessionId]);
+            const selected = await catalog.select(targetKey);
+            if (!selected) {
+              catalog.openEntry({
+                key: targetKey,
+                host: candidate.host,
+                provider,
+                sessionId: candidate.sessionId || null,
+                cwd: candidate.cwd || "",
+                title: candidate.theme || `${provider} 会话`,
+                model: "",
+                status: candidate.active ? "running" : "idle",
+                updatedAt: candidate.lastActivityAt || Date.now(),
+                managed: false,
+                ...(candidate.profile ? { profile: candidate.profile } : {}),
+              });
+            }
+            workspace.setResearchAssistantOpen(false);
+            workspace.setActionNotice({
+              kind: "success",
+              text: `已打开检索命中的会话：${candidate.theme}`,
+            });
+            return;
+          }
+          catalog.clear();
+          workspace.openResearchAssistantCandidate(candidate);
+        }}
+      />
       <RemoteFilePreviewDrawer />
       {actionNotice && (
         <div

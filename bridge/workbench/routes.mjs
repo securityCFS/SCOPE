@@ -37,6 +37,8 @@ export function workbenchRoutes(service, { readJsonBody, jsonResponse }) {
         return true;
       } else if (url.pathname === "/api/workbench/task-action")
         await service.action(body.id, body.action);
+      else if (url.pathname === "/api/workbench/manager/reset")
+        await service.resetManager({ force: Boolean(body?.force) });
       else {
         jsonResponse(response, 404, { error: "接口不存在" });
         return true;
