@@ -28,6 +28,7 @@ export type ProjectSession = {
   catalog?: boolean;
   lastActivityAt?: number | null;
   externalTerminal?: boolean;
+  remoteScopeActive?: boolean;
   reserved?: boolean;
   activeSubagents?: number;
   category?: string;
@@ -271,7 +272,7 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                           key={session.id}
                           className={`project-nav-session ${session.id === selectedSessionId ? "selected" : ""}`}
                           onClick={() => onSelectSession(project, session)}
-                          title={`${session.title}\n${session.externalTerminal ? "外部终端 · 持续监控\n" : ""}${session.lastActivityAt ? `最近活动：${new Date(session.lastActivityAt).toLocaleString("zh-CN")}` : "尚未取得活动时间"}`}
+                          title={`${session.title}\n${session.externalTerminal ? "外部终端 · 持续监控\n" : session.remoteScopeActive ? "另一台 SCOPE 服务运行中 · 实时同步\n" : ""}${session.lastActivityAt ? `最近活动：${new Date(session.lastActivityAt).toLocaleString("zh-CN")}` : "尚未取得活动时间"}`}
                           aria-current={
                             session.id === selectedSessionId
                               ? "page"
@@ -332,7 +333,8 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                               archiveBusy ||
                               !session.sessionId ||
                               session.status === "working" ||
-                              Boolean(session.externalTerminal)
+                              Boolean(session.externalTerminal) ||
+                              Boolean(session.remoteScopeActive)
                             }
                             onClick={() => onArchive(project, session)}
                           >

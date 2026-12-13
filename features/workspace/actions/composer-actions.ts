@@ -505,6 +505,7 @@ export async function sendInstruction(
     postJson,
     instructionFileInputRef,
     setPendingInstruction,
+    setDialogueRefresh,
   }: {
     selectedDialogue: DialogueSnapshot | null;
     setActionNotice: Dispatch<
@@ -523,6 +524,7 @@ export async function sendInstruction(
     ) => Promise<T & { error?: string | undefined }>;
     instructionFileInputRef: RefObject<HTMLInputElement | null>;
     setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
+    setDialogueRefresh?: Dispatch<SetStateAction<number>>;
   },
   agent: Agent,
   options?: { deliveryMode?: "queue" | "steer"; draft?: string },
@@ -575,6 +577,20 @@ export async function sendInstruction(
   instructionAttemptRef.current = { key, signature, deliveryId, inFlight: true };
   const isQueueMode = options?.deliveryMode === "queue";
   const sentAt = Date.now();
+  const baselineLoaded = Boolean(selectedDialogue);
+  const baselineAssistantEvent = selectedDialogue?.events.findLast(
+    (event) =>
+      event.kind === "assistant" &&
+      event.category === "dialogue" &&
+      Boolean(event.text),
+  );
+  const baselineAssistant =
+    baselineAssistantEvent?.text || agent.rollout.lastAssistant || "";
+  const baselineAssistantId = baselineAssistantEvent?.id || "";
+  const baselineUserId =
+    selectedDialogue?.events.findLast(
+      (event) => event.kind === "user" && Boolean(event.text?.trim()),
+    )?.id || "";
   setBusyAction(action);
   setActionNotice(null);
   // Instant mobile feedback: clear input and display user bubble before network roundtrip.
@@ -589,10 +605,10 @@ export async function sendInstruction(
       sentAt,
       prompt: displayPreview,
       sending: true,
-      baselineAssistant: agent.rollout.lastAssistant || "",
-      baselineAssistantId:
-        selectedDialogue?.events.findLast((event) => event.kind === "assistant")
-          ?.id || "",
+      baselineAssistant,
+      baselineAssistantId,
+      baselineUserId,
+      baselineLoaded,
       transport: agent.pane ? "tmux" : "app-server",
       target: agent.pane ? agent.pane.pane : "app-server",
     });
@@ -601,6 +617,7 @@ export async function sendInstruction(
     const result = await postJson<{
       transport: "app-server" | "tmux";
       deliveryMode?: string;
+      queueItem?: { id: string; prompt: string; createdAt?: number };
       target?: string;
       acknowledged?: boolean;
       deduplicated?: boolean;
@@ -622,14 +639,19 @@ export async function sendInstruction(
         sentAt,
         prompt: displayPreview,
         sending: false,
-        baselineAssistant: agent.rollout.lastAssistant || "",
-        baselineAssistantId:
-          selectedDialogue?.events.findLast((event) => event.kind === "assistant")
-            ?.id || "",
+        baselineAssistant,
+        baselineAssistantId,
+        baselineUserId,
+        baselineLoaded,
         transport: result.transport,
         target: result.target || result.transport,
       });
+      setDialogueRefresh?.((value) => value + 1);
+      if (typeof window !== "undefined" && setDialogueRefresh) {
+        window.setTimeout(() => setDialogueRefresh((value) => value + 1), 900);
+      }
     }
+    return result;
   } catch (error) {
     if (instructionAttemptRef.current?.deliveryId === deliveryId) {
       instructionAttemptRef.current = {
@@ -646,6 +668,7 @@ export async function sendInstruction(
       setSessionDraft(scopeKey, (current) => (current ? current : prevDraft));
     }
     setActionNotice({ kind: "error", text: (error as Error).message });
+    return null;
   } finally {
     setBusyAction("");
   }

@@ -24,6 +24,11 @@ import { bridgeUrl, managementKey } from "@/features/workspace/shared";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import {
+  codexDraftKey,
+  getCodexAttachments,
+  getSessionDraft,
+} from "./use-session-draft";
 import { ConversationFeed } from "./ConversationFeed";
 import {
   TaskHandoffModal,
@@ -63,6 +68,16 @@ export function SessionConversation({
   const [steeringQueueIds, setSteeringQueueIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [optimisticQueue, setOptimisticQueue] = useState<
+    Array<{
+      id: string;
+      sessionKey: string;
+      serverId?: string;
+      prompt: string;
+      createdAt: number;
+      pending: boolean;
+    }>
+  >([]);
   const [localSubagent, setLocalSubagent] = useState<{
     open: boolean;
     id: string | null;
@@ -112,14 +127,94 @@ export function SessionConversation({
       agent && workspace.pendingInstruction?.key === managementKey(agent),
     );
   const liveDelivery = Boolean(working && session);
-  const queuedMessages: QueuedMessageItem[] = useMemo(
-    () =>
-      (session?.queuedMessages || []).map((item) => ({
-        ...item,
-        steering: steeringQueueIds.has(item.id),
-      })),
-    [session?.queuedMessages, steeringQueueIds],
-  );
+  const queuedMessages: QueuedMessageItem[] = useMemo(() => {
+    const serverItems = (session?.queuedMessages || []).map((item) => ({
+      ...item,
+      steering: steeringQueueIds.has(item.id),
+    }));
+    const seenIds = new Set(serverItems.map((item) => item.id));
+    const localItems: QueuedMessageItem[] = optimisticQueue
+      .filter((item) => {
+        if (item.sessionKey !== codexSessionKey) return false;
+        if (item.pending) return true;
+        if (!working) return false;
+        if (item.serverId && seenIds.has(item.serverId)) return false;
+        return true;
+      })
+      .map((item) => ({
+        id: item.serverId || item.id,
+        prompt: item.prompt,
+        createdAt: item.createdAt,
+        pending: item.pending,
+      }));
+    return [...serverItems, ...localItems];
+  }, [
+    session?.queuedMessages,
+    steeringQueueIds,
+    optimisticQueue,
+    codexSessionKey,
+    working,
+  ]);
+  async function handleCodexSend(modeOverride?: DeliveryMode) {
+    if (!agent) return;
+    const effectiveMode = liveDelivery ? modeOverride || deliveryMode : undefined;
+    if (effectiveMode !== "queue") {
+      await workspace.sendInstruction(agent, {
+        ...(effectiveMode ? { deliveryMode: effectiveMode } : {}),
+      });
+      return;
+    }
+    const scopeKey = codexDraftKey(agent);
+    const rawDraft = getSessionDraft(scopeKey);
+    const text = rawDraft.trim();
+    const attachments = getCodexAttachments(scopeKey);
+    if (!text && !attachments.length) return;
+    const names = attachments.map((item) => item.name).filter(Boolean);
+    const preview = names.length
+      ? text
+        ? `${text}\n[附件: ${names.join(", ")}]`
+        : `[附件: ${names.join(", ")}]`
+      : text;
+    const now = Date.now();
+    const localId = `opt-q-${now}-${Math.random().toString(16).slice(2, 8)}`;
+    const sentSessionKey = codexSessionKey;
+    setOptimisticQueue((prev) => [
+      ...prev.filter(
+        (item) =>
+          item.pending ||
+          (item.sessionKey === sentSessionKey && now - item.createdAt < 15_000),
+      ),
+      {
+        id: localId,
+        sessionKey: sentSessionKey,
+        prompt: preview,
+        createdAt: now,
+        pending: true,
+      },
+    ]);
+    const result = await workspace.sendInstruction(agent, {
+      deliveryMode: "queue",
+      draft: rawDraft,
+    });
+    if (!result || result.deliveryMode !== "queue") {
+      setOptimisticQueue((prev) => prev.filter((item) => item.id !== localId));
+      return;
+    }
+    setOptimisticQueue((prev) =>
+      prev.map((item) =>
+        item.id === localId
+          ? {
+              ...item,
+              serverId: result.queueItem?.id || item.serverId,
+              pending: false,
+            }
+          : item,
+      ),
+    );
+    window.setTimeout(() => {
+      setOptimisticQueue((prev) => prev.filter((item) => item.id !== localId));
+    }, 15_000);
+  }
   async function steerQueuedCodex(queueId: string) {
     if (!agent?.rollout) return;
     setSteeringQueueIds((prev) => new Set(prev).add(queueId));
@@ -215,7 +310,11 @@ export function SessionConversation({
           <h1>{workspace.selectedSummary?.theme || agent.title || tr("新会话", "New session")}</h1>
           <small title={agent.cwd}>
             {project?.name || agent.cwd.split("/").pop()} · {hostLabel(agent.host)}
-            {workspace.selectedAgentIsExternalTerminal ? tr(" · 外部终端 · 持续监控", " · External terminal · Read-only") : ""}
+            {agent.remoteAppServer
+              ? tr(" · 其他 SCOPE 实例运行中 · 实时监控", " · Running on another SCOPE · Watching")
+              : workspace.selectedAgentIsExternalTerminal
+                ? tr(" · 外部终端 · 持续监控", " · External terminal · Read-only")
+                : ""}
           </small>
         </div>
         <div className="conversation-header-actions">
@@ -335,6 +434,8 @@ export function SessionConversation({
                 text: workspace.pendingInstruction.prompt,
                 sentAt: workspace.pendingInstruction.sentAt,
                 sending: workspace.pendingInstruction.sending,
+                baselineUserId: workspace.pendingInstruction.baselineUserId,
+                baselineLoaded: workspace.pendingInstruction.baselineLoaded,
               }
             : null
         }
@@ -384,6 +485,7 @@ export function SessionConversation({
           liveDelivery={liveDelivery}
           deliveryMode={deliveryMode}
           onDeliveryModeChange={setDeliveryMode}
+          onSendWithMode={(modeOverride) => void handleCodexSend(modeOverride)}
           onCommand={name => { if (name === "stop") void stop(); else if (name === "compact") void workspace.compactSession(agent); }}
           controls={<ComposerControls workspace={workspace} />}
         />

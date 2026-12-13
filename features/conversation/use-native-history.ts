@@ -19,6 +19,17 @@ export type ExternalLockInfo = {
   reason?: string;
 };
 
+export type ScopeRunInfo = {
+  active: boolean;
+  runId?: string;
+  status?: string;
+  pid?: number | null;
+  startedAt?: number | null;
+  updatedAt?: number | null;
+  waitingPermissions?: number;
+  activeSubagents?: number;
+};
+
 export type NativeHistoryToolCall = {
   name: string;
   summary?: string;
@@ -80,6 +91,7 @@ export type NativeHistory = {
   subagents?: NativeSubagent[];
   totalSubagents?: number;
   externalLock?: ExternalLockInfo | null;
+  scopeRun?: ScopeRunInfo | null;
   summary?: string;
   summaryOnly?: boolean;
   reason?: string;
@@ -139,7 +151,9 @@ export function useNativeHistory(
               JSON.stringify(previous.subagents || []) ===
                 JSON.stringify(value.subagents || []) &&
               JSON.stringify(previous.externalLock || null) ===
-                JSON.stringify(value.externalLock || null)
+                JSON.stringify(value.externalLock || null) &&
+              JSON.stringify(previous.scopeRun || null) ===
+                JSON.stringify(value.scopeRun || null)
             ) {
               return previous;
             }

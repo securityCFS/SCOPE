@@ -94,6 +94,7 @@ export function useSessionFiltering({
     selectedAgent &&
     !selectedAgent.historical &&
     !selectedAgent.appServerManaged &&
+    !selectedAgent.remoteAppServer &&
     !selectedAgent.pane &&
     selectedAgent.pid > 0,
   );

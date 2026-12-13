@@ -11,7 +11,10 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { ActivityDisclosure } from "./ActivityDisclosure";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
-import { conversationEntries } from "@/lib/conversation";
+import {
+  conversationEntries,
+  dialogueContainsPendingUser,
+} from "@/lib/conversation";
 import { MarkdownBody } from "@/features/workspace/shared";
 import type { DialogueEvent, Rollout } from "@/features/workspace/types";
 import { useLocale } from "@/lib/i18n";
@@ -252,7 +255,13 @@ export const ConversationFeed = memo(function ConversationFeed({
   onInspectSubagent?: (id: string) => void;
   children?: React.ReactNode;
   sentAt?: number;
-  optimisticPrompt?: { text: string; sentAt: number; sending?: boolean } | null;
+  optimisticPrompt?: {
+    text: string;
+    sentAt: number;
+    sending?: boolean;
+    baselineUserId?: string;
+    baselineLoaded?: boolean;
+  } | null;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
@@ -302,19 +311,14 @@ export const ConversationFeed = memo(function ConversationFeed({
   }
   const entries = useMemo(() => conversationEntries(events), [events]);
   const activeGroup = working && entries.at(-1)?.type === "activity";
-  const lastUserEntry = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      if (ev.kind === "user" && ev.text?.trim()) return ev;
-    }
-    return undefined;
-  }, [events]);
   const showOptimisticUser = Boolean(
     optimisticPrompt?.text &&
-      (!lastUserEntry ||
-        lastUserEntry.text.trim() !== optimisticPrompt.text.trim() ||
-        (lastUserEntry.timestamp &&
-          Date.parse(lastUserEntry.timestamp) + 2000 < optimisticPrompt.sentAt)),
+      !dialogueContainsPendingUser(events, {
+        prompt: optimisticPrompt.text,
+        sentAt: optimisticPrompt.sentAt,
+        baselineUserId: optimisticPrompt.baselineUserId,
+        baselineLoaded: optimisticPrompt.baselineLoaded,
+      }),
   );
   return (
     <div className="conversation-feed-wrap">

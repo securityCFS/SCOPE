@@ -427,6 +427,13 @@ export function createInventoryScanner({
             /(?:^|\s)(?:\S*\/)?codex(?:\s|$)/.test(proc.cmdline || ""))) &&
         !/(^|\s)app-server(?:\s|$)/.test(proc.cmdline || ""),
     );
+    const appServerProcesses = host.processes.filter(
+      (proc) =>
+        (proc.command === "codex" ||
+          (proc.command === "node" &&
+            /(?:^|\s)(?:\S*\/)?codex(?:\s|$)/.test(proc.cmdline || ""))) &&
+        /(^|\s)app-server(?:\s|$)/.test(proc.cmdline || ""),
+    );
     const rootProcesses = rootProcessCandidates.filter((process) => {
       if (process.sessionPaths?.length) return true;
       return !rootProcessCandidates.some(
@@ -508,6 +515,66 @@ export function createInventoryScanner({
             : `未关联 rollout · ${path.posix.basename(process.cwd || "") || process.pid}`),
       };
     });
+    const knownAgentSessionIds = new Set(
+      host.agents.map((agent) => agent.rollout?.id).filter(Boolean),
+    );
+    for (const process of appServerProcesses) {
+      const openPaths = new Set(process.sessionPaths || []);
+      if (!openPaths.size) continue;
+      const openSessions = host.sessions.filter((session) =>
+        openPaths.has(session.path),
+      );
+      const openRoots = openSessions.filter(
+        (session) => !session.isSubagent && session.id && !knownAgentSessionIds.has(session.id),
+      );
+      for (const session of openRoots) {
+        const childSubs = openSessions
+          .filter(
+            (candidate) =>
+              candidate.isSubagent && candidate.parentThreadId === session.id,
+          )
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        const lastActivityAt = [session, ...childSubs].reduce(
+          (latest, item) => Math.max(latest, item.mtimeMs || 0),
+          session.mtimeMs || 0,
+        );
+        const activityAgeMs = lastActivityAt ? now - lastActivityAt : Infinity;
+        const isWorking =
+          activityAgeMs < 30_000 ||
+          ([session, ...childSubs].some((item) => item.turnState === "working") &&
+            activityAgeMs < 180_000);
+        if (!isWorking) continue;
+        knownAgentSessionIds.add(session.id);
+        const cwd = session.cwd || process.cwd || "";
+        host.agents.push({
+          id: `remote-app-server:${alias}:${session.id}`,
+          host: alias,
+          hostname: host.hostname,
+          pid: process.pid,
+          tty: "app-server",
+          cwd,
+          executable: (process.cmdline || "").split(/\s+/)[0] || "codex",
+          elapsedSeconds: process.elapsedSeconds,
+          status: "working",
+          pane: null,
+          rollout: session,
+          subagents: childSubs,
+          historical: false,
+          appServerManaged: false,
+          remoteAppServer: true,
+          transport: "app-server",
+          mapping: {
+            rollout: "open-fd",
+            tmux: "unmatched",
+          },
+          lastActivityAt: lastActivityAt || null,
+          suggestedSummary: heuristicSummary(session, cwd),
+          title:
+            session.lastUser ||
+            `App-server · ${path.posix.basename(cwd || "") || session.id.slice(0, 8)}`,
+        });
+      }
+    }
     assignWorkloadOwners(host);
 
     return host;

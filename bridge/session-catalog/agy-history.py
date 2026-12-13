@@ -749,6 +749,109 @@ def _scope_agy_lock_active(sid):
         return False
 
 
+def detect_scope_agy_run(sid):
+    if os.name == "nt" or not sid:
+        return None
+    best = None
+    runs_dir = Path.home() / ".local/state/scope/runs"
+    if runs_dir.is_dir():
+        try:
+            children = list(runs_dir.iterdir())
+        except OSError:
+            children = []
+        for rd in children:
+            status_file = rd / "status.json"
+            try:
+                with status_file.open("rb") as h:
+                    raw = h.read(512)
+                if b'"running"' not in raw:
+                    continue
+                st_stat = status_file.stat()
+                st = json.loads(raw.decode("utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(st, dict) or st.get("status") != "running":
+                continue
+            try:
+                pid = int(st.get("pid") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                continue
+            cfg = {}
+            cfg_file = rd / "claude-config.json"
+            if cfg_file.is_file():
+                try:
+                    loaded_cfg = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded_cfg, dict):
+                        cfg = loaded_cfg
+                except (OSError, ValueError):
+                    pass
+            provider = str(cfg.get("provider") or "").strip().lower()
+            exe_name = Path(str(cfg.get("executable") or "")).name.lower()
+            if provider != "antigravity" and "agy" not in exe_name and "antigravity" not in exe_name:
+                continue
+            ist = {}
+            ij_mtime = 0.0
+            ij_file = rd / "interactive.json"
+            if ij_file.is_file():
+                try:
+                    ij_mtime = ij_file.stat().st_mtime
+                    loaded_ist = json.loads(ij_file.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded_ist, dict):
+                        ist = loaded_ist
+                except (OSError, ValueError):
+                    pass
+            run_sid = str(ist.get("sessionId") or cfg.get("resumeSessionId") or "").strip()
+            if run_sid != sid:
+                continue
+            raw_status = str(ist.get("status") or "").strip()
+            if raw_status in ("completed", "failed", "stopped"):
+                continue
+            perms = ist.get("permissions")
+            waiting_perms = len(perms) if isinstance(perms, list) else 0
+            run_status = "waiting_permission" if waiting_perms > 0 and raw_status in ("", "running", "launching") else (
+                raw_status if raw_status in ("launching", "running", "waiting_permission", "stopping", "finishing") else "running"
+            )
+            subs = ist.get("subagents")
+            active_subs = (
+                sum(1 for item in subs if isinstance(item, dict) and item.get("status") == "working")
+                if isinstance(subs, list)
+                else 0
+            )
+            started_at_raw = st.get("startedAt")
+            started_at_ms = int(started_at_raw * 1000) if isinstance(started_at_raw, (int, float)) and started_at_raw > 0 else None
+            updated_ms = int(max(ij_mtime, st_stat.st_mtime) * 1000)
+            entry = {
+                "active": True,
+                "runId": rd.name,
+                "status": run_status,
+                "pid": pid,
+                "updatedAt": updated_ms,
+                "waitingPermissions": waiting_perms,
+                "activeSubagents": active_subs,
+            }
+            if started_at_ms is not None:
+                entry["startedAt"] = started_at_ms
+            if best is None or entry["updatedAt"] >= best.get("updatedAt", 0):
+                best = entry
+    if best is not None:
+        return best
+    if _scope_agy_lock_active(sid):
+        return {
+            "active": True,
+            "status": "running",
+            "updatedAt": int(time.time() * 1000),
+            "waitingPermissions": 0,
+            "activeSubagents": 0,
+        }
+    return None
+
+
 def _read_proc_cmdline(pid):
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -1228,12 +1331,13 @@ def read_history(config):
         raise ValueError("Invalid AGY session ID")
     agy_base = _resolve_agy_base(config.get("profile") or "", sid)
     ext_lock = detect_agy_external_lock(sid, agy_base)
+    scope_run = detect_scope_agy_run(sid)
     root = (agy_base / "brain").resolve()
     folder = root / sid / ".system_generated/logs"
     candidates = [folder / "transcript_full.jsonl", folder / "transcript.jsonl"]
     filename = next((p for p in candidates if p.is_file()), None)
     if filename is None:
-        return {"messages": [], "subagents": [], "totalSubagents": 0, "externalLock": ext_lock, "summaryOnly": True, "reason": "此会话尚无可读取的文本历史"}
+        return {"messages": [], "subagents": [], "totalSubagents": 0, "externalLock": ext_lock, "scopeRun": scope_run, "summaryOnly": True, "reason": "此会话尚无可读取的文本历史"}
     if root not in filename.resolve().parents:
         raise ValueError("AGY history path escapes its history directory")
 
@@ -1301,6 +1405,7 @@ def read_history(config):
         "subagents": list(reversed(subagents)),
         "totalSubagents": total_subagents,
         "externalLock": ext_lock,
+        "scopeRun": scope_run,
         "summaryOnly": False,
         "source": filename.name,
         "version": version,

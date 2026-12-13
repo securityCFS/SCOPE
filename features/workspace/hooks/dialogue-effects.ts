@@ -4,8 +4,9 @@ import {
   failDialogueRefresh,
 } from "@/lib/dialogue-refresh.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
+  dialogueContainsPendingUser,
   hasConversationReply,
   mergeConversationPage,
 } from "@/lib/conversation";
@@ -13,6 +14,7 @@ import { readJsonResponse } from "@/lib/http-json";
 import type {
   Agent,
   AuthRestartJob,
+  DialogueEvent,
   DialogueSnapshot,
   InstructionAttachment,
   PendingInstruction,
@@ -148,21 +150,26 @@ export function useDialogueBatchReset({
 export function useDialogueBatchProgress({
   pendingInstruction,
   selectedAgent,
+  selectedDialogueEvents,
   canonicalDialogueMessages,
   setPendingInstruction,
+  setDialogueRefresh,
 }: {
   pendingInstruction: PendingInstruction | null;
   selectedAgent: Agent | null;
+  selectedDialogueEvents?: DialogueEvent[];
   canonicalDialogueMessages: {
     latestUser: string;
     latestAssistant: string;
     latestAssistantId: string;
   };
   setPendingInstruction: Dispatch<SetStateAction<PendingInstruction | null>>;
+  setDialogueRefresh?: Dispatch<SetStateAction<number>>;
   setActionNotice: Dispatch<
     SetStateAction<{ kind: "error" | "success"; text: string } | null>
   >;
 }) {
+  const lastNudgeRef = useRef<{ sentAt: number; at: number }>({ sentAt: 0, at: 0 });
   useEffect(() => {
     if (!pendingInstruction || !selectedAgent) return;
     if (pendingInstruction.key !== managementKey(selectedAgent)) return;
@@ -170,19 +177,46 @@ export function useDialogueBatchProgress({
       canonicalDialogueMessages.latestAssistant ||
       selectedAgent.rollout?.lastAssistant ||
       "";
+    const userPersisted = pendingInstruction.prompt
+      ? dialogueContainsPendingUser(selectedDialogueEvents || [], pendingInstruction)
+      : true;
     if (
+      hasConversationReply(pendingInstruction, {
+        latestAssistant,
+        latestAssistantId: canonicalDialogueMessages.latestAssistantId,
+        userPersisted,
+      })
+    ) {
+      setPendingInstruction(null);
+      return;
+    }
+    // If rollout metadata already received a reply before /api/dialogue fetched the
+    // new user message, keep the optimistic user bubble visible and pull dialogue now.
+    if (
+      !userPersisted &&
+      !pendingInstruction.sending &&
+      setDialogueRefresh &&
       hasConversationReply(pendingInstruction, {
         latestAssistant,
         latestAssistantId: canonicalDialogueMessages.latestAssistantId,
       })
     ) {
-      setPendingInstruction(null);
+      const now = Date.now();
+      if (
+        lastNudgeRef.current.sentAt !== pendingInstruction.sentAt ||
+        now - lastNudgeRef.current.at > 1500
+      ) {
+        lastNudgeRef.current = { sentAt: pendingInstruction.sentAt, at: now };
+        setDialogueRefresh((value) => value + 1);
+      }
     }
   }, [
     canonicalDialogueMessages.latestAssistant,
     canonicalDialogueMessages.latestAssistantId,
     pendingInstruction,
     selectedAgent,
+    selectedDialogueEvents,
+    setDialogueRefresh,
     setPendingInstruction,
   ]);
 }

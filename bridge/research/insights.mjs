@@ -435,7 +435,7 @@ export function createResearchInsights({
           const mgmt = managementState.sessions[`${host.alias}:${rollout.id}`] || {};
           const isRunning = ["running", "launching", "waiting_permission", "stopping", "finishing"].includes(
             managedEntry?.status || catalogEntry?.status || "",
-          ) || Boolean(catalogEntry?.externalLock?.locked);
+          ) || Boolean(catalogEntry?.externalLock?.locked) || Boolean(catalogEntry?.scopeRun?.active);
           const title =
             mgmt.displayName ||
             managedEntry?.title ||
@@ -507,7 +507,7 @@ export function createResearchInsights({
         const dedupeKey = `${entry.provider}:${entry.host}:${sid}`;
         const isRunning = ["running", "launching", "waiting_permission", "stopping", "finishing"].includes(
           entry.status || "",
-        ) || Boolean(entry.externalLock?.locked);
+        ) || Boolean(entry.externalLock?.locked) || Boolean(entry.scopeRun?.active);
         upsertCandidate(dedupeKey, {
           provider: entry.provider,
           key: entry.key,

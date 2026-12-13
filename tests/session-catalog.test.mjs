@@ -48,3 +48,121 @@ test("catalog retains cached sessions when one host fails and never sends local 
   assert.equal(catalog.scans.get("remote").stale, true);
   assert.equal(catalog.scans.get("@local").errors.length, 0);
 });
+
+test("probe detects active cross-server SCOPE runs on scan and dialogue while ignoring dead PIDs", { skip: process.platform === "win32" }, async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-catalog-runs-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const claudeDir = path.join(home, ".claude", "projects", "demo");
+  const agyDir = path.join(home, ".gemini", "antigravity-cli");
+  const liveClaudeRun = path.join(home, ".local", "state", "scope", "runs", "run-live-claude");
+  const liveAgyRun = path.join(home, ".local", "state", "scope", "runs", "run-live-agy");
+  const deadRun = path.join(home, ".local", "state", "scope", "runs", "run-dead");
+  await Promise.all(
+    [claudeDir, agyDir, liveClaudeRun, liveAgyRun, deadRun].map((dir) =>
+      mkdir(dir, { recursive: true }),
+    ),
+  );
+  const claudeFile = path.join(claudeDir, "c-live.jsonl");
+  await writeFile(
+    claudeFile,
+    JSON.stringify({
+      type: "user",
+      sessionId: "c-live",
+      cwd: "/work",
+      message: { role: "user", content: "live claude task" },
+    }) + "\n",
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: path.join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    PYTHONIOENCODING: "utf-8",
+  };
+  const seed = spawnSync(
+    pythonExecutable(),
+    [
+      "-c",
+      "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE conversation_summaries(conversation_id,title,preview,workspace_uris,last_modified_time)'); c.execute(\"INSERT INTO conversation_summaries VALUES ('a-live','Live AGY','preview','[\\\"file:///work\\\"]','2026-12-13')\"); c.commit()",
+      path.join(agyDir, "conversation_summaries.db"),
+    ],
+    { env, encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+
+  const nowSec = Date.now() / 1000;
+  await writeFile(
+    path.join(liveClaudeRun, "status.json"),
+    JSON.stringify({ status: "running", pid: process.pid, startedAt: nowSec - 10 }),
+  );
+  await writeFile(
+    path.join(liveClaudeRun, "claude-config.json"),
+    JSON.stringify({ provider: "claude", executable: "claude", resumeSessionId: "c-live" }),
+  );
+  await writeFile(
+    path.join(liveClaudeRun, "interactive.json"),
+    JSON.stringify({
+      status: "running",
+      sessionId: "c-live",
+      permissions: [{ id: "p1", toolName: "Bash" }],
+      subagents: [{ id: "sub-1", status: "working" }],
+    }),
+  );
+
+  await writeFile(
+    path.join(liveAgyRun, "status.json"),
+    JSON.stringify({ status: "running", pid: process.pid, startedAt: nowSec - 5 }),
+  );
+  await writeFile(
+    path.join(liveAgyRun, "claude-config.json"),
+    JSON.stringify({ provider: "antigravity", executable: "agy" }),
+  );
+  await writeFile(
+    path.join(liveAgyRun, "interactive.json"),
+    JSON.stringify({
+      status: "running",
+      sessionId: "a-live",
+      permissions: [],
+      subagents: [{ id: "sub-a", status: "working" }, { id: "sub-b", status: "completed" }],
+    }),
+  );
+
+  // Dead PID must be ignored
+  await writeFile(
+    path.join(deadRun, "status.json"),
+    JSON.stringify({ status: "running", pid: 99999999, startedAt: nowSec - 100 }),
+  );
+  await writeFile(
+    path.join(deadRun, "claude-config.json"),
+    JSON.stringify({ provider: "claude", executable: "claude", resumeSessionId: "c-dead" }),
+  );
+
+  const script = await readFile(new URL("../bridge/session-catalog/probe.py", import.meta.url), "utf8");
+  const runProbe = (payload) => {
+    const result = spawnSync(
+      pythonExecutable(),
+      ["-", Buffer.from(JSON.stringify(payload)).toString("base64url")],
+      { input: script, env, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  const scanned = runProbe({ operation: "scan" });
+  const claudeEntry = scanned.entries.find((e) => e.provider === "claude" && e.sessionId === "c-live");
+  assert.equal(claudeEntry.scopeRun?.active, true);
+  assert.equal(claudeEntry.scopeRun?.status, "waiting_permission");
+  assert.equal(claudeEntry.scopeRun?.waitingPermissions, 1);
+  assert.equal(claudeEntry.activeSubagents, 1);
+
+  const agyEntry = scanned.entries.find((e) => e.provider === "antigravity" && e.sessionId === "a-live");
+  assert.equal(agyEntry.scopeRun?.active, true);
+  assert.equal(agyEntry.scopeRun?.status, "running");
+  assert.equal(agyEntry.activeSubagents, 1);
+
+  const dialogue = runProbe({ operation: "dialogue", provider: "claude", path: claudeFile });
+  assert.equal(dialogue.scopeRun?.active, true);
+  assert.equal(dialogue.scopeRun?.status, "waiting_permission");
+  assert.equal(dialogue.scopeRun?.runId, "run-live-claude");
+});

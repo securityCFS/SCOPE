@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { historyContainsTurn, visibleSpoolTurns } from "../lib/native-history.js";
+import {
+  historyContainsTurn,
+  historyContainsUserPrompt,
+  visibleSpoolTurns,
+} from "../lib/native-history.js";
 import {
   isFallbackSessionTitle,
   mergeCatalogEntries,
@@ -264,4 +268,119 @@ test("historyContainsTurn matches multi-step AGY assistant replies split across 
   };
   assert.equal(historyContainsTurn(messages, concatenatedTurn), true);
   assert.deepEqual(visibleSpoolTurns(messages, [concatenatedTurn]), []);
+});
+
+test("mergeCatalogEntries propagates cross-server scopeRun active state onto unmanaged and stale managed entries", () => {
+  const now = Date.parse("2026-12-13T07:20:00Z");
+  const nativeEntries = [
+    {
+      key: JSON.stringify(["gpu-box", "claude", "remote-live-1"]),
+      host: "gpu-box",
+      provider: "claude",
+      sessionId: "remote-live-1",
+      cwd: "/home/dev/project",
+      title: "Remote Active Claude",
+      model: "",
+      updatedAt: now - 60_000,
+      phase: "active",
+      activeSubagents: 0,
+      scopeRun: {
+        active: true,
+        runId: "run-abc",
+        status: "waiting_permission",
+        pid: 4242,
+        updatedAt: now - 1_500,
+        waitingPermissions: 1,
+        activeSubagents: 2,
+      },
+    },
+    {
+      key: JSON.stringify(["gpu-box", "antigravity", "remote-live-2"]),
+      host: "gpu-box",
+      provider: "antigravity",
+      sessionId: "remote-live-2",
+      cwd: "/home/dev/project",
+      title: "Remote Active AGY",
+      model: "",
+      updatedAt: now - 120_000,
+      phase: "active",
+      activeSubagents: 0,
+      scopeRun: {
+        active: true,
+        runId: "run-def",
+        status: "running",
+        pid: 4243,
+        updatedAt: now - 500,
+        waitingPermissions: 0,
+        activeSubagents: 1,
+      },
+    },
+  ];
+  // Local server only has a stale completed managed record for remote-live-1
+  const managedEntries = [
+    {
+      key: JSON.stringify(["gpu-box", "claude", "remote-live-1"]),
+      host: "gpu-box",
+      provider: "claude",
+      sessionId: "remote-live-1",
+      cwd: "/home/dev/project",
+      title: "Old local title",
+      model: "claude-opus-4-6",
+      status: "completed",
+      updatedAt: now - 300_000,
+      managed: true,
+      activeSubagents: 0,
+    },
+  ];
+
+  const merged = mergeCatalogEntries(nativeEntries, managedEntries, now);
+  const claude = merged.find((e) => e.sessionId === "remote-live-1");
+  assert.equal(claude.scopeRun?.active, true);
+  assert.equal(claude.scopeRun?.status, "waiting_permission");
+  assert.equal(claude.scopeRun?.waitingPermissions, 1);
+  assert.equal(claude.activeSubagents, 2);
+  assert.equal(claude.updatedAt, now - 1_500);
+
+  const agy = merged.find((e) => e.sessionId === "remote-live-2");
+  assert.equal(agy.scopeRun?.active, true);
+  assert.equal(agy.scopeRun?.status, "running");
+  assert.equal(agy.activeSubagents, 1);
+  assert.equal(agy.updatedAt, now - 500);
+
+  // When scopeRun stops on remote host, subsequent merge clears scopeRun
+  const cleared = mergeCatalogEntries(
+    nativeEntries.map((entry) => ({ ...entry, scopeRun: null })),
+    managedEntries,
+    now + 5_000,
+  );
+  assert.equal(Boolean(cleared.find((e) => e.sessionId === "remote-live-1").scopeRun), false);
+  assert.equal(Boolean(cleared.find((e) => e.sessionId === "remote-live-2").scopeRun), false);
+});
+
+test("historyContainsUserPrompt ignores an older repeated prompt already replied to before sinceMs", () => {
+  const sendMs = Date.parse("2026-12-13T07:25:00Z");
+  const messages = [
+    {
+      role: "user",
+      text: "继续",
+      createdAt: new Date(sendMs - 8_000).toISOString(),
+    },
+    {
+      role: "assistant",
+      text: "上一轮已经回复完毕。",
+      createdAt: new Date(sendMs - 4_000).toISOString(),
+    },
+  ];
+  // Even within the 15s clock-skew tolerance, the older "继续" already received a reply before sendMs - 2000
+  assert.equal(historyContainsUserPrompt(messages, "继续", sendMs), false);
+
+  // Once the new "继续" is appended after the previous assistant reply, it matches
+  assert.equal(
+    historyContainsUserPrompt(
+      [...messages, { role: "user", text: "继续", createdAt: new Date(sendMs + 500).toISOString() }],
+      "继续",
+      sendMs,
+    ),
+    true,
+  );
 });

@@ -18,5 +18,15 @@ export function mergeCatalogEntries<
     historyVersion?: string;
     activeSubagents?: number;
     externalLock?: unknown;
+    scopeRun?: {
+      active?: boolean;
+      runId?: string;
+      status?: string;
+      pid?: number | null;
+      startedAt?: number | null;
+      updatedAt?: number | null;
+      waitingPermissions?: number;
+      activeSubagents?: number;
+    } | null;
   },
 >(entries: T[], managed: T[], now?: number): T[];

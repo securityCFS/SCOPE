@@ -296,8 +296,10 @@ export function useWorkspaceController() {
   useDialogueBatchProgress({
     pendingInstruction,
     selectedAgent,
+    selectedDialogueEvents: selectedDialogue?.events,
     canonicalDialogueMessages,
     setPendingInstruction,
+    setDialogueRefresh: state.setDialogueRefresh,
     setActionNotice,
   });
   const selectedResearchResult =
