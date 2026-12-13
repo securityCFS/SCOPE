@@ -14,7 +14,8 @@ export type SpoolTurnEntry = {
   text?: string;
   status: string;
   createdAt?: number;
-  events?: Array<{ kind?: string; text?: string }>;
+  completedAt?: number;
+  events?: Array<{ kind?: string; text?: string; at?: number }>;
 };
 
 export function historyContainsUserPrompt(
