@@ -10,6 +10,7 @@ export function modelRoutes(context) {
       hostRuntimeConfig,
       jsonResponse,
       listAuthProfiles,
+      localProfilesSupported = false,
       persistAppServerSessions,
       readInstalledModels,
       readJsonBody,
@@ -65,7 +66,9 @@ export function modelRoutes(context) {
           .find((s) => s.host === body.host && s.sessionId === body.sessionId);
         if (!session) throw new Error("请先将这个 Session 恢复到 App Server");
         if (request.method === "POST") {
-          if (body.host === LOCAL_HOST) throw new Error("本机会话沿用本机 Codex 登录；远端 Profile 切换不适用于本机");
+          if (body.host === LOCAL_HOST && !localProfilesSupported) {
+            throw new Error("本机会话沿用本机 Codex 登录；Profile 切换暂不支持当前本机平台");
+          }
           const assignment =
             body.action === "cancel"
               ? await sessionProfiles.cancel(body.host, body.sessionId)

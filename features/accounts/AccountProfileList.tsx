@@ -1,9 +1,9 @@
 "use client";
-import { Check, KeyRound, LoaderCircle, Trash2 } from "lucide-react";
+import { Check, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { QuotaInlineBadge } from "@/components/quota-meter";
 import { useLocale } from "@/lib/i18n";
 import { relativeTime } from "../workspace/shared";
-import type { HostProfileQuotaEntry } from "../workspace/types";
+import type { AuthProfile, HostProfileQuotaEntry } from "../workspace/types";
 import type { WorkspaceController } from "../workspace/use-workspace-controller";
 export function AccountProfileList({
   accountProfiles,
@@ -11,6 +11,8 @@ export function AccountProfileList({
   busyAction,
   activateAuthProfile,
   deleteAuthProfile,
+  reauthAuthProfile,
+  deviceLoginActive,
   profileQuotas,
   quotasLoading,
 }: Pick<
@@ -21,6 +23,8 @@ export function AccountProfileList({
   | "activateAuthProfile"
   | "deleteAuthProfile"
 > & {
+  reauthAuthProfile?: (profile: AuthProfile) => void;
+  deviceLoginActive?: boolean;
   profileQuotas?: Record<string, HostProfileQuotaEntry>;
   quotasLoading?: boolean;
 }) {
@@ -91,6 +95,26 @@ export function AccountProfileList({
                 )}
                 {profile.active ? tr("已选配置", "Active") : tr("切换", "Switch")}
               </button>
+              {reauthAuthProfile && (
+                <button
+                  type="button"
+                  className="inline-action"
+                  title={tr(
+                    `通过 Device Auth 重新登录 / 更新 ${profile.name} 的凭据`,
+                    `Re-authenticate ${profile.name} via Device Auth`,
+                  )}
+                  disabled={
+                    Boolean(deviceLoginActive) ||
+                    busyAction === "profile-device-login" ||
+                    busyAction === `profile-activate:${profile.slug}` ||
+                    busyAction === `profile-delete:${profile.slug}`
+                  }
+                  onClick={() => reauthAuthProfile(profile)}
+                >
+                  <RefreshCw size={13} />
+                  {tr("更新登录", "Re-auth")}
+                </button>
+              )}
               <button
                 type="button"
                 className="profile-delete-action"

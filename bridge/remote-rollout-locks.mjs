@@ -21,10 +21,10 @@ print("该历史会话使用独立 CLI 锁目录，暂不能跨账号恢复；�
 raise SystemExit(77)
 `;
 
-export function remoteResumeValidator(runSshCommand) {
+export function remoteResumeValidator(runHostCommand, { allowLocal = false } = {}) {
   return async ({ host, path, connectionKey }) => {
-    if (host === LOCAL_HOST || !path || !profileFromConnection(connectionKey)) return;
-    const result = await runSshCommand(host, `python3 - ${shellQuote(path)}`,
+    if ((host === LOCAL_HOST && !allowLocal) || !path || !profileFromConnection(connectionKey)) return;
+    const result = await runHostCommand(host, `python3 - ${shellQuote(path)}`,
       ROLLOUT_LOCK_NAMESPACE_PROBE, 15_000, 10_000);
     if (result.code !== 0) throw new Error(result.stderr?.trim() || "无法确认会话 writer 锁目录，暂不恢复");
   };

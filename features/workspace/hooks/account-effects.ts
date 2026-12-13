@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { useEffect } from "react";
 import type { Agent, AuthRestartJob, DeviceLoginJob } from "../types";
 
+import { hostLabel } from "@/lib/execution-host";
 import { managementKey } from "@/features/workspace/shared";
 
 export function useAccountSelection({
@@ -94,7 +95,7 @@ export function useAccountRestartPolling({
           await loadAccountProfiles(next.host);
           setActionNotice({
             kind: "success",
-            text: `${next.profile.name} 已登录并保存到 ${next.host}；尚未切换正在运行的 Session。`,
+            text: `${next.profile.name} 已登录并保存到 ${hostLabel(next.host)}；尚未切换正在运行的 Session。`,
           });
         }
         if (["failed", "cancelled"].includes(next.status)) {

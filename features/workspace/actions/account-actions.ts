@@ -1,4 +1,4 @@
-import { LOCAL_HOST } from "@/lib/execution-host";
+import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
 import type {
   Agent,
   AuthProfile,
@@ -130,7 +130,7 @@ export async function saveCurrentAccountProfile({
     await loadAccountProfiles(accountHost);
     setActionNotice({
       kind: "success",
-      text: `已在 ${accountHost} 远端保存当前账号 Profile；凭据未经过浏览器。`,
+      text: `已在 ${hostLabel(accountHost)} 保存当前账号 Profile；凭据未经过浏览器。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });
@@ -139,37 +139,44 @@ export async function saveCurrentAccountProfile({
   }
 }
 
-export async function startDeviceLogin({
-  accountHost,
-  profileNameDraft,
-  setBusyAction,
-  postJson,
-  setDeviceLoginJob,
-  setActionNotice,
-}: {
-  accountHost: string;
-  profileNameDraft: string;
-  setBusyAction: Dispatch<SetStateAction<string>>;
-  postJson: <T>(
-    path: string,
-    body: unknown,
-  ) => Promise<T & { error?: string | undefined }>;
-  setDeviceLoginJob: Dispatch<SetStateAction<DeviceLoginJob | null>>;
-  setActionNotice: Dispatch<
-    SetStateAction<{ kind: "success" | "error"; text: string } | null>
-  >;
-}) {
-  if (!accountHost || !profileNameDraft.trim()) return;
+export async function startDeviceLogin(
+  {
+    accountHost,
+    profileNameDraft,
+    setBusyAction,
+    postJson,
+    setDeviceLoginJob,
+    setActionNotice,
+  }: {
+    accountHost: string;
+    profileNameDraft: string;
+    setBusyAction: Dispatch<SetStateAction<string>>;
+    postJson: <T>(
+      path: string,
+      body: unknown,
+    ) => Promise<T & { error?: string | undefined }>;
+    setDeviceLoginJob: Dispatch<SetStateAction<DeviceLoginJob | null>>;
+    setActionNotice: Dispatch<
+      SetStateAction<{ kind: "success" | "error"; text: string } | null>
+    >;
+  },
+  overrideProfileName?: unknown,
+) {
+  const targetName =
+    typeof overrideProfileName === "string"
+      ? overrideProfileName.trim()
+      : profileNameDraft.trim();
+  if (!accountHost || !targetName) return;
   setBusyAction("profile-device-login");
   try {
     const job = await postJson<DeviceLoginJob>("/api/auth/login/start", {
       host: accountHost,
-      profileName: profileNameDraft.trim(),
+      profileName: targetName,
     });
     setDeviceLoginJob(job);
     setActionNotice({
       kind: "success",
-      text: `Device auth 已在 ${accountHost} 启动，请复制一次性代码完成登录。`,
+      text: `Device auth 已在 ${hostLabel(accountHost)} 启动，请复制一次性代码完成登录。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });
@@ -247,7 +254,7 @@ export async function deleteAuthProfile(
   if (!accountHost || profile.active) return;
   if (
     !window.confirm(
-      `从 SSH 主机 ${accountHost} 永久删除 Profile“${profile.name}”？只删除这套远端登录凭据，不会退出当前账号，也不会重启 Session。`,
+      `从设备 ${hostLabel(accountHost)} 永久删除 Profile“${profile.name}”？只删除这套登录凭据，不会退出当前账号，也不会重启 Session。`,
     )
   ) {
     return;
@@ -267,7 +274,7 @@ export async function deleteAuthProfile(
     await loadAccountProfiles(accountHost);
     setActionNotice({
       kind: "success",
-      text: `${profile.name} 已从 ${accountHost} 删除；当前账号和运行中的 Session 未改变。`,
+      text: `${profile.name} 已从 ${hostLabel(accountHost)} 删除；当前账号和运行中的 Session 未改变。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });
@@ -315,7 +322,7 @@ export async function activateAuthProfile(
     reloadModelsForHost(accountHost);
     setActionNotice({
       kind: "success",
-      text: `${accountHost} 新 App Server 会话默认使用 ${profile.name}；现有会话及终端账号保持不变，无需重启。`,
+      text: `${hostLabel(accountHost)} 新 App Server 会话默认使用 ${profile.name}；现有会话及终端账号保持不变，无需重启。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });
@@ -348,7 +355,7 @@ export async function restartHostSessionsForAccount({
   const count = accountProfiles?.runningSessions || 0;
   if (
     !window.confirm(
-      `只重启 SSH 主机 ${accountHost} 上可安全确认的 ${count} 个 Codex Session？当前 turn 会被中断；训练/评测进程不会主动终止。`,
+      `只重启设备 ${hostLabel(accountHost)} 上可安全确认的 ${count} 个 Codex Session？当前 turn 会被中断；训练/评测进程不会主动终止。`,
     )
   ) {
     return;

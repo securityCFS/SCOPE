@@ -687,6 +687,7 @@ export type HostProfileQuotaEntry = {
 export type HostQuotasResponse = {
   host: string;
   local: boolean;
+  supportsProfileManagement?: boolean;
   fetchedAt: string;
   currentAccount: PublicAccount | null;
   currentQuota: AccountQuota | null;
@@ -736,6 +737,7 @@ export type ProviderAuthStatusesResponse = {
 export type AuthProfilesState = {
   host: string;
   local?: boolean;
+  supportsProfileManagement?: boolean;
   profiles: AuthProfile[];
   activeProfile: string | null;
   defaultAuthPresent: boolean;

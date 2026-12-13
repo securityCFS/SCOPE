@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 function npmBinaries(directory, arch) {
@@ -18,7 +19,14 @@ export function resolveCodexExecutable(env = process.env, platform = process.pla
   const explicit = env.SCOPE_LOCAL_CODEX;
   const directories = (env.PATH || env.Path || "").split(platform === "win32" ? ";" : ":")
     .map(dir => dir.replace(/^"|"$/g, "")).filter(dir => path.isAbsolute(dir));
-  if (platform === "win32" && env.APPDATA) directories.push(path.join(env.APPDATA, "npm"));
+  if (platform === "win32" && env.APPDATA) {
+    directories.push(path.join(env.APPDATA, "npm"));
+  } else if (platform !== "win32") {
+    const localBin = path.join(env.HOME || os.homedir(), ".local", "bin");
+    if (path.isAbsolute(localBin) && !directories.includes(localBin)) {
+      directories.push(localBin);
+    }
+  }
   const candidates = explicit
     ? [explicit, ...(platform === "win32" && /[\\/]codex\.(cmd|ps1|bat)$/i.test(explicit) ? npmBinaries(path.dirname(explicit), arch) : [])]
     : directories.flatMap(dir => [path.join(dir, platform === "win32" ? "codex.exe" : "codex"), ...(platform === "win32" ? npmBinaries(dir, arch) : [])]);

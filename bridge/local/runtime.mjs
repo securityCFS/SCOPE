@@ -7,9 +7,67 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { prepareProfileHome } from "../remote-profile-home.mjs";
 import { LocalJsonlChild } from "./transport.mjs";
 import { resolveCodexExecutable } from "./executable.mjs";
 export { resolveCodexExecutable } from "./executable.mjs";
+
+const PROFILE_SLUG_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
+
+function validateProfileSlug(slug) {
+  const value = typeof slug === "string" ? slug.trim() : "";
+  if (!PROFILE_SLUG_PATTERN.test(value)) {
+    throw new Error("Profile 标识无效");
+  }
+  return value;
+}
+
+export async function prepareLocalProfileHome(
+  slug,
+  { env = process.env, platform = process.platform } = {},
+) {
+  const validated = validateProfileSlug(slug);
+  if (platform === "win32") {
+    throw new Error("本机 Windows 暂不支持独立账号 Profile");
+  }
+  const script = [
+    "set -eu",
+    ...prepareProfileHome(validated),
+    'mkdir -p "$HOME/.codex/thread-writer-locks"',
+    'if test -d "$app_codex_home/thread-writer-locks" && test ! -L "$app_codex_home/thread-writer-locks"; then',
+    '  rmdir "$app_codex_home/thread-writer-locks" 2>/dev/null || { echo "Profile has private writer locks; refusing unsafe history sharing" >&2; exit 77; }',
+    "fi",
+    'if test ! -L "$app_codex_home/thread-writer-locks"; then ln -s "$HOME/.codex/thread-writer-locks" "$app_codex_home/thread-writer-locks" 2>/dev/null || test -L "$app_codex_home/thread-writer-locks"; fi',
+    'test "$(readlink -f "$app_codex_home/thread-writer-locks")" = "$(readlink -f "$HOME/.codex/thread-writer-locks")" || { echo "Profile writer lock directory mismatch" >&2; exit 77; }',
+    "for scope_shared in config.toml AGENTS.md skills memories sessions archived_sessions; do",
+    '  if test ! -e "$app_codex_home/$scope_shared" && test ! -L "$app_codex_home/$scope_shared" && test -e "$HOME/.codex/$scope_shared"; then',
+    '    ln -s "$HOME/.codex/$scope_shared" "$app_codex_home/$scope_shared" 2>/dev/null || test -e "$app_codex_home/$scope_shared"',
+    "  fi",
+    "done",
+    'printf "%s" "$app_codex_home"',
+  ].join("\n");
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", ["-c", script], {
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+    child.on("error", (error) => reject(error));
+    child.on("close", (code) => {
+      const out = Buffer.concat(stdout).toString("utf8").trim();
+      const err = Buffer.concat(stderr).toString("utf8").trim();
+      if (code !== 0 || !out) {
+        reject(new Error(err || `准备本机 Profile 目录失败 (exit ${code ?? 1})`));
+        return;
+      }
+      resolve(out);
+    });
+  });
+}
 
 function alive(pid) {
   try {
@@ -54,6 +112,7 @@ export class LocalCodexRuntime {
     this.executable = executable;
     this.defaultCwd = defaultCwd;
     this.localAntigravityAvailable = localAntigravityAvailable;
+    this.startingByKey = new Map();
   }
   host() {
     const nativeCliSupported = process.platform !== "win32";
@@ -88,28 +147,63 @@ export class LocalCodexRuntime {
       inventoryUpdatedAt: new Date().toISOString(),
     };
   }
-  probe() {
+  probe({ profile = "", codexHome = "", forceFileAuth = false } = {}) {
     if (!this.executable) throw new Error(this.host().error);
-    return spawn(this.executable, ["app-server", "--listen", "stdio://"], {
+    const validatedProfile = profile ? validateProfileSlug(profile) : "";
+    const resolvedHome =
+      codexHome ||
+      (validatedProfile
+        ? path.join(
+            os.homedir(),
+            ".codex",
+            "scope-auth-profiles",
+            validatedProfile,
+            "home",
+          )
+        : "");
+    const args = [
+      ...(forceFileAuth || validatedProfile
+        ? ["-c", "cli_auth_credentials_store=file"]
+        : []),
+      "app-server",
+      "--listen",
+      "stdio://",
+    ];
+    return spawn(this.executable, args, {
       cwd: this.defaultCwd,
+      env: resolvedHome
+        ? { ...process.env, CODEX_HOME: resolvedHome }
+        : process.env,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
   }
-  connect() {
-    return new LocalJsonlChild(() => this.endpoint());
+  connect({ profile = "" } = {}) {
+    const validatedProfile = profile ? validateProfileSlug(profile) : "";
+    return new LocalJsonlChild(() => this.endpoint({ profile: validatedProfile }));
   }
-  async endpoint() {
+  async endpoint({ profile = "" } = {}) {
     if (!this.executable) throw new Error(this.host().error);
-    if (this.starting) return this.starting;
-    this.starting = this.ensureEndpoint().finally(() => {
-      this.starting = null;
+    const validatedProfile = profile ? validateProfileSlug(profile) : "";
+    const key = validatedProfile ? `profile:${validatedProfile}` : "active";
+    const pending = this.startingByKey.get(key);
+    if (pending) return pending;
+    const job = this.ensureEndpoint({ profile: validatedProfile }).finally(() => {
+      this.startingByKey.delete(key);
     });
-    return this.starting;
+    this.startingByKey.set(key, job);
+    return job;
   }
-  async ensureEndpoint() {
-    await mkdir(this.directory, { recursive: true });
-    const lock = path.join(this.directory, "startup.lock");
+  async ensureEndpoint({ profile = "" } = {}) {
+    const validatedProfile = profile ? validateProfileSlug(profile) : "";
+    const runtimeDir = validatedProfile
+      ? path.join(this.directory, "profiles", validatedProfile)
+      : this.directory;
+    const preparedCodexHome = validatedProfile
+      ? await prepareLocalProfileHome(validatedProfile)
+      : "";
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    const lock = path.join(runtimeDir, "startup.lock");
     let handle;
     for (let i = 0; i < 100; i++) {
       try {
@@ -125,7 +219,7 @@ export class LocalCodexRuntime {
     }
     if (!handle) throw new Error("本机 Codex 正在启动，请稍后重试");
     try {
-      const metadataFile = path.join(this.directory, "runtime.json");
+      const metadataFile = path.join(runtimeDir, "runtime.json");
       const saved = JSON.parse(
         await readFile(metadataFile, "utf8").catch((e) => {
           if (e.code === "ENOENT") return "null";
@@ -144,30 +238,31 @@ export class LocalCodexRuntime {
       const token = randomBytes(32).toString("hex");
       const url = `ws://127.0.0.1:${await freePort()}`;
       const log = openSync(
-        path.join(this.directory, "app-server.log"),
+        path.join(runtimeDir, "app-server.log"),
         "a",
         0o600,
       );
+      const args = [
+        ...(validatedProfile ? ["-c", "cli_auth_credentials_store=file"] : []),
+        "app-server",
+        "--listen",
+        url,
+        "--ws-auth",
+        "capability-token",
+        "--ws-token-sha256",
+        createHash("sha256").update(token).digest("hex"),
+      ];
       let child;
       try {
-        child = spawn(
-          this.executable,
-          [
-            "app-server",
-            "--listen",
-            url,
-            "--ws-auth",
-            "capability-token",
-            "--ws-token-sha256",
-            createHash("sha256").update(token).digest("hex"),
-          ],
-          {
-            cwd: this.defaultCwd,
-            windowsHide: true,
-            detached: true,
-            stdio: ["ignore", log, log],
-          },
-        );
+        child = spawn(this.executable, args, {
+          cwd: this.defaultCwd,
+          env: preparedCodexHome
+            ? { ...process.env, CODEX_HOME: preparedCodexHome }
+            : process.env,
+          windowsHide: true,
+          detached: true,
+          stdio: ["ignore", log, log],
+        });
       } finally {
         closeSync(log);
       }
@@ -185,6 +280,9 @@ export class LocalCodexRuntime {
         url,
         token,
         executable: this.executable,
+        ...(validatedProfile
+          ? { profile: validatedProfile, codexHome: preparedCodexHome }
+          : {}),
       };
       await writeFile(metadataFile, JSON.stringify(record), { mode: 0o600 });
       for (let i = 0; i < 60; i++) {

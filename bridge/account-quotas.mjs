@@ -6,6 +6,7 @@ import { normalizeAccountQuota } from "../lib/account-quota.js";
 import { LOCAL_HOST } from "../lib/execution-host.js";
 import { JsonlAppServerConnection } from "./app-server-client.mjs";
 import { runLocalPython } from "./local/python-probe.mjs";
+import { localCommandEnv } from "./transport/host-command.mjs";
 
 const QUOTA_CACHE_TTL_MS = 45_000;
 
@@ -535,6 +536,7 @@ export async function readLocalAuthProfiles({ localCodex }) {
   return {
     host: LOCAL_HOST,
     local: true,
+    supportsProfileManagement: false,
     profiles: [],
     defaultAuthPresent,
     activeProfile: null,
@@ -551,6 +553,7 @@ export function createAccountQuotaService({
   appServerManager,
   localCodex,
   localAntigravity = null,
+  localProfilesSupported = false,
   listAuthProfiles,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -617,6 +620,36 @@ export function createAccountQuotaService({
         /* ignore */
       }
     }
+  }
+
+  function spawnLocalQuotaProbe(slug = "") {
+    const runtime = hostRuntimeConfig(LOCAL_HOST);
+    if (localProfilesSupported && runtime?.preLaunchCommand) {
+      const hostEntry = getSnapshot().hosts.find((item) => item.alias === LOCAL_HOST);
+      const executable = localCodex.executable || hostCodexExecutable(hostEntry);
+      const envLines = slug
+        ? [
+            `export CODEX_HOME="$HOME/.codex/scope-auth-profiles/${slug}/home"`,
+            `scope_quota_exe=$(command -v codex 2>/dev/null || printf '%s' ${shellQuote(executable)})`,
+            `exec "$scope_quota_exe" -c cli_auth_credentials_store=file app-server --listen stdio://`,
+          ]
+        : [
+            `scope_quota_exe=$(command -v codex 2>/dev/null || printf '%s' ${shellQuote(executable)})`,
+            `exec "$scope_quota_exe" app-server --listen stdio://`,
+          ];
+      const localScript = wrapBootstrapAppServer(
+        envLines.join("; "),
+        runtime.preLaunchCommand,
+      );
+      return spawn("bash", ["-c", localScript], {
+        env: localCommandEnv(),
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    }
+    return slug
+      ? localCodex.probe({ profile: slug, forceFileAuth: true })
+      : localCodex.probe();
   }
 
   function spawnRemoteQuotaProbe(hostAlias, slug = "") {
@@ -706,11 +739,20 @@ export function createAccountQuotaService({
       }
 
       try {
+        const slug = normalizedKey.startsWith("profile:")
+          ? normalizedKey.slice("profile:".length)
+          : "";
+        if (slug && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(slug)) {
+          throw new Error("Profile 标识无效");
+        }
         if (hostAlias === LOCAL_HOST) {
+          if (slug && !localProfilesSupported) {
+            throw new Error("本机当前系统暂不支持独立账号 Profile 额度探测");
+          }
           const probed = await probeViaChild(
             hostAlias,
             normalizedKey,
-            localCodex.probe(),
+            spawnLocalQuotaProbe(slug),
           );
           return {
             host: hostAlias,
@@ -720,12 +762,6 @@ export function createAccountQuotaService({
             source: "probe",
             error: null,
           };
-        }
-        const slug = normalizedKey.startsWith("profile:")
-          ? normalizedKey.slice("profile:".length)
-          : "";
-        if (slug && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(slug)) {
-          throw new Error("Profile 标识无效");
         }
         const probed = await probeViaChild(
           hostAlias,
@@ -754,7 +790,7 @@ export function createAccountQuotaService({
 
   async function readHostQuotas(hostAlias, { force = false } = {}) {
     return runCoalesced(`${hostAlias}:all`, force, async () => {
-      if (hostAlias === LOCAL_HOST) {
+      if (hostAlias === LOCAL_HOST && !localProfilesSupported) {
         const [localAuth, single] = await Promise.all([
           readLocalAuthProfiles({ localCodex }),
           readSingleQuota(LOCAL_HOST, { connectionKey: "active", force }),
@@ -762,6 +798,7 @@ export function createAccountQuotaService({
         return {
           host: LOCAL_HOST,
           local: true,
+          supportsProfileManagement: false,
           fetchedAt: new Date().toISOString(),
           currentAccount: single.account || localAuth.currentAccount,
           currentQuota: single.quota,
@@ -776,8 +813,18 @@ export function createAccountQuotaService({
         : { quota: null, account: null, error: null };
 
       const readyProfiles = (profiles.profiles || []).filter((p) => p.ready);
+      const currentEmail = String(
+        profiles.currentAccount?.email || currentSingle.account?.email || "",
+      ).toLowerCase();
       const profileEntries = await mapLimit(readyProfiles, 3, async (profile) => {
-        if (profile.active && currentSingle.quota) {
+        const profileEmail = String(profile.account?.email || "").toLowerCase();
+        if (
+          profile.active &&
+          currentSingle.quota &&
+          profileEmail &&
+          currentEmail &&
+          profileEmail === currentEmail
+        ) {
           return [profile.slug, { quota: currentSingle.quota, error: null }];
         }
         const res = await readSingleQuota(hostAlias, {
@@ -789,9 +836,13 @@ export function createAccountQuotaService({
 
       return {
         host: hostAlias,
-        local: false,
+        local: hostAlias === LOCAL_HOST,
+        supportsProfileManagement: true,
         fetchedAt: new Date().toISOString(),
-        currentAccount: profiles.currentAccount || currentSingle.account || null,
+        currentAccount:
+          (hostAlias === LOCAL_HOST
+            ? currentSingle.account || profiles.currentAccount
+            : profiles.currentAccount || currentSingle.account) || null,
         currentQuota: currentSingle.quota,
         profileQuotas: Object.fromEntries(profileEntries),
         error: currentSingle.error,
