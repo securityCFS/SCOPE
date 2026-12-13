@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
 
-function localEnv() {
-  const env = { ...process.env };
+export function localCommandEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
   const localBin = path.join(os.homedir(), ".local", "bin");
   const current = env.PATH || "";
   if (!current.split(path.delimiter).includes(localBin)) {
@@ -61,7 +61,7 @@ export function createHostCommand(
       };
       try {
         child = spawn("bash", ["-c", command], {
-          env: localEnv(),
+          env: localCommandEnv(),
           windowsHide: true,
         });
         timer = setTimeout(() => {

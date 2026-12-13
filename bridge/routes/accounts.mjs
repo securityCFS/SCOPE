@@ -16,6 +16,7 @@ export function authRoutes(context) {
       jsonResponse,
       latestAuthRestartJob,
       listAuthProfiles,
+      localProfilesSupported = false,
       normalizeProfileName,
       publicAuthRestartJob,
       publicProfileFailoverJob,
@@ -26,23 +27,30 @@ export function authRoutes(context) {
       snapshot,
       startAuthRestart,
     } = context();
+    const assertProfilesSupported = (hostAlias) => {
+      if (hostAlias === LOCAL_HOST && !localProfilesSupported) {
+        throw new Error("本机当前系统暂不支持多账号 Profile 管理");
+      }
+    };
     if (url.pathname === "/api/auth/profiles" && request.method === "GET") {
       try {
         const host = snapshot.hosts.find(
           (candidate) => candidate.alias === url.searchParams.get("host"),
         );
         if (!host?.reachable) {
-          jsonResponse(response, 404, { error: "所选 SSH 主机当前不可连接" });
+          jsonResponse(response, 404, { error: "所选主机当前不可连接" });
           return true;
         }
         const runningSessions = host.agents.filter(
           (agent) => agent.rollout?.id && !agent.rollout.isSubagent,
         ).length;
-        if (host.alias === LOCAL_HOST) {
+        if (host.alias === LOCAL_HOST && !localProfilesSupported) {
           const localProfiles = await readLocalAuthProfiles();
           jsonResponse(response, 200, {
             ...localProfiles,
             host: host.alias,
+            local: true,
+            supportsProfileManagement: false,
             runningSessions,
           });
           return true;
@@ -50,6 +58,8 @@ export function authRoutes(context) {
         const profiles = await listAuthProfiles(host.alias);
         jsonResponse(response, 200, {
           host: host.alias,
+          local: host.alias === LOCAL_HOST,
+          supportsProfileManagement: true,
           ...profiles,
           runningSessions,
           restartJob: latestAuthRestartJob(host.alias)
@@ -128,7 +138,8 @@ export function authRoutes(context) {
         const host = snapshot.hosts.find(
           (candidate) => candidate.alias === body.host,
         );
-        if (!host?.reachable) throw new Error("所选 SSH 主机当前不可连接");
+        if (!host?.reachable) throw new Error("所选主机当前不可连接");
+        assertProfilesSupported(host.alias);
         const profile = normalizeProfileName(body.profileName);
         assertProfileNotBound(host.alias, profile.slug);
         const account =
@@ -154,7 +165,8 @@ export function authRoutes(context) {
         const host = snapshot.hosts.find(
           (candidate) => candidate.alias === body.host,
         );
-        if (!host?.reachable) throw new Error("所选 SSH 主机当前不可连接");
+        if (!host?.reachable) throw new Error("所选主机当前不可连接");
+        assertProfilesSupported(host.alias);
         assertProfileNotBound(
           host.alias,
           normalizeProfileName(body.profileName).slug,
@@ -209,7 +221,8 @@ export function authRoutes(context) {
         const host = snapshot.hosts.find(
           (candidate) => candidate.alias === body.host,
         );
-        if (!host?.reachable) throw new Error("所选 SSH 主机当前不可连接");
+        if (!host?.reachable) throw new Error("所选主机当前不可连接");
+        assertProfilesSupported(host.alias);
         const slug = checkedProfileSlug(body.slug);
         const profile = { slug, name: String(body.name || slug).slice(0, 80) };
         // Account metadata already lives beside the remote profile. Never accept
@@ -311,7 +324,8 @@ export function authRoutes(context) {
         const host = snapshot.hosts.find(
           (candidate) => candidate.alias === body.host,
         );
-        if (!host?.reachable) throw new Error("所选 SSH 主机当前不可连接");
+        if (!host?.reachable) throw new Error("所选主机当前不可连接");
+        assertProfilesSupported(host.alias);
         const slug = checkedProfileSlug(body.slug);
         if (body.confirmation !== `${host.alias}:${slug}`) {
           jsonResponse(response, 400, {
@@ -364,6 +378,7 @@ export function authRoutes(context) {
           });
           return true;
         }
+        assertProfilesSupported(host);
         jsonResponse(response, 202, startAuthRestart(host));
       } catch (error) {
         jsonResponse(response, 502, {

@@ -32,7 +32,7 @@ import { remoteFileRoutes } from "./remote-files.mjs";
 import { sessionArchiveService } from "./archive/service.mjs";
 import { archiveRoutes } from "./archive/routes.mjs";
 import { createSshCommand, shellQuote } from "./transport/ssh-command.mjs";
-import { createHostCommand } from "./transport/host-command.mjs";
+import { createHostCommand, localCommandEnv } from "./transport/host-command.mjs";
 import { readJsonBody, jsonResponse, requestHandler } from "./http.mjs";
 import { modelRoutes } from './routes/models.mjs';
 import { dialogueRoutes } from './routes/dialogue.mjs';
@@ -824,7 +824,14 @@ function spawnRemoteAppServer(
   executable = "codex",
   connectionKey = "active",
 ) {
-  if (alias === LOCAL_HOST) return localCodex.connect();
+  if (alias === LOCAL_HOST) {
+    const isolatedProfile = LOCAL_NATIVE_CLI_SUPPORTED
+      ? profileFromConnection(connectionKey)
+      : null;
+    return isolatedProfile
+      ? localCodex.connect({ profile: isolatedProfile })
+      : localCodex.connect();
+  }
   const runtime = hostRuntimeConfig(alias);
   const appServerCommand = durableRemoteAppServerCommand({
     // Scanner process rows can begin with `node` because the Codex launcher is
@@ -896,9 +903,24 @@ async function readInstalledModels(host, force = false, connectionKey = "active"
       'exec "$scope_catalog_exe" app-server --listen stdio://',
     ].join('; '), hostRuntimeConfig(host.alias).preLaunchCommand);
     const probe = new AppServerManager({
-      spawnConnection: () => host.alias === LOCAL_HOST ? localCodex.probe() : spawn((typeof process !== "undefined" && process.platform === "win32" ? "ssh.exe" : "ssh"), ["-T", "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "--", host.alias, command],
-        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }),
+      spawnConnection: () => {
+        if (host.alias === LOCAL_HOST) {
+          const localProfile = LOCAL_NATIVE_CLI_SUPPORTED ? target.profile || "" : "";
+          if (LOCAL_NATIVE_CLI_SUPPORTED && hostRuntimeConfig(host.alias).preLaunchCommand) {
+            return spawn("bash", ["-c", command], {
+              env: localCommandEnv(),
+              windowsHide: true,
+              stdio: ["pipe", "pipe", "pipe"],
+            });
+          }
+          return localProfile
+            ? localCodex.probe({ profile: localProfile, forceFileAuth: true })
+            : localCodex.probe();
+        }
+        return spawn((typeof process !== "undefined" && process.platform === "win32" ? "ssh.exe" : "ssh"), ["-T", "-o", "BatchMode=yes",
+          "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "--", host.alias, command],
+          { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      },
       requestTimeoutMs: 30_000,
     });
     try {
@@ -914,6 +936,9 @@ async function readInstalledModels(host, force = false, connectionKey = "active"
 }
 
 function hostCodexExecutable(host) {
+  if (host?.alias === LOCAL_HOST && localCodex.executable) {
+    return localCodex.executable;
+  }
   return (
     host?.agents
       ?.map((agent) => agent.executable)
@@ -935,17 +960,31 @@ function codexExecutable(value) {
 
 function spawnRemoteProfileAppServer({ host, executable = "codex", profile }) {
   const runtime = hostRuntimeConfig(host);
+  const resolvedExecutable =
+    host === LOCAL_HOST && localCodex.executable
+      ? localCodex.executable
+      : executable || "codex";
   const profileHome = `$HOME/.codex/scope-auth-profiles/${profile.slug}/home`;
   // Device-auth transports are short lived and never execute research turns.
   // Keep them on JSONL stdio so cancelling or deleting a login cannot leave an
   // orphan per-profile daemon behind.
   const appServerCommand = [
     `export CODEX_HOME="${profileHome}"`,
-    `exec ${shellQuote(executable || "codex")} -c cli_auth_credentials_store=file app-server --listen stdio://`,
+    `exec ${shellQuote(resolvedExecutable)} -c cli_auth_credentials_store=file app-server --listen stdio://`,
   ].join("; ");
   const command = runtime.preLaunchCommand
     ? wrapBootstrapAppServer(appServerCommand, runtime.preLaunchCommand)
     : `sh -lc ${shellQuote(appServerCommand)}`;
+  if (host === LOCAL_HOST) {
+    if (!LOCAL_NATIVE_CLI_SUPPORTED) {
+      throw new Error("本机当前系统暂不支持独立账号 Profile 登录");
+    }
+    return spawn("bash", ["-c", command], {
+      env: localCommandEnv(),
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  }
   return spawn(
     (typeof process !== "undefined" && process.platform === "win32" ? "ssh.exe" : "ssh"),
     [
@@ -982,7 +1021,7 @@ function checkedProfileSlug(value) {
 }
 
 async function runProfileWrite(host, action, profile, account = null) {
-  const result = await runSshCommand(
+  const result = await runHostCommand(
     host,
     `python3 - ${shellQuote(action)} ${shellQuote(profile.slug)} ${shellQuote(
       profilePayload(profile, account),
@@ -998,8 +1037,15 @@ async function runProfileWrite(host, action, profile, account = null) {
 }
 
 async function listAuthProfiles(host) {
-  if (host === LOCAL_HOST) return { profiles: [], activeProfile: null, local: true };
-  const result = await runSshCommand(
+  if (host === LOCAL_HOST && !LOCAL_NATIVE_CLI_SUPPORTED) {
+    return {
+      profiles: [],
+      activeProfile: null,
+      local: true,
+      supportsProfileManagement: false,
+    };
+  }
+  const result = await runHostCommand(
     host,
     "python3 -",
     PROFILE_LIST_PROBE,
@@ -1046,7 +1092,7 @@ async function probeAuthProfile(host, executable, profile) {
 }
 
 async function deleteAuthProfile(host, slug) {
-  const result = await runSshCommand(
+  const result = await runHostCommand(
     host,
     `python3 - ${shellQuote(slug)} ${shellQuote(slug)}`,
     PROFILE_DELETE_PROBE,
@@ -1061,10 +1107,12 @@ async function deleteAuthProfile(host, slug) {
 
 const appServerManager = new AppServerManager({
   spawnConnection: spawnRemoteAppServer,
-  validateResume: remoteResumeValidator(runSshCommand),
+  validateResume: remoteResumeValidator(runHostCommand, {
+    allowLocal: LOCAL_NATIVE_CLI_SUPPORTED,
+  }),
   requestTimeoutMs: APP_SERVER_TIMEOUT_MS,
   async resolveCapacityRetryDelays(host, connection) {
-    if (host === LOCAL_HOST) return [];
+    if (host === LOCAL_HOST && !LOCAL_NATIVE_CLI_SUPPORTED) return [];
     const [profiles, response] = await Promise.all([
       listAuthProfiles(host),
       connection.request("account/read", { refreshToken: true }),
@@ -1294,7 +1342,7 @@ async function resumeManagedAppServerSession(options) {
   }
 }
 async function newSessionConnectionKey(host) {
-  if (host === LOCAL_HOST) return "active";
+  if (host === LOCAL_HOST && !LOCAL_NATIVE_CLI_SUPPORTED) return "active";
   const profiles = await listAuthProfiles(host);
   return profiles.activeProfile ? sessionProfileKey(profiles.activeProfile) : "active";
 }
@@ -1302,7 +1350,7 @@ const authProfileManager = new AuthProfileManager({
   spawnConnection: spawnRemoteProfileAppServer,
   requestTimeoutMs: AUTH_LOGIN_TIMEOUT_MS,
   prepareProfile: async (host, profile) => {
-    const result = await runSshCommand(
+    const result = await runHostCommand(
       host,
       `umask 077; mkdir -p "$HOME/.codex/scope-auth-profiles/${profile.slug}/home"`,
       "",
@@ -1315,7 +1363,7 @@ const authProfileManager = new AuthProfileManager({
   finalizeProfile: (host, profile, account) =>
     runProfileWrite(host, "finalize", profile, account),
   cancelProfile: async (host, profile) => {
-    const result = await runSshCommand(
+    const result = await runHostCommand(
       host,
       `python3 - ${shellQuote(profile.slug)}`,
       PROFILE_CANCEL_PROBE,
@@ -1644,7 +1692,7 @@ const hostConfigRestarts = new HostSessionRestarts({
       managementState.sessions[key] = { ...managementState.sessions[key], restartConnectionKey: group.targetKey };
     }
     await persistManagementState();
-    const retired = await runSshCommand(host, retireScopedAppServerCommand(group.key), "", 15_000, 100_000);
+    const retired = await runHostCommand(host, retireScopedAppServerCommand(group.key), "", 15_000, 100_000);
     if (retired.code !== 0) throw new Error(cleanSshError(retired.stderr || retired.stdout));
     for (const key of new Set(group.sessions.map((s) => s.connectionKey))) appServerManager.closeConnection(host, key);
     const results = [];
@@ -1691,7 +1739,7 @@ const codexUpgrades = new CodexUpgrades({
     const runtime = hostRuntimeConfig(host);
     const updatePre = runtime?.updatePreCommand?.trim() || runtime?.preLaunchCommand?.trim() || "";
     const wrapped = wrapCodexUpgradeCommand(remoteCodexUpgradeScript(null, latest), updatePre);
-    const result = await runSshCommand(host, wrapped.command, wrapped.stdin, 60_000, 60_000);
+    const result = await runHostCommand(host, wrapped.command, wrapped.stdin, 60_000, 60_000);
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim().split(/\r?\n/).filter(Boolean).at(-1) || "远端 Codex 检查失败");
     return parseCodexUpgradeOutput(result.stdout);
   },
@@ -1702,7 +1750,7 @@ const codexUpgrades = new CodexUpgrades({
     const runtime = hostRuntimeConfig(host);
     const updatePre = runtime?.updatePreCommand?.trim() || runtime?.preLaunchCommand?.trim() || "";
     const wrapped = wrapCodexUpgradeCommand(remoteCodexUpgradeScript(target), updatePre);
-    const result = await runSshCommand(host, wrapped.command, wrapped.stdin, 360_000, 60_000);
+    const result = await runHostCommand(host, wrapped.command, wrapped.stdin, 360_000, 60_000);
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim().split(/\r?\n/).filter(Boolean).at(-1) || "远端 Codex 安装失败");
     return parseCodexUpgradeOutput(result.stdout);
   },
@@ -2630,7 +2678,7 @@ function startAuthRestart(hostAlias) {
       // must retire them before resuming every thread through the active profile.
       if (appServerSessions.length) closeUnboundHostConnections(hostAlias);
       for (const writerKey of writerKeys) {
-        const retired = await runSshCommand(
+        const retired = await runHostCommand(
           hostAlias,
           retireProfileAppServerCommand(writerKey),
           "",
@@ -3170,7 +3218,7 @@ const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jso
 cliConversations.start();
 process.once("exit", () => cliConversations.stop());
 const handleMaintenance = maintenanceRoutes(maintenance);
-const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, checkedProfileSlug, findAgent, hostRuntimeConfig, jsonResponse, listAuthProfiles, persistAppServerSessions, readInstalledModels, readJsonBody, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
+const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, checkedProfileSlug, findAgent, hostRuntimeConfig, jsonResponse, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, persistAppServerSessions, readInstalledModels, readJsonBody, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
 const localDialogue = localHistoryReader({ manager: appServerManager,
   findRollout: (host, id, subagentId) => {
     const agent = findAgent(host, id) || historicalSessions.get(sessionKey(host, id));
@@ -3189,6 +3237,7 @@ const accountQuotas = createAccountQuotaService({
   appServerManager,
   localCodex,
   localAntigravity,
+  localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED,
   listAuthProfiles,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -3200,7 +3249,7 @@ const accountQuotas = createAccountQuotaService({
   runSshCommand,
   providerSettings: effectiveProviderSettings,
 });
-const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
+const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
 const handleWorkbench = workbenchRoutes(workbench, { readJsonBody, jsonResponse });
 const handleDirectories = directoryRoutes({ local: (input, creating) => localDirectories(input, creating, localCodex.defaultCwd), getHost: alias => snapshot.hosts.find(host => host.alias === alias), run: runSshCommand, readJsonBody, jsonResponse, listScript: REMOTE_DIRECTORY_PROBE, shellQuote, cleanError: cleanSshError });
 const handleRemoteFiles = remoteFileRoutes({

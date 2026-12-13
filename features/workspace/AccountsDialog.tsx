@@ -122,6 +122,10 @@ export function AccountsDialog({
     error: string;
   } | null>(null);
   const [quotaRefreshSeq, setQuotaRefreshSeq] = useState(0);
+  const [addSectionOverride, setAddSectionOverride] = useState<{
+    host: string;
+    open: boolean;
+  } | null>(null);
   const [agySwitchBusy, setAgySwitchBusy] = useState<string | null>(null);
   const [agySwitchStatus, setAgySwitchStatus] = useState<{
     host: string;
@@ -133,9 +137,13 @@ export function AccountsDialog({
     tabOverride?.sessionKey === dialogSessionKey
       ? tabOverride.tab
       : defaultProvider;
+  const completedLoginKey =
+    deviceLoginJob?.status === "completed" && deviceLoginJob.host === accountHost
+      ? deviceLoginJob.id
+      : "";
   const quotaRequestKey =
     accountProfilesOpen && accountHost
-      ? `${accountHost}:${quotaRefreshSeq}`
+      ? `${accountHost}:${quotaRefreshSeq}:${completedLoginKey}`
       : "";
   useEffect(() => {
     if (accountProfilesOpen) dialog.current?.showModal();
@@ -145,7 +153,7 @@ export function AccountsDialog({
     const controller = new AbortController();
     const query =
       `/api/auth/quota?host=${encodeURIComponent(accountHost)}&all=1` +
-      `${quotaRefreshSeq > 0 ? "&refresh=1" : ""}`;
+      `${quotaRefreshSeq > 0 || completedLoginKey ? "&refresh=1" : ""}`;
     fetch(bridgeUrl(query), {
       signal: controller.signal,
       cache: "no-store",
@@ -173,7 +181,7 @@ export function AccountsDialog({
         });
       });
     return () => controller.abort();
-  }, [accountProfilesOpen, accountHost, quotaRefreshSeq, quotaRequestKey]);
+  }, [accountProfilesOpen, accountHost, quotaRefreshSeq, completedLoginKey, quotaRequestKey]);
   useEffect(() => {
     if (!accountProfilesOpen || !accountHost) return;
     const controller = new AbortController();
@@ -231,8 +239,25 @@ export function AccountsDialog({
   const effectiveAgyAuth = activeAgyProfile
     ? agyAuth?.profiles?.find((p) => p.profile === activeAgyProfile) || agyAuth
     : agyAuth;
+  const selectedHostInfo = snapshot.hosts.find(
+    (candidate) => candidate.alias === accountHost,
+  );
   const isLocalHost =
     accountHost === LOCAL_HOST || Boolean(accountProfiles?.local);
+  const supportsProfileManagement =
+    accountProfiles?.supportsProfileManagement ??
+    (!isLocalHost || Boolean(selectedHostInfo?.nativeCliSupported));
+  const addSectionOpen =
+    addSectionOverride?.host === accountHost
+      ? addSectionOverride.open
+      : Boolean(
+          accountProfiles &&
+            (!accountProfiles.profiles.length ||
+              !accountProfiles.defaultAuthPresent),
+        );
+  const deviceLoginActive = Boolean(
+    deviceLoginJob && ["starting", "waiting"].includes(deviceLoginJob.status),
+  );
   const refreshingAny =
     accountProfilesLoading || quotasLoading || providersLoading;
   async function activateAgyProfile(profile: string) {
@@ -822,7 +847,7 @@ export function AccountsDialog({
                   ? accountProfiles.currentAccount.planType
                   : tr("套餐未识别", "Unknown plan")}{" "}
                 ·{" "}
-                {isLocalHost
+                {!supportsProfileManagement
                   ? tr("本机当前登录", "Local active login")
                   : accountProfiles?.activeProfile
                     ? tr(
@@ -867,14 +892,23 @@ export function AccountsDialog({
               </div>
             )}
 
-            {isLocalHost ? (
+            {!supportsProfileManagement ? (
               <p className="account-local-note">
-                本机读取 <code>~/.codex/auth.json</code> 的当前登录与实时订阅额度；
-                多账号 Profile 保存、Device Auth 登录与会话自动故障切换仅适用于远端 SSH 主机。
+                当前本机系统读取 <code>~/.codex/auth.json</code> 的当前登录与实时订阅额度；
+                多账号 Profile 保存、Device Auth 登录与会话自动故障切换支持 Linux / macOS 本机及远端 SSH 主机。
               </p>
             ) : (
               <>
-                <details className="account-add-section">
+                <details
+                  className="account-add-section"
+                  open={addSectionOpen}
+                  onToggle={(event) =>
+                    setAddSectionOverride({
+                      host: accountHost,
+                      open: event.currentTarget.open,
+                    })
+                  }
+                >
                   <summary>{tr("添加账号", "Add account")}</summary>
                   <div className="profile-create-row">
                     <label>
@@ -911,12 +945,9 @@ export function AccountsDialog({
                       disabled={
                         !profileNameDraft.trim() ||
                         busyAction === "profile-device-login" ||
-                        Boolean(
-                          deviceLoginJob &&
-                          ["starting", "waiting"].includes(deviceLoginJob.status),
-                        )
+                        deviceLoginActive
                       }
-                      onClick={startDeviceLogin}
+                      onClick={() => void startDeviceLogin()}
                     >
                       {busyAction === "profile-device-login" ? (
                         <LoaderCircle size={14} className="is-spinning" />
@@ -942,6 +973,10 @@ export function AccountsDialog({
                   busyAction={busyAction}
                   activateAuthProfile={activateAuthProfile}
                   deleteAuthProfile={deleteAuthProfile}
+                  reauthAuthProfile={(profile) =>
+                    void startDeviceLogin(profile.name)
+                  }
+                  deviceLoginActive={deviceLoginActive}
                   profileQuotas={activeHostQuotas?.profileQuotas}
                   quotasLoading={quotasLoading}
                 />
@@ -958,7 +993,7 @@ export function AccountsDialog({
                       <div>
                         <strong>切换账号后恢复会话</strong>
                         <span>
-                          只处理 {accountHost} 上可精确关联 rollout 的{" "}
+                          只处理 {hostLabel(accountHost, locale)} 上可精确关联 rollout 的{" "}
                           {accountProfiles?.runningSessions} 个 Codex
                           Session；按主机串行恢复， 不主动终止训练/评测进程。
                         </span>
