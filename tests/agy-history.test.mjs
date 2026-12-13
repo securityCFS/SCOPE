@@ -585,3 +585,41 @@ test("historyContainsTurn and historyContainsUserPrompt deduplicate multi-prompt
   assert.equal(historyContainsTurn(messages, multiPromptCompletedTurn), true);
   assert.deepEqual(visibleSpoolTurns(messages, [multiPromptCompletedTurn]), []);
 });
+
+test("AGY history reports active cross-server scopeRun when live supervisor is running", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t);
+  await f.write([row(0, "start work"), row(1, "working on it")]);
+  const home = path.resolve(path.dirname(f.filename), "../../../../../..");
+  const runDir = path.join(home, ".local", "state", "scope", "runs", "agy-run-live");
+  await mkdir(runDir, { recursive: true });
+  await writeFile(
+    path.join(runDir, "status.json"),
+    JSON.stringify({ status: "running", pid: process.pid, startedAt: Date.now() / 1000 }),
+  );
+  await writeFile(
+    path.join(runDir, "claude-config.json"),
+    JSON.stringify({ provider: "antigravity", executable: "agy" }),
+  );
+  await writeFile(
+    path.join(runDir, "interactive.json"),
+    JSON.stringify({
+      status: "running",
+      sessionId: "test-session",
+      permissions: [],
+      subagents: [{ id: "sub-1", status: "working" }],
+    }),
+  );
+
+  const active = f.probe();
+  assert.equal(active.scopeRun?.active, true);
+  assert.equal(active.scopeRun?.runId, "agy-run-live");
+  assert.equal(active.scopeRun?.status, "running");
+  assert.equal(active.scopeRun?.activeSubagents, 1);
+
+  await writeFile(
+    path.join(runDir, "interactive.json"),
+    JSON.stringify({ status: "completed", sessionId: "test-session" }),
+  );
+  const done = f.probe();
+  assert.equal(done.scopeRun, null);
+});

@@ -18,6 +18,8 @@ export type SpoolTurnEntry = {
   events?: Array<{ kind?: string; text?: string; at?: number }>;
 };
 
+export function promptsMatch(messageText: string, turnPrompt: string): boolean;
+
 export function historyContainsUserPrompt(
   messages: NativeHistoryEntry[],
   prompt: string,

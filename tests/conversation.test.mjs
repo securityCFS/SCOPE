@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   conversationEntries,
+  dialogueContainsPendingUser,
   hasConversationReply,
   mergeConversationPage,
 } from "../lib/conversation.js";
@@ -29,6 +30,94 @@ test("identical replies in separate turns clear waiting without mistaking an old
       latestAssistantId: "new",
       latestAssistant: "",
     }),
+    false,
+  );
+  // Never clear optimistic waiting while the newly sent user bubble is not yet in dialogue
+  assert.equal(
+    hasConversationReply(pending, {
+      latestAssistantId: "new",
+      latestAssistant: "收到",
+      userPersisted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    hasConversationReply(pending, {
+      latestAssistantId: "new",
+      latestAssistant: "收到",
+      userPersisted: true,
+    }),
+    true,
+  );
+  // Never clear optimistic waiting on initial historical dialogue hydration before send baseline existed
+  assert.equal(
+    hasConversationReply(
+      { baselineAssistantId: "", baselineAssistant: "", baselineLoaded: false },
+      { latestAssistantId: "hist-1", latestAssistant: "旧回复", userPersisted: false },
+    ),
+    false,
+  );
+  assert.equal(
+    hasConversationReply(
+      { baselineAssistantId: "", baselineAssistant: "", baselineLoaded: true },
+      { latestAssistantId: "first-reply", latestAssistant: "首条回复", userPersisted: true },
+    ),
+    true,
+  );
+});
+
+test("dialogueContainsPendingUser tracks repeated prompts past baselineUserId and matches attachment previews", () => {
+  const sentAt = Date.parse("2026-12-13T07:00:00Z");
+  const historyEvents = [
+    { id: "u1", kind: "user", text: "继续", timestamp: null },
+    { id: "a1", kind: "assistant", text: "第一轮完成", timestamp: null },
+  ];
+  // Repeated prompt "继续" with null timestamps must NOT match old u1 at/before baselineUserId
+  assert.equal(
+    dialogueContainsPendingUser(historyEvents, {
+      prompt: "继续",
+      sentAt,
+      baselineUserId: "u1",
+      baselineLoaded: true,
+    }),
+    false,
+  );
+  // Once the new user event u2 arrives after baselineUserId, it is persisted
+  assert.equal(
+    dialogueContainsPendingUser(
+      [...historyEvents, { id: "u2", kind: "user", text: "继续", timestamp: null }],
+      { prompt: "继续", sentAt, baselineUserId: "u1", baselineLoaded: true },
+    ),
+    true,
+  );
+  // Attachment preview matches full SCOPE uploaded-attachment envelope
+  assert.equal(
+    dialogueContainsPendingUser(
+      [
+        ...historyEvents,
+        {
+          id: "u3",
+          kind: "user",
+          text:
+            "分析图表\n\n[SCOPE 网页附件：文件已安全上传到当前目标主机，请按以下绝对路径读取]\n- chart.png (image/png, 420 bytes): /tmp/chart.png",
+          timestamp: new Date(sentAt + 1500).toISOString(),
+        },
+      ],
+      {
+        prompt: "分析图表\n[附件: chart.png]",
+        sentAt,
+        baselineUserId: "u1",
+        baselineLoaded: true,
+      },
+    ),
+    true,
+  );
+  // Before initial dialogue loaded, older history event with earlier timestamp must not count
+  assert.equal(
+    dialogueContainsPendingUser(
+      [{ id: "u0", kind: "user", text: "继续", timestamp: new Date(sentAt - 30_000).toISOString() }],
+      { prompt: "继续", sentAt, baselineUserId: "", baselineLoaded: false },
+    ),
     false,
   );
 });

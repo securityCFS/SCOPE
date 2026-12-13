@@ -7,9 +7,14 @@ import { activityTime } from "../../lib/session-activity.js";
 
 export const catalogKey = (host, provider, id) => JSON.stringify([host, provider, id]);
 
+const DEFAULT_CATALOG_SCAN_MS = Math.max(
+  5_000,
+  Number(process.env.SCOPE_CATALOG_SCAN_MS || 15_000),
+);
+
 export class SessionCatalog {
-  constructor({ hosts, run, local = runLocalPython }) {
-    this.hosts = hosts; this.run = run; this.local = local;
+  constructor({ hosts, run, local = runLocalPython, scanCooldownMs = DEFAULT_CATALOG_SCAN_MS }) {
+    this.hosts = hosts; this.run = run; this.local = local; this.scanCooldownMs = scanCooldownMs;
     this.records = new Map(); this.scans = new Map(); this.pending = null; this.lastScan = 0;
     this.script = readFile(new URL("./probe.py", import.meta.url), "utf8");
     this.agyScript = readFile(new URL("./agy-history.py", import.meta.url), "utf8");
@@ -24,7 +29,7 @@ export class SessionCatalog {
   }
   refresh(force = false) {
     if (this.pending) return this.pending;
-    if (!force && Date.now() - this.lastScan < 60_000) return Promise.resolve();
+    if (!force && Date.now() - this.lastScan < this.scanCooldownMs) return Promise.resolve();
     this.lastScan = Date.now();
     const queue = this.hosts().filter((host) => host.reachable || host.alias === LOCAL_HOST);
     const worker = async () => {

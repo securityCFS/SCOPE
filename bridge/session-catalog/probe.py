@@ -242,6 +242,163 @@ def scope_lock_active(provider, sid):
     except OSError:
         return False
 
+def _scope_active_run_status(raw_status, waiting_perms=0):
+    status = str(raw_status or "").strip()
+    if status in ("completed", "failed", "stopped"):
+        return ""
+    if waiting_perms > 0 and status in ("", "running", "launching"):
+        return "waiting_permission"
+    if status in ("launching", "running", "waiting_permission", "stopping", "finishing"):
+        return status
+    return "running"
+
+def detect_scope_active_runs(target_provider=None, target_sid=None):
+    """Detect live SCOPE-managed Claude/Antigravity runs on this host from shared disk state."""
+    if os.name == "nt":
+        return {}
+    runs = {}
+    scope_state_root = Path.home() / ".local/state/scope"
+    runs_dir = scope_state_root / "runs"
+    if runs_dir.is_dir():
+        try:
+            children = list(runs_dir.iterdir())
+        except OSError:
+            children = []
+        for rd in children:
+            status_file = rd / "status.json"
+            try:
+                with status_file.open("rb") as h:
+                    raw = h.read(512)
+                if b'"running"' not in raw:
+                    continue
+                st_stat = status_file.stat()
+                st = json.loads(raw.decode("utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(st, dict) or st.get("status") != "running":
+                continue
+            try:
+                pid = int(st.get("pid") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                continue
+            cfg = {}
+            cfg_file = rd / "claude-config.json"
+            if cfg_file.is_file():
+                try:
+                    loaded_cfg = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded_cfg, dict):
+                        cfg = loaded_cfg
+                except (OSError, ValueError):
+                    pass
+            ist = {}
+            ij_mtime = 0.0
+            ij_file = rd / "interactive.json"
+            if ij_file.is_file():
+                try:
+                    ij_mtime = ij_file.stat().st_mtime
+                    loaded_ist = json.loads(ij_file.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded_ist, dict):
+                        ist = loaded_ist
+                except (OSError, ValueError):
+                    pass
+            provider = str(cfg.get("provider") or "").strip().lower()
+            if provider not in ("claude", "antigravity"):
+                exe_name = Path(str(cfg.get("executable") or "")).name.lower()
+                if "agy" in exe_name or "antigravity" in exe_name:
+                    provider = "antigravity"
+                elif "claude" in exe_name:
+                    provider = "claude"
+                else:
+                    continue
+            if target_provider and provider != target_provider:
+                continue
+            sid = str(ist.get("sessionId") or cfg.get("resumeSessionId") or "").strip()
+            if not sid or (target_sid and sid != target_sid):
+                continue
+            perms = ist.get("permissions")
+            waiting_perms = len(perms) if isinstance(perms, list) else 0
+            run_status = _scope_active_run_status(ist.get("status"), waiting_perms)
+            if not run_status:
+                continue
+            subs = ist.get("subagents")
+            active_subs = (
+                sum(1 for item in subs if isinstance(item, dict) and item.get("status") == "working")
+                if isinstance(subs, list)
+                else 0
+            )
+            started_at_raw = st.get("startedAt")
+            started_at_ms = int(started_at_raw * 1000) if isinstance(started_at_raw, (int, float)) and started_at_raw > 0 else None
+            updated_ms = int(max(ij_mtime, st_stat.st_mtime) * 1000)
+            entry = {
+                "active": True,
+                "runId": rd.name,
+                "status": run_status,
+                "pid": pid,
+                "updatedAt": updated_ms,
+                "waitingPermissions": waiting_perms,
+                "activeSubagents": active_subs,
+            }
+            if started_at_ms is not None:
+                entry["startedAt"] = started_at_ms
+            key = (provider, sid)
+            prev = runs.get(key)
+            if prev is None or entry["updatedAt"] >= prev.get("updatedAt", 0):
+                runs[key] = entry
+    if fcntl is not None:
+        providers = (target_provider,) if target_provider in ("claude", "antigravity") else ("claude", "antigravity")
+        now_ms = int(time.time() * 1000)
+        for prov in providers:
+            sess_dir = scope_state_root / f"{prov}-sessions"
+            if not sess_dir.is_dir():
+                continue
+            candidates = [sess_dir / f"{target_sid}.lock"] if target_sid else list(sess_dir.glob("*.lock"))
+            for lock_file in candidates:
+                if not lock_file.is_file():
+                    continue
+                sid = lock_file.stem
+                if not sid or (prov, sid) in runs:
+                    continue
+                try:
+                    with lock_file.open("r") as handle:
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            runs[(prov, sid)] = {
+                                "active": True,
+                                "status": "running",
+                                "updatedAt": now_ms,
+                                "waitingPermissions": 0,
+                                "activeSubagents": 0,
+                            }
+                        else:
+                            fcntl.flock(handle, fcntl.LOCK_UN)
+                except OSError:
+                    continue
+    return runs
+
+def _updated_at_ms(value):
+    if isinstance(value, (int, float)):
+        return int(value) if value > 0 else 0
+    if isinstance(value, str) and value.strip():
+        raw = value.strip().replace("Z", "+00:00")
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$", raw)
+        if m:
+            frac = (m.group(3) or "")[:6].ljust(6, "0") if m.group(3) else ""
+            tz = m.group(4) or "+00:00"
+            iso = f"{m.group(1)}T{m.group(2)}" + (f".{frac}" if frac else "") + tz
+            try:
+                import datetime
+                return int(datetime.datetime.fromisoformat(iso).timestamp() * 1000)
+            except ValueError:
+                return 0
+    return 0
+
 def _read_proc_cmdline(pid):
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -1302,6 +1459,7 @@ elif config.get("operation") == "dialogue":
         tmux_ttys = collect_tmux_ttys()
         ext_lock = detect_claude_external_locks(tmux_ttys, target_sid=session_id).get(session_id)
         payload["externalLock"] = ext_lock
+        payload["scopeRun"] = detect_scope_active_runs("claude", session_id).get(("claude", session_id))
     print(json.dumps(payload, ensure_ascii=False))
 else:
     cache_file = Path.home() / ".cache" / "scope" / "session-catalog-v1.json"
@@ -1314,6 +1472,7 @@ else:
     tmux_ttys = collect_tmux_ttys()
     claude_locks = detect_claude_external_locks(tmux_ttys)
     agy_locks = detect_agy_external_locks(tmux_ttys)
+    scope_runs = detect_scope_active_runs()
     for provider in ("codex", "claude"):
         for filename in glob.iglob(os.path.join(roots[provider], "**", "*.jsonl"), recursive=True):
             if provider == "claude" and "subagents" in Path(filename).parts:
@@ -1336,6 +1495,14 @@ else:
                     ext = claude_locks.get(item.get("sessionId"))
                     if ext:
                         item = {**item, "externalLock": ext}
+                    sr = scope_runs.get(("claude", item.get("sessionId")))
+                    if sr:
+                        item = {
+                            **item,
+                            "scopeRun": sr,
+                            "updatedAt": max(_updated_at_ms(item.get("updatedAt")), sr.get("updatedAt", 0)),
+                            **({"activeSubagents": max(item.get("activeSubagents", 0), sr.get("activeSubagents", 0))} if sr.get("activeSubagents", 0) > 0 else {}),
+                        }
                 entries.append(item)
             except (OSError, ValueError, TypeError) as error:
                 errors.append(f"{provider}: {type(error).__name__}")
@@ -1352,6 +1519,13 @@ else:
             ext = agy_locks.get(agy_item.get("sessionId"))
             if ext:
                 agy_item["externalLock"] = ext
+            sr = scope_runs.get(("antigravity", agy_item.get("sessionId")))
+            if sr:
+                agy_item["scopeRun"] = sr
+                if sr.get("activeSubagents", 0) > agy_item.get("activeSubagents", 0):
+                    agy_item["activeSubagents"] = sr["activeSubagents"]
+                if sr.get("updatedAt", 0) > _updated_at_ms(agy_item.get("updatedAt")):
+                    agy_item["updatedAt"] = sr["updatedAt"]
             entries.append(agy_item)
     except (sqlite3.Error, ValueError, TypeError) as error:
         errors.append("antigravity: " + str(error))

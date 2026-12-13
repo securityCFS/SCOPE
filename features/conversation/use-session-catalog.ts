@@ -9,9 +9,9 @@ import { readJsonResponse } from "@/lib/http-json";
 import { activityTime, recentProjects } from "@/lib/session-activity";
 import { mergeCatalogEntries } from "@/lib/session-catalog-merge";
 
-import type { ExternalLockInfo } from "./use-native-history";
+import type { ExternalLockInfo, ScopeRunInfo } from "./use-native-history";
 
-export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null };
+export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null; scopeRun?: ScopeRunInfo | null };
 type Scan = { host: string; count?: number; errors: string[]; stale?: boolean };
 
 const TRANSIENT_FETCH_RE = /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_network|err_http2|err_quic|err_connection/i;
@@ -243,19 +243,50 @@ export function useSessionCatalog(workspace: WorkspaceController) {
       if (!project) { project = { key, host: entry.host, cwd: entry.cwd, name: entry.cwd ? entry.cwd.split(/[\\/]/).filter(Boolean).at(-1) || entry.cwd : "未记录目录", pinned: false, sessions: [] }; result.push(project); projectByKey.set(key, project); }
       const management = workspace.snapshot.management.sessions[`${entry.host}:${entry.sessionId}`];
       const activeSubagents = entry.activeSubagents || 0;
-      const externalTerminal = Boolean(entry.externalLock?.locked && !["running", "launching", "waiting_permission", "stopping", "finishing"].includes(entry.status || ""));
-      const baseStatus = ["running", "launching", "stopping", "finishing"].includes(entry.status || "") ? "working" : ["failed", "unknown", "needs_permission", "waiting_permission"].includes(entry.status || "") ? "attention" : "idle";
+      const isLocallyLive = ["running", "launching", "waiting_permission", "stopping", "finishing"].includes(entry.status || "");
+      const remoteScopeActive = Boolean(entry.scopeRun?.active) && !isLocallyLive;
+      const effectiveStatus = isLocallyLive
+        ? entry.status || ""
+        : remoteScopeActive
+          ? entry.scopeRun?.status || "running"
+          : entry.status || "";
+      const externalTerminal = Boolean(entry.externalLock?.locked && !isLocallyLive && !remoteScopeActive);
+      const baseStatus = ["running", "launching", "stopping", "finishing"].includes(effectiveStatus) ? "working" : ["failed", "unknown", "needs_permission", "waiting_permission"].includes(effectiveStatus) ? "attention" : "idle";
       const externalWorking = externalTerminal && ["running", "working", "shell", "tool"].includes(entry.externalLock?.status || "");
-      project.sessions.push({ id: entry.key, sessionId: entry.sessionId || "", title: entry.title, category: management?.summary?.category || "other", status: (activeSubagents > 0 || externalWorking) && baseStatus === "idle" ? "working" : baseStatus, historical: !entry.managed && !externalTerminal, externalTerminal, provider: entry.provider, catalog: true, lastActivityAt: activityTime(entry.updatedAt), reserved: Boolean(management?.reserved), activeSubagents });
+      project.sessions.push({ id: entry.key, sessionId: entry.sessionId || "", title: entry.title, category: management?.summary?.category || "other", status: (activeSubagents > 0 || externalWorking) && baseStatus === "idle" ? "working" : baseStatus, historical: !entry.managed && !externalTerminal && !remoteScopeActive, externalTerminal, remoteScopeActive, provider: entry.provider, catalog: true, lastActivityAt: activityTime(entry.updatedAt), reserved: Boolean(management?.reserved), activeSubagents });
     }
     return recentProjects(result);
   }, [workspace.projects, workspace.snapshot.management.sessions, combined]);
+  function findEntryByKeyOrIdentity(key: string) {
+    const exact = combined.find((item) => item.key === key);
+    if (exact) return exact;
+    try {
+      const parsed = JSON.parse(key);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 3 &&
+        typeof parsed[0] === "string" &&
+        typeof parsed[1] === "string" &&
+        typeof parsed[2] === "string"
+      ) {
+        return combined.find(
+          (item) =>
+            item.host === parsed[0] &&
+            item.provider === parsed[1] &&
+            item.sessionId === parsed[2],
+        );
+      }
+    } catch {
+      /* ignore non-JSON keys */
+    }
+    return undefined;
+  }
   async function select(key: string, isCurrent = () => true) {
-    const entry = combined.find((item) => item.key === key);
+    const entry = findEntryByKeyOrIdentity(key);
     if (!entry) { setSelected(null); return false; }
     if (entry.provider !== "codex") { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); setSelected(entry); workspace.setSelectedAgentId(null); return true; }
     try {
-      const { agent } = await conversationRequest<{ agent: Agent }>("/api/session-catalog/select", { key });
+      const { agent } = await conversationRequest<{ agent: Agent }>("/api/session-catalog/select", { key: entry.key });
       if (!isCurrent()) return false;
       workspace.setHistoryState((value) => ({ ...value, sessions: [...value.sessions.filter((item) => item.id !== agent.id), agent] }));
       workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); workspace.setViewMode(agent.historical ? "history" : "agents");
@@ -266,7 +297,21 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   async function scan() { await conversationRequest("/api/session-catalog/scan", {}); await refresh(); }
   function created(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); managedEtag.current = ""; lastManagedJson.current = ""; setManaged((value) => [...value.filter((item) => item.key !== entry.key), { ...entry, managed: true }]); setSelected({ ...entry, managed: true }); workspace.setSelectedAgentId(null); void refresh(); }
   function openEntry(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); setSelected(entry); workspace.setSelectedAgentId(null); }
-  const currentSelection = useMemo(() => (selected ? combined.find(entry => entry.key === selected.key) || selected : null), [selected, combined]);
+  const currentSelection = useMemo(() => {
+    if (!selected) return null;
+    const direct = combined.find((entry) => entry.key === selected.key);
+    if (direct) return direct;
+    if (selected.sessionId) {
+      const bySid = combined.find(
+        (entry) =>
+          entry.host === selected.host &&
+          entry.provider === selected.provider &&
+          entry.sessionId === selected.sessionId,
+      );
+      if (bySid) return bySid;
+    }
+    return selected;
+  }, [selected, combined]);
   async function archiveNative(key: string, action: string) {
     setArchiveBusy(true);
     try {

@@ -319,6 +319,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
   isLocalReadOnly,
   isLocalDesktopAgy,
   isExternalLocked,
+  isRemoteScopeActive,
   isComposerReadOnly,
   working,
   canControl,
@@ -348,6 +349,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
   isLocalReadOnly: boolean;
   isLocalDesktopAgy: boolean;
   isExternalLocked: boolean;
+  isRemoteScopeActive: boolean;
   isComposerReadOnly: boolean;
   working: boolean;
   canControl: boolean;
@@ -468,6 +470,11 @@ const NativeComposerForm = memo(function NativeComposerForm({
                 )
               : isLocalReadOnly
                 ? tr("本机历史记录仅支持只读查看", "Local history is read-only")
+                : isRemoteScopeActive
+                  ? tr(
+                      "另一台 SCOPE 实例运行中 · 正在实时同步，本轮结束后自动解锁发送",
+                      "Running on another SCOPE instance · Live syncing, unlocks after turn finishes",
+                    )
                 : isExternalLocked
                   ? tr(
                       "原外部终端占用中（只读锁定）· 请在原终端继续或退出后接管",
@@ -602,7 +609,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
         </footer>
       </form>
       <p
-        className={`native-note${!isLocalReadOnly && !isExternalLocked ? " native-compose-hint" : ""}`}
+        className={`native-note${!isLocalReadOnly && !isExternalLocked && !isRemoteScopeActive ? " native-compose-hint" : ""}`}
       >
         {isLocalDesktopAgy
           ? tr(
@@ -613,6 +620,11 @@ const NativeComposerForm = memo(function NativeComposerForm({
             ? tr(
                 "本机历史只读 / 新建 Claude / Antigravity 会话请选择远程设备",
                 "Local history is read-only / Choose a remote host for new Claude / Antigravity sessions",
+              )
+          : isRemoteScopeActive
+            ? tr(
+                "另一台 SCOPE 实例正在执行此会话 / 每 3 秒自动同步进展，完成后自动解锁",
+                "Running on another SCOPE instance / Auto-syncing every 3s, unlocks on completion",
               )
           : isExternalLocked
             ? tr(
@@ -704,6 +716,7 @@ export function NativeConversation({
     entry.provider === "antigravity"
       ? conversation?.agyProfile || entry.profile || ""
       : "";
+  const activeKey = conversation?.key || entry.key;
   const working =
     sending ||
     ACTIVE.includes(conversation?.status || "");
@@ -735,11 +748,9 @@ export function NativeConversation({
     const remaining: OptimisticControl[] = [];
     for (const item of pendingList) {
       const receipt = results.find((r) => r.id === item.id);
-      if (receipt) {
-        if (receipt.status === "rejected") {
-          setError(receipt.error || "操作未接收");
-          if (item.rawDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : item.rawDraft!));
-        }
+      if (receipt?.status === "rejected") {
+        setError(receipt.error || "操作未接收");
+        if (item.rawDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : item.rawDraft!));
         continue;
       }
       if (!item.inFlight && item.action === "message" && item.mode !== "steer" && (serverQueueIds.has(item.id) || eventControlIds.has(item.id))) {
@@ -748,11 +759,11 @@ export function NativeConversation({
       if (!item.inFlight && (item.action === "steer" || item.mode === "steer") && (value.steering?.id === item.id || (item.queueId && value.steering?.id === item.queueId) || eventControlIds.has(item.id) || (item.queueId && eventControlIds.has(item.queueId)))) {
         continue;
       }
-      if (!item.inFlight && item.action === "cancel_queued" && item.queueId && !serverQueueIds.has(item.queueId)) {
+      if (!item.inFlight && item.action === "cancel_queued" && ((item.queueId && !serverQueueIds.has(item.queueId)) || receipt?.status === "accepted")) {
         continue;
       }
       if (!isActive && !item.inFlight) {
-        if (item.rawDraft) {
+        if (item.rawDraft && receipt?.status !== "accepted") {
           setError("本轮已结束，消息未确认，已恢复到输入框");
           setSessionDraft(entry.key, (cur) => (cur ? cur : item.rawDraft!));
         }
@@ -795,7 +806,7 @@ export function NativeConversation({
     async function read() {
       try {
         const res = await conversationPollRequest<Conversation>(
-          `/api/cli-conversations?key=${encodeURIComponent(entry.key)}`,
+          `/api/cli-conversations?key=${encodeURIComponent(activeKey)}`,
           { signal: controller.signal, etag: lastEtag, retries: 1 },
         );
         if (!active || controller.signal.aborted) return;
@@ -851,7 +862,7 @@ export function NativeConversation({
     };
     // A new submitted turn starts polling. Parent refresh callbacks need not restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.key, entry.managed, latestTurnId]);
+  }, [activeKey, entry.managed, latestTurnId]);
   const nativeHistory = useNativeHistory(
     entry,
     conversation?.sessionId,
@@ -893,9 +904,14 @@ export function NativeConversation({
   const externalLock = nativeHistory.history
     ? nativeHistory.history.externalLock || null
     : entry.externalLock || null;
+  const scopeRun = nativeHistory.history
+    ? nativeHistory.history.scopeRun || null
+    : entry.scopeRun || null;
+  const isRemoteScopeActive =
+    Boolean(scopeRun?.active) && !working && !isLocalReadOnly;
   const isExternalLocked =
-    Boolean(externalLock?.locked) && !working && !isLocalReadOnly;
-  const isComposerReadOnly = isLocalReadOnly || isExternalLocked;
+    Boolean(externalLock?.locked) && !working && !isRemoteScopeActive && !isLocalReadOnly;
+  const isComposerReadOnly = isLocalReadOnly || isExternalLocked || isRemoteScopeActive;
   const resolvedSessionId = conversation?.sessionId || entry.sessionId;
   const resolvedCatalogKey =
     (entry.provider === "claude" || entry.provider === "antigravity") &&
@@ -930,22 +946,30 @@ export function NativeConversation({
     [subagents],
   );
   const refreshNativeHistory = nativeHistory.refresh;
+  const wasRemoteScopeActiveRef = useRef(isRemoteScopeActive);
+  useEffect(() => {
+    if (wasRemoteScopeActiveRef.current && !isRemoteScopeActive) {
+      onChanged();
+    }
+    wasRemoteScopeActiveRef.current = isRemoteScopeActive;
+  }, [isRemoteScopeActive, onChanged]);
   useEffect(() => {
     if (
       working ||
-      (workingSubagentsCount === 0 && !isExternalLocked) ||
+      (workingSubagentsCount === 0 && !isExternalLocked && !isRemoteScopeActive) ||
       !nativeHistory.available
     ) {
       return;
     }
     const timer = setInterval(() => {
       if (!document.hidden) void refreshNativeHistory();
-    }, 4000);
+    }, isRemoteScopeActive ? 3000 : 4000);
     return () => clearInterval(timer);
   }, [
     working,
     workingSubagentsCount,
     isExternalLocked,
+    isRemoteScopeActive,
     nativeHistory.available,
     refreshNativeHistory,
   ]);
@@ -967,7 +991,7 @@ export function NativeConversation({
     setControlBusy(true); setError("");
     const id = crypto.randomUUID();
     try {
-      await conversationRequest("/api/cli-conversations/control", { key: entry.key, id, action, ...values });
+      await conversationRequest("/api/cli-conversations/control", { key: activeKey, id, action, ...values });
       pendingControlRef.current = { id, prompt: action === "message" ? String(values.prompt) : undefined };
       setPendingControl(pendingControlRef.current);
       triggerPollRef.current?.(160);
@@ -1016,7 +1040,7 @@ export function NativeConversation({
       const result = await conversationRequest<{ status?: string; deduplicated?: boolean }>(
         "/api/cli-conversations/control",
         {
-          key: entry.key,
+          key: activeKey,
           id,
           action: "message",
           mode,
@@ -1051,7 +1075,7 @@ export function NativeConversation({
     ]);
     try {
       await conversationRequest("/api/cli-conversations/control", {
-        key: entry.key,
+        key: activeKey,
         id,
         action: "steer",
         queueId,
@@ -1075,7 +1099,7 @@ export function NativeConversation({
     ]);
     try {
       await conversationRequest("/api/cli-conversations/control", {
-        key: entry.key,
+        key: activeKey,
         id,
         action: "cancel_queued",
         queueId,
@@ -1115,7 +1139,7 @@ export function NativeConversation({
       const result = await conversationRequest<Conversation>(
         "/api/cli-conversations/send",
         {
-          key: entry.key,
+          key: activeKey,
           requestId,
           prompt: prevDraft,
           attachments: tokens,
@@ -1127,7 +1151,9 @@ export function NativeConversation({
       );
       sendAttemptRef.current = null;
       setConversation(result);
-      setOptimisticTurn(null);
+      if (Array.isArray(result.turns) && result.turns.length > 0) {
+        setOptimisticTurn(null);
+      }
       toBottom();
       onChanged();
     } catch (cause) {
@@ -1273,7 +1299,7 @@ export function NativeConversation({
               historyContainsUserPrompt(
                 historyMessages,
                 event.text,
-                turn.createdAt || 0,
+                event.at || turn.createdAt || 0,
               )
             ),
         ),
@@ -1334,6 +1360,15 @@ export function NativeConversation({
               ? " · 本机桌面端"
               : isLocalReadOnly
                 ? " · 本机只读"
+                : isRemoteScopeActive
+                  ? tr(
+                      scopeRun?.status === "waiting_permission"
+                        ? " · 其他 SCOPE 实例等待审批 · 实时同步"
+                        : " · 其他 SCOPE 实例运行中 · 实时同步",
+                      scopeRun?.status === "waiting_permission"
+                        ? " · Waiting approval on another SCOPE · Live sync"
+                        : " · Running on another SCOPE · Live sync",
+                    )
                 : isExternalLocked
                   ? tr(
                       ` · 外部终端 (${externalLock?.tty || (externalLock?.pid ? `PID ${externalLock.pid}` : "只读")}) · 持续监控`,
@@ -1343,6 +1378,25 @@ export function NativeConversation({
           </small>
         </div>
         <div className="conversation-header-actions">
+            {isRemoteScopeActive && (
+              <span
+                className="native-lock-pill"
+                title={tr(
+                  "另一台 SCOPE 实例正在执行此会话，本页每 3 秒自动同步进展",
+                  "Running on another SCOPE instance — auto-syncing every 3s",
+                )}
+              >
+                <LoaderCircle size={12} className="is-spinning" />
+                {tr(
+                  scopeRun?.status === "waiting_permission"
+                    ? "其他 SCOPE 等待审批"
+                    : "其他 SCOPE 运行中",
+                  scopeRun?.status === "waiting_permission"
+                    ? "Approval pending (other SCOPE)"
+                    : "Running (other SCOPE)",
+                )}
+              </span>
+            )}
             {isExternalLocked && (
               <span
                 className="native-lock-pill"
@@ -1543,12 +1597,7 @@ export function NativeConversation({
               </div>
             ),
           )}
-          {optimisticTurn &&
-            !historyContainsUserPrompt(
-              nativeHistory.history?.messages || [],
-              optimisticTurn.prompt,
-              optimisticTurn.createdAt,
-            ) && (
+          {optimisticTurn && (
             <div className="native-turn is-optimistic" key={optimisticTurn.id}>
               <div className="native-message-block is-user">
                 <div className="native-message user is-optimistic">
@@ -1580,27 +1629,40 @@ export function NativeConversation({
               onOpenDirectory={handleOpenSubagentDirectory}
             />
           )}
-          {working && (
+          {(working || isRemoteScopeActive) && (
             <details className="native-thinking">
               <summary>
                 <LoaderCircle size={14} className="is-spinning" />
                 <span>
-                  {conversation?.status === "unknown"
-                    ? tr("正在确认远端状态…", "Checking remote status…")
-                    : conversation?.status === "waiting_permission"
-                      ? tr("等待你的审批或回答…", "Waiting for your approval or reply…")
-                      : conversation?.status === "stopping"
-                        ? tr("正在停止…", "Stopping…")
-                        : tr("正在执行本轮任务…", "Running current turn…")}
+                  {isRemoteScopeActive
+                    ? scopeRun?.status === "waiting_permission"
+                      ? tr("另一台 SCOPE 实例正在等待审批…", "Another SCOPE instance is waiting for approval…")
+                      : tr("另一台 SCOPE 实例正在执行本轮任务…", "Another SCOPE instance is running this turn…")
+                    : conversation?.status === "unknown"
+                      ? tr("正在确认远端状态…", "Checking remote status…")
+                      : conversation?.status === "waiting_permission"
+                        ? tr("等待你的审批或回答…", "Waiting for your approval or reply…")
+                        : conversation?.status === "stopping"
+                          ? tr("正在停止…", "Stopping…")
+                          : tr("正在执行本轮任务…", "Running current turn…")}
                 </span>
                 <small>
-                  {conversation?.interactive
-                    ? tr("过程消息持续更新", "Live streaming updates")
-                    : tr("完成后返回", "Returns on completion")}
+                  {isRemoteScopeActive
+                    ? tr("每 3 秒自动同步进展", "Auto-syncing every 3s")
+                    : conversation?.interactive
+                      ? tr("过程消息持续更新", "Live streaming updates")
+                      : tr("完成后返回", "Returns on completion")}
                 </small>
               </summary>
               <p>
-                {conversation?.interactive ? "可追加消息，当前一轮结束后接着处理；权限请求会在这里等待你的决定。离开页面不会自动批准或停止任务。" : "此任务完成后返回完整回复；离开页面不会中断远端任务。"}
+                {isRemoteScopeActive
+                  ? tr(
+                      "该会话当前由另一台 SCOPE 实例驱动，本页自动同步远端记录；如需发送引导、审批或停止，请回到发起该轮的 SCOPE 页面，或等待本轮结束后在此继续。",
+                      "This turn is driven by another SCOPE instance. History updates automatically here; steer, approve, or stop from the originating SCOPE instance, or wait for completion to continue here.",
+                    )
+                  : conversation?.interactive
+                    ? "可追加消息，当前一轮结束后接着处理；权限请求会在这里等待你的决定。离开页面不会自动批准或停止任务。"
+                    : "此任务完成后返回完整回复；离开页面不会中断远端任务。"}
               </p>
             </details>
           )}
@@ -1619,6 +1681,38 @@ export function NativeConversation({
       )}
     </div>
     <div className="native-compose-wrap">
+        {isRemoteScopeActive && (
+          <div className="native-lock-banner" role="status">
+            <div className="native-lock-banner-main">
+              <LoaderCircle size={14} className="is-spinning" />
+              <span>
+                {tr(
+                  scopeRun?.status === "waiting_permission"
+                    ? `该 ${providerName} 会话当前正由另一台 SCOPE 实例运行并等待审批（每 3 秒自动同步）。请前往原 SCOPE 实例审批，或等待本轮结束后继续发送。`
+                    : `该 ${providerName} 会话当前正由另一台 SCOPE 实例执行中（每 3 秒自动同步进展）。本轮结束后将自动解锁，避免并发写入冲突。`,
+                  scopeRun?.status === "waiting_permission"
+                    ? `This ${providerName} session is waiting for approval on another SCOPE instance (auto-syncing every 3s). Approve there or wait for completion.`
+                    : `This ${providerName} session is actively running on another SCOPE instance (auto-syncing every 3s). Sending unlocks automatically once the turn completes.`,
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="native-lock-banner-btn"
+              disabled={nativeHistory.busy}
+              onClick={() => {
+                void nativeHistory.refresh();
+                onChanged();
+              }}
+            >
+              <RefreshCw
+                size={12}
+                className={nativeHistory.busy ? "is-spinning" : ""}
+              />
+              {tr("刷新状态", "Refresh")}
+            </button>
+          </div>
+        )}
         {isExternalLocked && (
           <div className="native-lock-banner" role="status">
             <div className="native-lock-banner-main">
@@ -1644,13 +1738,13 @@ export function NativeConversation({
             </button>
           </div>
         )}
-        {canControl && (
+        {(canControl || mergedQueue.length > 0 || Boolean(activeSteeringItem)) && (
           <LiveMessageQueue
             items={mergedQueue}
             steeringItem={activeSteeringItem}
             onSteer={(queueId) => void steerQueued(queueId)}
             onCancel={(queueId) => void cancelQueued(queueId)}
-            disabled={isComposerReadOnly}
+            disabled={isComposerReadOnly || !canControl}
           />
         )}
         <NativeComposerForm
@@ -1659,6 +1753,7 @@ export function NativeConversation({
           isLocalReadOnly={isLocalReadOnly}
           isLocalDesktopAgy={isLocalDesktopAgy}
           isExternalLocked={isExternalLocked}
+          isRemoteScopeActive={isRemoteScopeActive}
           isComposerReadOnly={isComposerReadOnly}
           working={working}
           canControl={canControl}

@@ -131,11 +131,13 @@ export function SessionComposer({
           ? `等待回复 · ${relativeTime(pendingInstruction.sentAt)}`
           : selectedAppServerSession
             ? "app-server"
-            : selectedAgent.pane
-              ? `tmux:${selectedAgent.pane.session}`
-              : selectedAgentIsExternalTerminal
-                ? `外部终端:${selectedAgent.tty || "unknown"}`
-                : "尚未接管"
+            : selectedAgent.remoteAppServer
+              ? "其他 SCOPE 实例运行中"
+              : selectedAgent.pane
+                ? `tmux:${selectedAgent.pane.session}`
+                : selectedAgentIsExternalTerminal
+                  ? `外部终端:${selectedAgent.tty || "unknown"}`
+                  : "尚未接管"
       }
       className={`session-reply-section ${
         selectedAppServerSession || selectedAgent.pane ? "is-live" : ""
@@ -352,12 +354,14 @@ export function SessionComposer({
       ) : (
         <div className="session-recovery-panel">
           <p className="session-reply-unavailable">
-            {selectedAgentIsExternalTerminal
-              ? `该 Codex 仍在外部终端 ${selectedAgent.tty || "unknown"} 中运行。SCOPE 不会终止或劫持它；请回到原 VS Code/SSH terminal 继续。正常退出原 CLI 后，才能在这里恢复同一 Session。`
-              : selectedAgent.historical &&
-                  temporaryRemoteCwd(selectedAgent.cwd)
-                ? `原目录 ${selectedAgent.cwd} 是临时目录；恢复时不会再使用它。`
-                : "选择恢复目录和运行通道后，将恢复同一个 Session 与 Dialogue。"}
+            {selectedAgent.remoteAppServer
+              ? "该 Codex 会话正由另一台 SCOPE 实例运行中，正在实时监控进展。请等待本轮结束后再接管发送，以免产生写入锁冲突。"
+              : selectedAgentIsExternalTerminal
+                ? `该 Codex 仍在外部终端 ${selectedAgent.tty || "unknown"} 中运行。SCOPE 不会终止或劫持它；请回到原 VS Code/SSH terminal 继续。正常退出原 CLI 后，才能在这里恢复同一 Session。`
+                : selectedAgent.historical &&
+                    temporaryRemoteCwd(selectedAgent.cwd)
+                  ? `原目录 ${selectedAgent.cwd} 是临时目录；恢复时不会再使用它。`
+                  : "选择恢复目录和运行通道后，将恢复同一个 Session 与 Dialogue。"}
           </p>
           {selectedAgent.rollout?.archived && (
             <div className="session-archive-recovery">
@@ -428,6 +432,7 @@ export function SessionComposer({
               className="primary-action"
               disabled={
                 !selectedAgent.rollout ||
+                Boolean(selectedAgent.remoteAppServer) ||
                 (!selectedAgent.historical &&
                   !selectedAgent.appServerManaged) ||
                 (selectedAgent.historical && !selectedRecoveryCwd.trim()) ||
@@ -449,6 +454,7 @@ export function SessionComposer({
               className="secondary-action"
               disabled={
                 !selectedAgent.rollout ||
+                Boolean(selectedAgent.remoteAppServer) ||
                 (!selectedAgent.historical &&
                   !selectedAgent.appServerManaged) ||
                 (selectedAgent.historical && !selectedRecoveryCwd.trim()) ||

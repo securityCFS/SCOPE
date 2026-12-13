@@ -251,6 +251,18 @@ export class CliConversations {
     if (rawPrompt.length > 60_000) throw new Error("请输入消息（不超过 60000 字符）");
     let session = body.key ? this.sessions.get(body.key) : null;
     const existing = body.key && !session ? this.catalog.get(body.key) : null;
+    if (!session && existing?.sessionId) {
+      for (const candidate of this.sessions.values()) {
+        if (
+          candidate.host === existing.host &&
+          candidate.provider === existing.provider &&
+          candidate.sessionId === existing.sessionId
+        ) {
+          session = candidate;
+          break;
+        }
+      }
+    }
     if (body.key && !session && !existing) throw new Error("找不到会话，请重新扫描");
     const provider = session?.provider || existing?.provider || body.provider;
     const hasRawAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;

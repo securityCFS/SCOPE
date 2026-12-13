@@ -280,6 +280,7 @@ export type Agent = {
   relatedPanes?: Pane[];
   historical?: boolean;
   appServerManaged?: boolean;
+  remoteAppServer?: boolean;
   transport?: "app-server";
   capacityRecovery?: CapacityRecovery | null;
   mapping: {
@@ -649,6 +650,8 @@ export type PendingInstruction = {
   sending?: boolean;
   baselineAssistant: string;
   baselineAssistantId?: string;
+  baselineUserId?: string;
+  baselineLoaded?: boolean;
   transport: "app-server" | "tmux";
   target: string;
 };

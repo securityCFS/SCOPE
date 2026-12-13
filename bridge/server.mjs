@@ -537,6 +537,10 @@ function publicSnapshot() {
       (agent) => agent.rollout?.id === managed.sessionId,
     );
     if (existing) {
+      if (existing.remoteAppServer) {
+        existing.id = `app-server:${host.alias}:${managed.sessionId}`;
+        existing.remoteAppServer = false;
+      }
       existing.appServerManaged = true;
       existing.transport = "app-server";
       existing.status =

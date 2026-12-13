@@ -188,9 +188,14 @@ def save():
         if steering_item is not None
         else None
     )
-    state["events"] = state["events"][-300:]
+    if len(state["events"]) > 300:
+        older = state["events"][:-300]
+        preserved_users = [ev for ev in older if isinstance(ev, dict) and ev.get("kind") == "user"]
+        state["events"] = preserved_users[-20:] + state["events"][-300:]
+        state["truncated"] = True
     while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800_000:
-        state["events"].pop(0)
+        drop_idx = next((i for i, ev in enumerate(state["events"]) if not (isinstance(ev, dict) and ev.get("kind") == "user")), 0)
+        state["events"].pop(drop_idx)
         state["truncated"] = True
     state["controlResults"] = state["controlResults"][-30:]
     sub_list = list(subagents.values())[-24:]
