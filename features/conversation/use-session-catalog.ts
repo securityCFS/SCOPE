@@ -7,6 +7,7 @@ import type { Agent } from "@/features/workspace/types";
 import { projectIdentity } from "@/lib/projects";
 import { readJsonResponse } from "@/lib/http-json";
 import { activityTime, recentProjects } from "@/lib/session-activity";
+import { mergeCatalogEntries } from "@/lib/session-catalog-merge";
 
 import type { ExternalLockInfo } from "./use-native-history";
 
@@ -208,33 +209,10 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     const timer = setInterval(() => { if (!document.hidden) void refresh(controller.signal); }, scanning ? 2500 : 10_000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [refresh, scanning]);
-  const combined = useMemo(() => {
-    const entriesByNative = new Map<string, CatalogEntry>();
-    for (const entry of entries) {
-      if (entry.sessionId) {
-        entriesByNative.set(`${entry.host}\0${entry.provider}\0${entry.sessionId}`, entry);
-      }
-    }
-    const ids = new Set<string>();
-    const managedKeys = new Set<string>();
-    const enriched = managed.map((item) => {
-      managedKeys.add(item.key);
-      if (item.sessionId) ids.add(JSON.stringify([item.host, item.provider, item.sessionId]));
-      const native = item.sessionId
-        ? entriesByNative.get(`${item.host}\0${item.provider}\0${item.sessionId}`)
-        : undefined;
-      const activeSubagents = Math.max(item.activeSubagents || 0, native?.activeSubagents || 0);
-      return {
-        ...item,
-        historyVersion: native?.historyVersion,
-        phase: native?.phase || item.phase,
-        profile: item.profile || native?.profile,
-        activeSubagents,
-        externalLock: native?.externalLock || null,
-      };
-    });
-    return [...enriched, ...entries.filter((entry) => !ids.has(entry.key) && !managedKeys.has(entry.key))];
-  }, [entries, managed]);
+  const combined = useMemo(
+    () => mergeCatalogEntries(entries, managed),
+    [entries, managed],
+  );
   const selectedHistory = workspace.selectedAgent?.historical ? workspace.selectedAgent : null;
   const historyUpdate = selectedHistory && entries.find(entry => entry.provider === "codex" && entry.host === selectedHistory.host && entry.sessionId === selectedHistory.rollout?.id);
   const historyActivity = historyUpdate ? activityTime(historyUpdate.updatedAt) : 0;

@@ -857,20 +857,31 @@ export function NativeConversation({
     conversation?.sessionId,
     conversation?.status,
   );
-  const subagents = useMemo(
+  const visibleTurns = useMemo(
     () =>
-      mergeNativeSubagents(
-        nativeHistory.history?.subagents || [],
-        conversation?.subagents || conversation?.turns.at(-1)?.subagents || [],
-        working,
+      visibleSpoolTurns(
+        nativeHistory.history?.messages || [],
+        conversation?.turns || [],
       ),
-    [
-      nativeHistory.history?.subagents,
-      conversation?.subagents,
-      conversation?.turns,
-      working,
-    ],
+    [nativeHistory.history?.messages, conversation?.turns],
   );
+  const subagents = useMemo(() => {
+    const spoolSubagents =
+      working || visibleTurns.length > 0 || !nativeHistory.history
+        ? conversation?.subagents || conversation?.turns.at(-1)?.subagents || []
+        : [];
+    return mergeNativeSubagents(
+      nativeHistory.history?.subagents || [],
+      spoolSubagents,
+      working,
+    );
+  }, [
+    nativeHistory.history,
+    conversation?.subagents,
+    conversation?.turns,
+    visibleTurns.length,
+    working,
+  ]);
   const workingSubagentsCount = useMemo(
     () => subagents.filter((item) => item.status === "working").length,
     [subagents],
@@ -1238,7 +1249,7 @@ export function NativeConversation({
             .filter(Boolean),
         ),
     );
-    return visibleSpoolTurns(historyMessages, conversation?.turns || []).map(
+    return visibleTurns.map(
       (turn) => ({
         turn,
         turnSubagents: (turn.subagents || []).filter((item) => {
@@ -1268,7 +1279,7 @@ export function NativeConversation({
         ),
       }),
     );
-  }, [nativeHistory.history?.messages, conversation?.turns]);
+  }, [nativeHistory.history?.messages, visibleTurns]);
   const showFooterSubagentsPanel = useMemo(() => {
     if (!subagentPrefs.showInlineCards) return false;
     if (workingSubagentsCount > 0) return true;

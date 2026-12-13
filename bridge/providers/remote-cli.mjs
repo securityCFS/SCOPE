@@ -80,12 +80,17 @@ export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = 
     async poll(task) {
       if (task.interactive) {
         const result = await call(task.host, { operation: "status", id: task.id });
-        return result.interactive || { ...result, error: result.stderr || result.error };
+        if (result.interactive) {
+          return {
+            ...result.interactive,
+            ...(Number.isFinite(result.endedAt) ? { endedAt: result.endedAt } : {}),
+          };
+        }
+        return { ...result, error: result.stderr || result.error };
       }
-      return parseCliResult(
-        task.provider,
-        await call(task.host, { operation: "status", id: task.id }),
-      );
+      const raw = await call(task.host, { operation: "status", id: task.id });
+      const parsed = parseCliResult(task.provider, raw);
+      return Number.isFinite(raw?.endedAt) ? { ...parsed, endedAt: raw.endedAt } : parsed;
     },
     async control(task, control) {
       if (!task.interactive) throw new Error("此旧任务没有交互通道；请等待结束后开始新一轮");

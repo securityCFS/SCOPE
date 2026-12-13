@@ -560,7 +560,12 @@ export class CliConversations {
           );
           turn.subagents = session.subagents;
         }
-        session.updatedAt = Date.now();
+        const completedAtMs =
+          Number.isFinite(result.endedAt) && result.endedAt > 0
+            ? Math.round(result.endedAt * 1000)
+            : Date.now();
+        turn.completedAt = completedAtMs;
+        session.updatedAt = completedAtMs;
         compactSessionTurns(session);
         await this.save();
         void this.catalog.refresh(true);
