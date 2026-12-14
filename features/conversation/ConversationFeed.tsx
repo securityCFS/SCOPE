@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityDisclosure } from "./ActivityDisclosure";
+import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import {
@@ -19,6 +20,11 @@ import { MarkdownBody } from "@/features/workspace/shared";
 import type { DialogueEvent, Rollout } from "@/features/workspace/types";
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import {
+  crossModelToolAction,
+  extractCrossModelSubagentIdFromText,
+} from "./use-cross-model-subagents";
+import type { NativeSubagent } from "./use-native-history";
 
 const CODEX_SUBAGENT_TOOLS = new Set([
   "spawn_agent",
@@ -33,7 +39,15 @@ function isCodexSubagentInteraction(
   subagents: Rollout[],
 ): boolean {
   if (event.category === "subagent") return true;
-  if (event.kind !== "tool" || !CODEX_SUBAGENT_TOOLS.has(event.toolName || "")) {
+  if (event.kind !== "tool") return false;
+  const xAction = crossModelToolAction(event.toolName);
+  if (xAction) {
+    if (xAction !== "spawn") return true;
+    const out = String(event.output || "").trim();
+    if (/^Error:/i.test(out)) return false;
+    return Boolean(event.text || out);
+  }
+  if (!CODEX_SUBAGENT_TOOLS.has(event.toolName || "")) {
     return false;
   }
   if (event.toolName !== "spawn_agent") return true;
@@ -90,6 +104,7 @@ function matchCodexSubagent(
 function CodexSubagentInteractionCard({
   event,
   subagents,
+  crossSubagents = [],
   host,
   cwd,
   defaultOpen = false,
@@ -97,6 +112,7 @@ function CodexSubagentInteractionCard({
 }: {
   event: DialogueEvent;
   subagents: Rollout[];
+  crossSubagents?: NativeSubagent[];
   host: string;
   cwd: string;
   defaultOpen?: boolean;
@@ -104,23 +120,42 @@ function CodexSubagentInteractionCard({
 }) {
   const { tr } = useLocale();
   const tool = event.toolName || "";
+  const xAction = crossModelToolAction(tool);
   const isOutbound =
-    tool === "spawn_agent" || tool === "send_message" || tool === "send_input";
+    xAction === "spawn" ||
+    xAction === "message" ||
+    tool === "spawn_agent" ||
+    tool === "send_message" ||
+    tool === "send_input";
   let targetHint = event.agentPath || "";
   let bodyText = event.text || event.output || "";
   let encryptedNote = false;
+  let xProvider: "codex" | "claude" | "antigravity" | null = null;
+  let xSubId = extractCrossModelSubagentIdFromText(event.output);
 
   if (tool && event.text) {
     try {
       const parsed = JSON.parse(event.text) as Record<string, unknown>;
       targetHint = String(
-        parsed.target ||
+        parsed.role ||
+          parsed.subagentId ||
+          parsed.target ||
           parsed.task_name ||
           parsed.agent_path ||
           parsed.nickname ||
           parsed.id ||
           targetHint,
       );
+      if (!xSubId && typeof parsed.subagentId === "string") {
+        xSubId = parsed.subagentId.trim();
+      }
+      if (!xSubId && Array.isArray(parsed.subagentIds) && typeof parsed.subagentIds[0] === "string") {
+        xSubId = parsed.subagentIds[0].trim();
+      }
+      const pRaw = String(parsed.provider || "").toLowerCase();
+      if (pRaw === "codex" || pRaw === "claude" || pRaw === "antigravity") {
+        xProvider = pRaw;
+      }
       const msg = parsed.message || parsed.input || parsed.prompt;
       if (typeof msg === "string" && msg.trim()) {
         if (msg.startsWith("gAAAAAB") && msg.length > 60) {
@@ -135,18 +170,30 @@ function CodexSubagentInteractionCard({
     }
   }
 
-  const matched = matchCodexSubagent(subagents, targetHint);
+  const matchedCross = xAction
+    ? crossSubagents.find(
+        (s) =>
+          (xSubId && s.id === xSubId) ||
+          (targetHint && s.role.toLowerCase() === targetHint.trim().toLowerCase()),
+      ) || null
+    : null;
+  if (!xProvider && matchedCross?.provider) {
+    xProvider = matchedCross.provider;
+  }
+  const matched = matchedCross ? null : matchCodexSubagent(subagents, targetHint);
+  const jumpId = matchedCross?.id || xSubId || matched?.id || "";
   const peerLabel =
+    matchedCross?.role ||
     matched?.agentNickname ||
     targetHint ||
     event.title ||
     tr("子代理", "Subagent");
   const badgeLabel =
-    tool === "spawn_agent"
+    tool === "spawn_agent" || xAction === "spawn"
       ? tr("主会话 → 新建子代理", "Main → Spawn")
       : isOutbound
         ? tr("主会话 → 子代理", "Main → Subagent")
-        : tool === "wait_agent"
+        : tool === "wait_agent" || xAction === "wait"
           ? tr("等待子代理返回", "Wait subagent")
           : tr("子代理回传 → 主会话", "Subagent → Main");
   const preview = encryptedNote
@@ -173,6 +220,7 @@ function CodexSubagentInteractionCard({
           {badgeLabel}
         </span>
         <span className="agent-interaction-copy">
+          {xProvider && <AgentLogo provider={xProvider} size={13} />}
           <span className="agent-interaction-peer" title={peerLabel}>
             {peerLabel}
           </span>
@@ -183,14 +231,14 @@ function CodexSubagentInteractionCard({
           )}
         </span>
         <span className="agent-interaction-right">
-          {matched && onInspectSubagent && (
+          {jumpId && onInspectSubagent && (
             <button
               type="button"
               className="agent-interaction-jump"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                onInspectSubagent(matched.id);
+                onInspectSubagent(jumpId);
               }}
             >
               {tr("查看工作流", "Workflow")}
@@ -236,6 +284,7 @@ export const ConversationFeed = memo(function ConversationFeed({
   onOlder,
   onRetry,
   subagents = [],
+  crossSubagents = [],
   onInspectSubagent,
   children,
   sentAt,
@@ -252,6 +301,7 @@ export const ConversationFeed = memo(function ConversationFeed({
   onOlder: () => Promise<void>;
   onRetry: () => void;
   subagents?: Rollout[];
+  crossSubagents?: NativeSubagent[];
   onInspectSubagent?: (id: string) => void;
   children?: React.ReactNode;
   sentAt?: number;
@@ -392,6 +442,7 @@ export const ConversationFeed = memo(function ConversationFeed({
                     key={`${seg.event.id}:${subagentPrefs.autoExpandInteractions ? "1" : "0"}`}
                     event={seg.event}
                     subagents={subagents}
+                    crossSubagents={crossSubagents}
                     host={host}
                     cwd={cwd}
                     defaultOpen={subagentPrefs.autoExpandInteractions}

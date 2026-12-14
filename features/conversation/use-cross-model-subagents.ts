@@ -4,6 +4,7 @@ import type {
   SubagentDrawerItem,
   SubagentWorkflowStep,
 } from "@/components/subagent-workflow-drawer";
+import type { NativeSubagent } from "./use-native-history";
 import { conversationRequest } from "./use-session-catalog";
 
 export type CrossModelSubagentRecord = {
@@ -73,6 +74,76 @@ type WorkflowData = {
   truncated?: boolean;
   steps?: SubagentWorkflowStep[];
 };
+
+export function crossModelToolAction(
+  toolName?: string,
+): "spawn" | "message" | "wait" | null {
+  const raw = String(toolName || "").trim();
+  if (!raw) return null;
+  const base = raw
+    .replace(/^Run\s+/i, "")
+    .replace(/^(?:mcp__)?scope[-_]subagent(?:__|[:./])/i, "")
+    .trim()
+    .toLowerCase();
+  if (base === "subagent_spawn") return "spawn";
+  if (base === "subagent_message") return "message";
+  if (base === "subagent_wait") return "wait";
+  return null;
+}
+
+export function extractCrossModelSubagentIdFromText(text?: string): string {
+  if (!text) return "";
+  const match = String(text).match(
+    /"(?:id|subagentId)"\s*:\s*"(xsub-[a-zA-Z0-9_-]+)"|\b(xsub-[a-zA-Z0-9_-]{6,})\b/,
+  );
+  return match?.[1] || match?.[2] || "";
+}
+
+export function toCrossModelNativeSubagents(
+  records: CrossModelSubagentRecord[],
+): NativeSubagent[] {
+  return records.map((rec) => {
+    const providerLabel =
+      rec.provider === "codex"
+        ? "Codex · GPT"
+        : rec.provider === "claude"
+          ? "Claude Code"
+          : "Antigravity";
+    const isoTag =
+      rec.isolation === "worktree"
+        ? "Worktree"
+        : rec.isolation === "shared"
+          ? "Shared"
+          : "只读";
+    const waitingCount = (rec.waitingPermissions || []).length;
+    const isWorking = ["working", "running", "launching", "waiting_permission"].includes(
+      rec.status,
+    );
+    return {
+      id: rec.id,
+      agentId: rec.id,
+      childId: rec.id,
+      role: rec.role || `${providerLabel} subagent`,
+      provider: rec.provider,
+      crossModel: true,
+      isolation: rec.isolation,
+      waitingPermissionsCount: waitingCount,
+      typeName: `${providerLabel} · ${isoTag}`,
+      model: rec.model || "",
+      spawnDepth: rec.depth ?? 1,
+      background: true,
+      status: waitingCount > 0 ? "waiting_permission" : isWorking ? "working" : rec.status,
+      lastAction:
+        waitingCount > 0
+          ? `等待审批 (${waitingCount})`
+          : rec.lastAction || "",
+      promptPreview: rec.prompt || "",
+      updatedAt: rec.updatedAt || rec.createdAt || null,
+      spawnedAt: rec.createdAt ? new Date(rec.createdAt).toISOString() : null,
+      hasWorkflow: true,
+    };
+  });
+}
 
 export function toCrossModelDrawerItems(
   records: CrossModelSubagentRecord[],

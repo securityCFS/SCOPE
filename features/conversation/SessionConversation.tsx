@@ -5,7 +5,6 @@ import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
 import { ArrowLeftRight, Bot, FolderOpen, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
-import { AgentLogo } from "@/components/agent-logo";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
 import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
 import {
@@ -15,7 +14,11 @@ import {
 import { HumanRequests } from "@/features/workspace/HumanRequests";
 import { SessionComposer } from "@/features/workspace/SessionComposer";
 import { useCodexSubagentWorkflow } from "@/features/workspace/use-codex-subagent-workflow";
-import { useCrossModelSubagents } from "./use-cross-model-subagents";
+import {
+  toCrossModelNativeSubagents,
+  useCrossModelSubagents,
+} from "./use-cross-model-subagents";
+import { NativeSubagentsPanel } from "./NativeHistoryView";
 import { ComposerControls } from "./ComposerControls";
 import {
   LiveMessageQueue,
@@ -113,6 +116,10 @@ export function SessionConversation({
     agent?.rollout?.id || "",
     subagents,
     crossSubagents.isCrossModelActive ? null : activeSubagentId,
+  );
+  const crossNativeSubagents = useMemo(
+    () => toCrossModelNativeSubagents(crossSubagents.records),
+    [crossSubagents.records],
   );
   const codexDrawerItems = useMemo(
     () => [...crossSubagents.drawerItems, ...toCodexDrawerItems(subagents)],
@@ -461,29 +468,17 @@ export function SessionConversation({
         onOlder={workspace.loadOlderDialogue}
         onRetry={() => workspace.setDialogueRefresh((value) => value + 1)}
         subagents={subagents}
+        crossSubagents={crossNativeSubagents}
         onInspectSubagent={(id) => setDrawerState({ open: true, id })}
       >
-        {crossSubagents.records.length > 0 && (
-          <div className="cross-subagent-strip">
-            <strong>{tr("跨模型子代理", "Cross-Model Subagents")}</strong>
-            {crossSubagents.records.map((rec) => {
-              const recWorking = ["working", "running", "launching", "waiting_permission"].includes(rec.status);
-              return (
-                <button
-                  key={rec.id}
-                  type="button"
-                  className="cross-subagent-chip"
-                  onClick={() => setDrawerState({ open: true, id: rec.id })}
-                  title={rec.lastAction || rec.role}
-                >
-                  <AgentLogo provider={rec.provider} size={13} />
-                  <span>{rec.role}</span>
-                  {rec.isolation === "worktree" && <span>· WT</span>}
-                  {recWorking && <LoaderCircle size={11} className="is-spinning" />}
-                </button>
-              );
-            })}
-          </div>
+        {subagentPrefs.showInlineCards && crossNativeSubagents.length > 0 && (
+          <NativeSubagentsPanel
+            subagents={crossNativeSubagents}
+            totalCount={crossNativeSubagents.length}
+            canInspect
+            onInspect={(item) => setDrawerState({ open: true, id: item.id })}
+            onOpenDirectory={() => setDrawerState({ open: true, id: null })}
+          />
         )}
         {subagentPrefs.showInlineCards && (
           <CodexSubagentsCard
