@@ -9,6 +9,7 @@ import {
 } from "../session-attachments.mjs";
 
 import { normalizeAgyProfile } from "./native-models.mjs";
+import { isPreLaunchSshFailure } from "./remote-cli.mjs";
 
 const TERMINAL_TURN_STATUSES = new Set(["completed", "failed", "stopped"]);
 export const MAX_STORED_TURNS = 12;
@@ -134,6 +135,23 @@ export class CliConversations {
       for (const session of JSON.parse(await readFile(this.filename, "utf8"))) {
         if (Array.isArray(session.commands) && session.commands.length === 0) {
           delete session.commands;
+          needsSave = true;
+        }
+        // Self-heal persisted sessions trapped in "unknown" by an unambiguous
+        // pre-authentication SSH launch drop before remote-job.py ever ran.
+        const lastTurn = Array.isArray(session.turns) ? session.turns.at(-1) : null;
+        if (
+          session.status === "unknown" &&
+          lastTurn &&
+          lastTurn.status === "launching" &&
+          isPreLaunchSshFailure(lastTurn.error)
+        ) {
+          session.status = "failed";
+          lastTurn.status = "failed";
+          lastTurn.notLaunched = true;
+          lastTurn.error = `SSH 连接在启动前中断（远端任务未创建，可安全重试）：${String(lastTurn.error).trim()}`;
+          lastTurn.completedAt = Date.now();
+          session.updatedAt = lastTurn.completedAt;
           needsSave = true;
         }
         if (compactSessionTurns(session)) needsSave = true;
@@ -288,7 +306,8 @@ export class CliConversations {
       : [];
     if (!rawPrompt && !attachments.length) throw new Error("请输入消息（不超过 60000 字符）");
     if (session && ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(session.status)) throw new Error("上一轮尚未结束或状态待确认，请稍后重试");
-    if (session?.turns.length && !session.sessionId) throw new Error("上一轮未返回可续接的会话标识，请新建会话；不会悄悄丢失上下文继续");
+    const hasLaunchedTurn = Boolean(session?.turns?.some((turn) => !turn?.notLaunched));
+    if (hasLaunchedTurn && !session.sessionId) throw new Error("上一轮未返回可续接的会话标识，请新建会话；不会悄悄丢失上下文继续");
     let model = String(body.model ?? session?.model ?? "").trim();
     if (model.length > 200 || /[\x00-\x1f]/.test(model)) throw new Error("模型名称无效");
     const config = { ...this.settings(provider, host), model };
@@ -372,6 +391,8 @@ export class CliConversations {
     session.turns.push({ id: task.id, prompt: displayPrompt, text: "", status: "launching", createdAt: session.updatedAt });
     compactSessionTurns(session);
     session.job = task;
+    const addedSessionLock = !this.launchingKeys.has(session.key);
+    this.launchingKeys.add(session.key);
     try {
       await this.save();
       const launched = await activeAdapter.launch(task, { providers: { [provider]: config } });
@@ -400,6 +421,8 @@ export class CliConversations {
       // A lost launch response may still mean the remote job started. Never retry automatically.
       session.status = "unknown";
       session.turns.at(-1).error = error.message;
+    } finally {
+      if (addedSessionLock) this.launchingKeys.delete(session.key);
     }
     await this.save();
     return this.view(session);
@@ -553,6 +576,28 @@ export class CliConversations {
           session.subagents = result.subagents;
           turn.subagents = result.subagents;
         }
+      }
+      if (result.status === "not_found" || result.notFound === true) {
+        if (this.launchingKeys.has(session.key)) {
+          return;
+        }
+        session.status = "failed";
+        session.queue = [];
+        session.steering = null;
+        turn.queue = [];
+        turn.status = "failed";
+        turn.notLaunched = true;
+        const priorError =
+          turn.error &&
+          !/等待启动回执|读取进度失败|远端未收到启动请求/.test(turn.error)
+            ? `${String(turn.error).trim()}；`
+            : "";
+        turn.error = `${priorError}${result.error || "远端未收到启动请求（任务未创建，可安全重试）"}`;
+        turn.completedAt = Date.now();
+        session.updatedAt = turn.completedAt;
+        compactSessionTurns(session);
+        await this.save();
+        return;
       }
       if (["completed", "failed", "stopped"].includes(result.status)) {
         session.status = result.status;

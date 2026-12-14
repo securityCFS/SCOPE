@@ -16,12 +16,21 @@ with tempfile.TemporaryDirectory(prefix="scope-spool-test-") as directory:
         with patch("sys.argv", [str(source), encoded]), patch("pathlib.Path.home", return_value=home):
             return runpy.run_path(str(source))
 
+    missing_id = "22222222-2222-4222-8222-222222222222"
+    with patch("subprocess.Popen") as spawn:
+        missing = call({"operation": "status", "id": missing_id})
+        assert missing["result"]["status"] == "not_found"
+        assert missing["result"]["notFound"] is True
+        assert not (home / ".local/state/scope/runs" / missing_id).exists()
+        spawn.assert_not_called()
+
     request = {"operation": "launch", "id": task_id, "command": "harmless placeholder", "input": "test prompt"}
     with patch("subprocess.Popen") as spawn:
         result = call(request)
         assert spawn.call_count == 1
         call(request)
-        call({"operation": "status", "id": task_id})
+        pending = call({"operation": "status", "id": task_id})
+        assert pending["result"]["status"] == "unknown"
         assert spawn.call_count == 1, "duplicate launch or status must never spawn"
         try:
             call({**request, "input": "different"})

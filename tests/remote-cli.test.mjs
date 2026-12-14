@@ -28,7 +28,10 @@ test("remote spool claims a durable receipt, rejects reuse and only observes on 
   );
 });
 
-import { remoteCliAdapter } from "../bridge/providers/remote-cli.mjs";
+import {
+  isPreLaunchSshFailure,
+  remoteCliAdapter,
+} from "../bridge/providers/remote-cli.mjs";
 test("long resumed Claude launch payload travels on stdin, not the Windows command line", async () => {
   const calls = [];
   const adapter = remoteCliAdapter(async (...args) => { calls.push(args); return {code:0, stdout:JSON.stringify({remotePath:"/test/run"})}; });
@@ -42,4 +45,42 @@ test("long resumed Claude launch payload travels on stdin, not the Windows comma
   assert.equal(request.id, task.id);
   assert.equal(request.interactiveConfig.prompt, task.prompt);
   assert.ok(request.command.length < 30000);
+});
+
+test("remoteCliAdapter flags pre-auth SSH handshake failures as beforeLaunch while keeping ambiguous timeouts unknown", async () => {
+  assert.equal(isPreLaunchSshFailure("kex_exchange_identification: Connection closed by remote host"), true);
+  assert.equal(isPreLaunchSshFailure("Connection closed by 10.0.0.1 port 22\r\n"), true);
+  assert.equal(isPreLaunchSshFailure("Connection timed out during banner exchange"), true);
+  assert.equal(isPreLaunchSshFailure("ssh: connect to host 10.0.0.1 port 22: Connection refused"), true);
+  assert.equal(isPreLaunchSshFailure("Connection to 10.0.0.1 closed by remote host."), false);
+  assert.equal(isPreLaunchSshFailure("远端命令超过 20 秒"), false);
+
+  const task = {
+    id: "00000000-1111-2222-3333-444444444445",
+    host: "gpu-box",
+    provider: "antigravity",
+    interactive: true,
+    cwd: "/work",
+    permissionMode: "full",
+    prompt: "hello",
+  };
+  const preAuthAdapter = remoteCliAdapter(async () => ({
+    code: 255,
+    stdout: "",
+    stderr: "Connection closed by 10.0.0.1 port 22\r\n",
+  }));
+  await assert.rejects(
+    preAuthAdapter.launch(task, { providers: { antigravity: { executable: "agy" } } }),
+    (err) => err?.beforeLaunch === true && /启动前中断/.test(err.message),
+  );
+
+  const timeoutAdapter = remoteCliAdapter(async () => ({
+    code: 124,
+    stdout: "",
+    stderr: "远端命令超过 20 秒",
+  }));
+  await assert.rejects(
+    timeoutAdapter.launch(task, { providers: { antigravity: { executable: "agy" } } }),
+    (err) => err?.beforeLaunch !== true && /超过 20 秒/.test(err.message),
+  );
 });
