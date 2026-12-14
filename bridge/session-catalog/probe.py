@@ -1255,6 +1255,7 @@ elif config.get("operation") == "dialogue":
     tail_rows = list(records(filename, full=True, max_bytes=max_tail))
     failed_tool_use_ids = set()
     succeeded_tool_use_ids = set()
+    tool_result_xsub_ids = {}
     if provider == "claude":
         for row in tail_rows:
             msg = row.get("message")
@@ -1273,6 +1274,10 @@ elif config.get("operation") == "dialogue":
                     failed_tool_use_ids.add(tid)
                 else:
                     succeeded_tool_use_ids.add(tid)
+                    res_txt, _ = extract_tool_result_text(blk.get("content"), 2048)
+                    xm = re.search(r'"(?:id|subagentId)"\s*:\s*"(xsub-[a-zA-Z0-9_-]+)"', res_txt or "")
+                    if xm:
+                        tool_result_xsub_ids[tid] = xm.group(1)
 
     for row in tail_rows:
         if provider == "claude" and isinstance(row.get("sessionId"), str) and row.get("sessionId"):
@@ -1352,6 +1357,8 @@ elif config.get("operation") == "dialogue":
                         if "was delivered to you as a message from" in out_txt[:260]:
                             continue
                         matched = subs_by_tool.get(tid) or spawned_tool_meta.get(tid) or {}
+                        if matched.get("crossModel"):
+                            continue
                         sub_id = matched.get("agentId") or matched.get("id") or ""
                         peer_name = matched.get("role") or "Subagent"
                         first_ln = next((ln.strip().lstrip("#*- ").strip() for ln in out_txt.splitlines() if ln.strip()), "")[:110]
@@ -1410,11 +1417,12 @@ elif config.get("operation") == "dialogue":
                 for blk in content:
                     if not isinstance(blk, dict) or blk.get("type") != "tool_use":
                         continue
-                    bname = blk.get("name")
+                    bname = str(blk.get("name") or "")
+                    bname_norm = re.sub(r"^(?:mcp__)?scope[-_]subagent(?:__|[:./])", "", bname, flags=re.IGNORECASE).lower()
                     tid = str(blk.get("id") or "")
                     inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
-                    if bname == "SendMessage":
-                        to_target = str(inp.get("to") or inp.get("recipient") or "").strip()[:120]
+                    if bname == "SendMessage" or bname_norm == "subagent_message":
+                        to_target = str(inp.get("subagentId") or inp.get("to") or inp.get("recipient") or "").strip()[:120]
                         msg_body = str(inp.get("message") or inp.get("content") or "").strip()
                         msg_summary = str(inp.get("summary") or "").strip()[:120]
                         if to_target or msg_body:
@@ -1426,11 +1434,56 @@ elif config.get("operation") == "dialogue":
                                 "interactionKind": "message",
                                 "peerId": to_target,
                                 "peerName": (matched.get("role") if matched else "") or to_target,
-                                "subagentId": (matched.get("agentId") or matched.get("id")) if matched else "",
+                                "subagentId": ((matched.get("agentId") or matched.get("id")) if matched else "") or (to_target if bname_norm == "subagent_message" else ""),
                                 "summary": msg_summary or (msg_body.splitlines()[0][:100] if msg_body else ""),
                                 "text": msg_body[:12_000],
                                 **({"createdAt": ts} if ts else {}),
                             })
+                        continue
+                    if bname_norm == "subagent_spawn" and tid not in failed_tool_use_ids:
+                        xsub_id = tool_result_xsub_ids.get(tid, "")
+                        x_provider = str(inp.get("provider") or "").strip().lower()
+                        x_iso = str(inp.get("isolation") or "readonly").strip().lower()
+                        x_role = str(inp.get("role") or f"{x_provider or 'cross-model'} subagent").strip()[:120]
+                        x_model = str(inp.get("model") or "")[:80]
+                        x_prompt = str(inp.get("prompt") or "").strip()[:480]
+                        prov_label = "Codex · GPT" if x_provider == "codex" else ("Claude Code" if x_provider == "claude" else "Antigravity")
+                        iso_label = "Worktree" if x_iso == "worktree" else ("Shared" if x_iso == "shared" else "只读")
+                        outbound_msgs.append({
+                            "id": f"xsub-spawn-{len(messages)}-{tid or len(outbound_msgs)}",
+                            "role": "agent_interaction",
+                            "direction": "outbound",
+                            "interactionKind": "spawn",
+                            "peerId": xsub_id or tid,
+                            "peerName": x_role,
+                            "subagentId": xsub_id,
+                            "summary": x_prompt.splitlines()[0][:100] if x_prompt else "",
+                            "text": x_prompt[:12_000],
+                            **({"createdAt": ts} if ts else {}),
+                        })
+                        item_ref = {
+                            "id": xsub_id or tid,
+                            "agentId": xsub_id or tid,
+                            "childId": xsub_id or tid,
+                            "toolUseId": tid,
+                            "role": x_role,
+                            **({"provider": x_provider} if x_provider in ("codex", "claude", "antigravity") else {}),
+                            "crossModel": True,
+                            "isolation": x_iso,
+                            "typeName": f"{prov_label} · {iso_label}",
+                            "model": x_model,
+                            "background": True,
+                            "status": "completed",
+                            "lastAction": "已完成",
+                            "hasWorkflow": bool(xsub_id),
+                            "taskTitle": current_task,
+                            "turnIndex": turn_index,
+                            "spawnedAt": ts,
+                            **({"promptPreview": x_prompt} if x_prompt else {}),
+                        }
+                        spawned.append(item_ref)
+                        if tid:
+                            spawned_tool_meta[tid] = item_ref
                         continue
                     if bname not in ("Agent", "Task"):
                         continue
@@ -1472,6 +1525,9 @@ elif config.get("operation") == "dialogue":
                         }
                         spawned.append(item_ref)
                         spawned_tool_meta[tid] = item_ref
+                spawn_outbound = [m for m in outbound_msgs if m.get("interactionKind") == "spawn"]
+                other_outbound = [m for m in outbound_msgs if m.get("interactionKind") != "spawn"]
+                messages.extend(spawn_outbound)
                 if spawned:
                     if messages and messages[-1].get("role") == "subagent_group" and messages[-1].get("turnIndex") == turn_index:
                         existing_ids = {s.get("toolUseId") or s.get("id") for s in messages[-1]["subagents"]}
@@ -1490,7 +1546,7 @@ elif config.get("operation") == "dialogue":
                             "subagents": spawned,
                             **({"createdAt": ts} if ts else {}),
                         })
-                messages.extend(outbound_msgs)
+                messages.extend(other_outbound)
     payload = {"messages": messages[-120:], "limited": os.path.getsize(filename) > max_tail or len(messages) > 120}
     if provider == "claude":
         payload["subagents"] = list(reversed(subs))

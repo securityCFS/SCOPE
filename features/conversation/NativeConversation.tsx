@@ -1,6 +1,6 @@
 "use client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, ChevronRight, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import {
   historyContainsUserPrompt,
   historyContainsUserTurn,
@@ -9,7 +9,7 @@ import {
 import { isDuplicateErrorText } from "@/lib/claude-error";
 import { readJsonResponse } from "@/lib/http-json";
 import { useNativeHistory, type NativeSubagent } from "./use-native-history";
-import { InlineTaskSubagentGroup, NativeHistoryView } from "./NativeHistoryView";
+import { InlineTaskSubagentGroup, NativeHistoryView, NativeSubagentsPanel } from "./NativeHistoryView";
 import { NativeErrorCard } from "./NativeErrorCard";
 import { useNativeScroll } from "./use-native-scroll";
 import { setSessionDraft, useSessionDraft } from "./use-session-draft";
@@ -23,7 +23,10 @@ import {
 } from "./LiveMessageQueue";
 import { useSlashCommands } from "./use-slash-commands";
 import { useClaudeSubagentWorkflow } from "./use-claude-subagent-workflow";
-import { useCrossModelSubagents } from "./use-cross-model-subagents";
+import {
+  toCrossModelNativeSubagents,
+  useCrossModelSubagents,
+} from "./use-cross-model-subagents";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
@@ -176,135 +179,6 @@ function mergeNativeSubagents(
   }
   return Array.from(byKey.values());
 }
-
-const NativeSubagentsPanel = memo(function NativeSubagentsPanel({
-  subagents,
-  totalCount,
-  canInspect,
-  onInspect,
-  onOpenDirectory,
-}: {
-  subagents: NativeSubagent[];
-  totalCount?: number;
-  canInspect: boolean;
-  onInspect: (subagent: NativeSubagent) => void;
-  onOpenDirectory?: () => void;
-}) {
-  const { tr } = useLocale();
-  if (!subagents.length) return null;
-  const total = Math.max(totalCount || 0, subagents.length);
-  const statusLabels: Record<string, string> = {
-    working: tr("工作中", "Working"),
-    completed: tr("已完成", "Done"),
-    failed: tr("失败", "Failed"),
-    stopped: tr("已停止", "Stopped"),
-  };
-  const workingList = subagents.filter((item) => item.status === "working");
-  const finishedCount = subagents.length - workingList.length;
-  const body = (
-    <div className="native-subagents-list">
-      {subagents.map((item) => {
-        const statusLabel = statusLabels[item.status] || item.status;
-        const showLastAction = Boolean(
-          item.lastAction && item.lastAction.trim() !== statusLabel,
-        );
-        const inner = (
-          <>
-            <div className="native-subagent-meta">
-              <span className={`native-subagent-badge is-${item.status || "working"}`}>
-                {item.status === "working" ? (
-                  <LoaderCircle size={11} className="is-spinning" />
-                ) : (
-                  <Bot size={11} />
-                )}
-                {statusLabel}
-              </span>
-              <strong title={item.role}>{item.role}</strong>
-              {item.typeName && <small>{item.typeName}</small>}
-              {item.model && <small>{item.model}</small>}
-            </div>
-            <span className="native-subagent-right">
-              {showLastAction && (
-                <span className="native-subagent-action" title={item.lastAction}>
-                  {item.lastAction}
-                </span>
-              )}
-              {canInspect && <ChevronRight size={13} />}
-            </span>
-          </>
-        );
-        return canInspect ? (
-          <button
-            type="button"
-            className="native-subagent-row"
-            key={item.id}
-            onClick={() => onInspect(item)}
-            title={tr("点击查看子代理实际工作流", "Inspect subagent workflow")}
-          >
-            {inner}
-          </button>
-        ) : (
-          <div className="native-subagent-row" key={item.id}>
-            {inner}
-          </div>
-        );
-      })}
-    </div>
-  );
-
-  if (workingList.length > 0) {
-    return (
-      <section
-        className="native-subagents-card is-working"
-        aria-label={tr("后台子代理状态", "Background subagents")}
-      >
-        <div className="native-subagents-head">
-          <LoaderCircle size={13} className="is-spinning" />
-          <strong>
-            {tr(
-              `后台子代理工作中 · ${workingList.length} 个运行中`,
-              `Background subagents working · ${workingList.length} active`,
-            )}
-          </strong>
-          {finishedCount > 0 && (
-            <span>
-              {tr(` · ${finishedCount} 个已完成`, ` · ${finishedCount} done`)}
-            </span>
-          )}
-        </div>
-        {body}
-      </section>
-    );
-  }
-  return (
-    <details className="native-subagents-card">
-      <summary className="native-subagents-head">
-        <Bot size={13} />
-        <span>
-          {total > subagents.length
-            ? tr(
-                `本会话共新建 ${total} 个子代理（展开最近 ${subagents.length} 个）`,
-                `${total} subagents created in this session (showing latest ${subagents.length})`,
-              )
-            : tr(
-                `本会话子代理 · ${subagents.length} 个已完成`,
-                `Session subagents · ${subagents.length} completed`,
-              )}
-        </span>
-      </summary>
-      {body}
-      {canInspect && onOpenDirectory && total > subagents.length && (
-        <button
-          type="button"
-          className="native-task-subagents-more"
-          onClick={onOpenDirectory}
-        >
-          {tr(`在右侧总览查看全部 ${total} 个子代理 →`, `Browse all ${total} subagents in drawer →`)}
-        </button>
-      )}
-    </details>
-  );
-});
 
 type ComposerSubmitPayload = {
   rawDraft: string;
@@ -924,13 +798,23 @@ export function NativeConversation({
     activeSubagentId,
     enabled: canInspectSubagents,
   });
+  const crossNativeSubagents = useMemo(
+    () => toCrossModelNativeSubagents(crossSubagents.records),
+    [crossSubagents.records],
+  );
+  const allSubagents = useMemo(
+    () => [...crossNativeSubagents, ...subagents],
+    [crossNativeSubagents, subagents],
+  );
   const workingSubagentsCount = useMemo(
     () =>
-      subagents.filter((item) => item.status === "working").length +
-      crossSubagents.records.filter((item) =>
-        ["working", "running", "launching", "waiting_permission"].includes(item.status),
+      allSubagents.filter(
+        (item) =>
+          item.status === "working" ||
+          item.status === "running" ||
+          item.status === "waiting_permission",
       ).length,
-    [subagents, crossSubagents.records],
+    [allSubagents],
   );
   const totalSubagentsCount =
     Math.max(nativeHistory.history?.totalSubagents || 0, subagents.length) +
@@ -1289,21 +1173,29 @@ export function NativeConversation({
             .filter(Boolean),
         ),
     );
-    return visibleTurns.map(
-      (turn) => ({
+    return visibleTurns.map((turn, turnIdx) => {
+      const nextTurnCreatedAt = visibleTurns[turnIdx + 1]?.createdAt || Infinity;
+      const nativeTurnSubs = (turn.subagents || []).filter((item) => {
+        const sid = item.childId || item.agentId || item.id;
+        if (sid && historyInlineSubagentIds.has(sid)) return false;
+        if (
+          turn.createdAt &&
+          item.updatedAt &&
+          item.updatedAt < turn.createdAt - 5_000
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const crossTurnSubs = crossNativeSubagents.filter((item) => {
+        if (historyInlineSubagentIds.has(item.id)) return false;
+        const spawnedMs = item.spawnedAt ? Date.parse(item.spawnedAt) : item.updatedAt || 0;
+        if (!turn.createdAt || !spawnedMs) return turnIdx === visibleTurns.length - 1;
+        return spawnedMs >= turn.createdAt - 5_000 && spawnedMs < nextTurnCreatedAt - 1_000;
+      });
+      return {
         turn,
-        turnSubagents: (turn.subagents || []).filter((item) => {
-          const sid = item.childId || item.agentId || item.id;
-          if (sid && historyInlineSubagentIds.has(sid)) return false;
-          if (
-            turn.createdAt &&
-            item.updatedAt &&
-            item.updatedAt < turn.createdAt - 5_000
-          ) {
-            return false;
-          }
-          return true;
-        }),
+        turnSubagents: [...crossTurnSubs, ...nativeTurnSubs],
         promptAlreadyInHistory: historyContainsUserTurn(historyMessages, turn),
         visibleEvents: (turn.events || []).filter(
           (event) =>
@@ -1317,13 +1209,13 @@ export function NativeConversation({
               )
             ),
         ),
-      }),
-    );
-  }, [nativeHistory.history?.messages, visibleTurns]);
+      };
+    });
+  }, [nativeHistory.history?.messages, visibleTurns, crossNativeSubagents]);
   const showFooterSubagentsPanel = useMemo(() => {
     if (!subagentPrefs.showInlineCards) return false;
     if (workingSubagentsCount > 0) return true;
-    if (subagents.length === 0) return false;
+    if (allSubagents.length === 0) return false;
     const inlineIds = new Set(
       (nativeHistory.history?.messages || [])
         .filter((m) => m.role === "subagent_group")
@@ -1331,19 +1223,24 @@ export function NativeConversation({
           (m.subagents || []).map((s) => s.childId || s.agentId || s.id),
         ),
     );
-    return inlineIds.size === 0 || subagents.length > inlineIds.size;
+    return inlineIds.size === 0 || allSubagents.length > inlineIds.size;
   }, [
     subagentPrefs.showInlineCards,
     workingSubagentsCount,
-    subagents.length,
+    allSubagents.length,
     nativeHistory.history?.messages,
   ]);
   const footerSubagents = useMemo(
     () =>
       workingSubagentsCount > 0
-        ? subagents.filter((item) => item.status === "working")
-        : subagents.slice(0, 6),
-    [workingSubagentsCount, subagents],
+        ? allSubagents.filter(
+            (item) =>
+              item.status === "working" ||
+              item.status === "running" ||
+              item.status === "waiting_permission",
+          )
+        : allSubagents.slice(0, 6),
+    [workingSubagentsCount, allSubagents],
   );
   const taskGroup = useMemo(
     () =>
@@ -1537,6 +1434,7 @@ export function NativeConversation({
             host={entry.host}
             cwd={entry.cwd}
             canInspectSubagent={canInspectSubagents}
+            crossSubagents={crossNativeSubagents}
             onAccounts={!isLocalReadOnly ? onAccounts : undefined}
             onInspectSubagent={handleInspectSubagent}
             history={nativeHistory.history}
@@ -1573,7 +1471,7 @@ export function NativeConversation({
                   partial={turn.partial}
                   host={entry.host}
                   cwd={entry.cwd}
-                  subagents={subagents}
+                  subagents={allSubagents}
                   canInspectSubagent={canInspectSubagents}
                   onInspectSubagent={handleInspectSubagentId}
                 />
@@ -1634,28 +1532,6 @@ export function NativeConversation({
               respond={(decision, content) => void control("permission", { requestId: request.id, decision, content })} />
             : <NativePermissionRequest key={request.id} request={request} provider={providerName} disabled={controlBusy || Boolean(pendingControl) || !canControl}
               respond={(decision, answers, optionId) => void control("permission", { requestId: request.id, decision, answers, optionId })} />)}
-          {crossSubagents.records.length > 0 && (
-            <div className="cross-subagent-strip">
-              <strong>{tr("跨模型子代理", "Cross-Model Subagents")}</strong>
-              {crossSubagents.records.map((rec) => {
-                const recWorking = ["working", "running", "launching", "waiting_permission"].includes(rec.status);
-                return (
-                  <button
-                    key={rec.id}
-                    type="button"
-                    className="cross-subagent-chip"
-                    onClick={() => setOpenSubagent({ entryKey: entry.key, id: rec.id })}
-                    title={rec.lastAction || rec.role}
-                  >
-                    <AgentLogo provider={rec.provider} size={13} />
-                    <span>{rec.role}</span>
-                    {rec.isolation === "worktree" && <span>· WT</span>}
-                    {recWorking && <LoaderCircle size={11} className="is-spinning" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
           {showFooterSubagentsPanel && (
             <NativeSubagentsPanel
               subagents={footerSubagents}

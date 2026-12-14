@@ -51,7 +51,7 @@ export type NativeHistoryMessage = {
   turnIndex?: number;
   subagents?: NativeSubagent[];
   direction?: "inbound" | "outbound";
-  interactionKind?: "handback" | "message" | "notification";
+  interactionKind?: "handback" | "message" | "notification" | "spawn";
   peerId?: string;
   peerName?: string;
   subagentId?: string;
@@ -69,6 +69,10 @@ export type NativeSubagent = {
   toolUseId?: string;
   taskId?: string;
   role: string;
+  provider?: "codex" | "claude" | "antigravity";
+  crossModel?: boolean;
+  isolation?: "readonly" | "worktree" | "shared";
+  waitingPermissionsCount?: number;
   typeName?: string;
   model?: string;
   spawnDepth?: number | null;

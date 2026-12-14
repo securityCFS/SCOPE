@@ -12,12 +12,17 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
+import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
 import { NativeErrorCard } from "./NativeErrorCard";
+import {
+  crossModelToolAction,
+  extractCrossModelSubagentIdFromText,
+} from "./use-cross-model-subagents";
 import type {
   NativeHistoryMessage,
   NativeSubagent,
@@ -36,12 +41,16 @@ export const InlineTaskSubagentGroup = memo(function InlineTaskSubagentGroup({
   const { tr } = useLocale();
   const [expanded, setExpanded] = useState(false);
   if (!subagents.length) return null;
-  const workingCount = subagents.filter((s) => s.status === "working").length;
+  const isItemWorking = (s: NativeSubagent) =>
+    s.status === "working" || s.status === "running" || s.status === "waiting_permission";
+  const workingCount = subagents.filter(isItemWorking).length;
   const doneCount = subagents.length - workingCount;
   const visible = expanded ? subagents : subagents.slice(0, 5);
   const hiddenCount = subagents.length - visible.length;
   const statusLabels: Record<string, string> = {
     working: tr("工作中", "Working"),
+    running: tr("工作中", "Working"),
+    waiting_permission: tr("等待审批", "Approval"),
     completed: tr("已完成", "Done"),
     failed: tr("失败", "Failed"),
     stopped: tr("已停止", "Stopped"),
@@ -83,15 +92,16 @@ export const InlineTaskSubagentGroup = memo(function InlineTaskSubagentGroup({
               <div className="native-subagent-stack">
                 <div className="native-subagent-meta">
                   <span
-                    className={`native-subagent-badge is-${item.status || "completed"}`}
+                    className={`native-subagent-badge is-${item.status === "waiting_permission" ? "working" : item.status || "completed"}`}
                   >
-                    {item.status === "working" ? (
+                    {isItemWorking(item) ? (
                       <LoaderCircle size={11} className="is-spinning" />
                     ) : (
                       <Bot size={11} />
                     )}
                     {statusLabel}
                   </span>
+                  {item.provider && <AgentLogo provider={item.provider} size={13} />}
                   <strong title={item.role}>{item.role}</strong>
                   {item.typeName && <small>{item.typeName}</small>}
                   {item.model && <small>{item.model}</small>}
@@ -146,6 +156,144 @@ export const InlineTaskSubagentGroup = memo(function InlineTaskSubagentGroup({
   );
 });
 
+export const NativeSubagentsPanel = memo(function NativeSubagentsPanel({
+  subagents,
+  totalCount,
+  canInspect,
+  onInspect,
+  onOpenDirectory,
+}: {
+  subagents: NativeSubagent[];
+  totalCount?: number;
+  canInspect: boolean;
+  onInspect: (subagent: NativeSubagent) => void;
+  onOpenDirectory?: () => void;
+}) {
+  const { tr } = useLocale();
+  if (!subagents.length) return null;
+  const total = Math.max(totalCount || 0, subagents.length);
+  const statusLabels: Record<string, string> = {
+    working: tr("工作中", "Working"),
+    running: tr("工作中", "Working"),
+    waiting_permission: tr("等待审批", "Approval"),
+    completed: tr("已完成", "Done"),
+    failed: tr("失败", "Failed"),
+    stopped: tr("已停止", "Stopped"),
+  };
+  const isItemWorking = (item: NativeSubagent) =>
+    item.status === "working" ||
+    item.status === "running" ||
+    item.status === "waiting_permission";
+  const workingList = subagents.filter(isItemWorking);
+  const finishedCount = subagents.length - workingList.length;
+  const body = (
+    <div className="native-subagents-list">
+      {subagents.map((item) => {
+        const statusLabel = statusLabels[item.status] || item.status;
+        const showLastAction = Boolean(
+          item.lastAction && item.lastAction.trim() !== statusLabel,
+        );
+        const inner = (
+          <>
+            <div className="native-subagent-meta">
+              <span
+                className={`native-subagent-badge is-${item.status === "waiting_permission" ? "working" : item.status || "working"}`}
+              >
+                {isItemWorking(item) ? (
+                  <LoaderCircle size={11} className="is-spinning" />
+                ) : (
+                  <Bot size={11} />
+                )}
+                {statusLabel}
+              </span>
+              {item.provider && <AgentLogo provider={item.provider} size={13} />}
+              <strong title={item.role}>{item.role}</strong>
+              {item.typeName && <small>{item.typeName}</small>}
+              {item.model && <small>{item.model}</small>}
+            </div>
+            <span className="native-subagent-right">
+              {showLastAction && (
+                <span className="native-subagent-action" title={item.lastAction}>
+                  {item.lastAction}
+                </span>
+              )}
+              {canInspect && <ChevronRight size={13} />}
+            </span>
+          </>
+        );
+        return canInspect ? (
+          <button
+            type="button"
+            className="native-subagent-row"
+            key={item.id}
+            onClick={() => onInspect(item)}
+            title={tr("点击查看子代理实际工作流", "Inspect subagent workflow")}
+          >
+            {inner}
+          </button>
+        ) : (
+          <div className="native-subagent-row" key={item.id}>
+            {inner}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (workingList.length > 0) {
+    return (
+      <section
+        className="native-subagents-card is-working"
+        aria-label={tr("后台子代理状态", "Background subagents")}
+      >
+        <div className="native-subagents-head">
+          <LoaderCircle size={13} className="is-spinning" />
+          <strong>
+            {tr(
+              `后台子代理工作中 · ${workingList.length} 个运行中`,
+              `Background subagents working · ${workingList.length} active`,
+            )}
+          </strong>
+          {finishedCount > 0 && (
+            <span>
+              {tr(` · ${finishedCount} 个已完成`, ` · ${finishedCount} done`)}
+            </span>
+          )}
+        </div>
+        {body}
+      </section>
+    );
+  }
+  return (
+    <details className="native-subagents-card">
+      <summary className="native-subagents-head">
+        <Bot size={13} />
+        <span>
+          {total > subagents.length
+            ? tr(
+                `本会话共新建 ${total} 个子代理（展开最近 ${subagents.length} 个）`,
+                `${total} subagents created in this session (showing latest ${subagents.length})`,
+              )
+            : tr(
+                `本会话子代理 · ${subagents.length} 个已完成`,
+                `Session subagents · ${subagents.length} completed`,
+              )}
+        </span>
+      </summary>
+      {body}
+      {canInspect && onOpenDirectory && total > subagents.length && (
+        <button
+          type="button"
+          className="native-task-subagents-more"
+          onClick={onOpenDirectory}
+        >
+          {tr(`在右侧总览查看全部 ${total} 个子代理 →`, `Browse all ${total} subagents in drawer →`)}
+        </button>
+      )}
+    </details>
+  );
+});
+
 function AgentInteractionCard({
   message,
   host,
@@ -173,11 +321,13 @@ function AgentInteractionCard({
 
   const badgeLabel = isNotif
     ? tr("后台任务通知", "Background task")
-    : isOutbound
-      ? tr("主会话 → 协作消息", "Main → Agent")
-      : isHandback
-        ? tr("子代理回传 → 主会话", "Subagent → Main")
-        : tr("收到协作消息", "Agent → Main");
+    : message.interactionKind === "spawn"
+      ? tr("主会话 → 新建子代理", "Main → Spawn")
+      : isOutbound
+        ? tr("主会话 → 协作消息", "Main → Agent")
+        : isHandback
+          ? tr("子代理回传 → 主会话", "Subagent → Main")
+          : tr("收到协作消息", "Agent → Main");
 
   const peerLabel = message.peerName || message.peerId || "";
   const preview =
@@ -264,6 +414,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
   host,
   cwd,
   canInspectSubagent = false,
+  crossSubagents = [],
   onInspectSubagent,
   onAccounts,
 }: {
@@ -278,6 +429,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
   host?: string;
   cwd?: string;
   canInspectSubagent?: boolean;
+  crossSubagents?: NativeSubagent[];
   onInspectSubagent?: (subagent: NativeSubagent) => void;
   onAccounts?: () => void;
 }) {
@@ -333,7 +485,10 @@ export const NativeHistoryView = memo(function NativeHistoryView({
           {message.role === "subagent_group" && message.subagents?.length ? (
             prefs.showInlineCards ? (
               <InlineTaskSubagentGroup
-                subagents={message.subagents}
+                subagents={message.subagents.map((sub) => {
+                  const live = crossSubagents.find((c) => c.id === sub.id || c.id === sub.childId);
+                  return live ? { ...sub, ...live } : sub;
+                })}
                 canInspect={canInspectSubagent}
                 onInspect={onInspectSubagent}
               />
@@ -424,15 +579,33 @@ export const NativeHistoryView = memo(function NativeHistoryView({
               </summary>
               <div className="native-history-tool-list">
                 {message.toolCalls.map((call, callIdx) => {
+                  const xAction = crossModelToolAction(call.name);
+                  const allKnownSubs = [...crossSubagents, ...(history?.subagents || [])];
                   const matchedSub =
                     canInspectSubagent &&
                     onInspectSubagent &&
-                    (call.name === "invoke_subagent" || call.name === "swarm")
-                      ? (history?.subagents || []).find((sub) => {
-                          const sum = (call.summary || "").toLowerCase();
-                          const role = (sub.role || "").toLowerCase();
-                          return Boolean(role && sum && (sum.includes(role) || role.includes(sum)));
-                        }) || null
+                    (call.name === "invoke_subagent" || call.name === "swarm" || Boolean(xAction))
+                      ? (() => {
+                          const xId =
+                            extractCrossModelSubagentIdFromText(call.argsText) ||
+                            extractCrossModelSubagentIdFromText(call.summary);
+                          if (xId) {
+                            return (
+                              allKnownSubs.find((sub) => sub.id === xId || sub.childId === xId) || {
+                                id: xId,
+                                role: call.summary || xId,
+                                status: "completed",
+                              }
+                            );
+                          }
+                          return (
+                            allKnownSubs.find((sub) => {
+                              const sum = `${call.summary || ""} ${call.argsText || ""}`.toLowerCase();
+                              const role = (sub.role || "").toLowerCase();
+                              return Boolean(role && sum && (sum.includes(role) || role.includes(sum)));
+                            }) || null
+                          );
+                        })()
                       : null;
                   return (
                     <div className="native-history-tool-item" key={`${call.name}:${callIdx}`}>

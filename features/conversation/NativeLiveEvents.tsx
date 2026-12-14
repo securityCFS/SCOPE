@@ -9,11 +9,16 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
+import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import {
+  crossModelToolAction,
+  extractCrossModelSubagentIdFromText,
+} from "./use-cross-model-subagents";
 import type { NativeSubagent } from "./use-native-history";
 import "./native-live.css";
 export { NativePermissionRequest } from "./NativePermissionRequest";
@@ -217,14 +222,16 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
           const baseName = normalizeLiveToolName(event.name);
           const results = (event.id && toolResultsById.get(event.id)) || EMPTY_TOOL_RESULTS;
           const resultText = results.length ? results.map((r) => r.text || "").join("\n") : "";
+          const xAction = crossModelToolAction(baseName);
           const isAgySpawn =
             baseName === "invoke_subagent" ||
             (baseName === "swarm" && toolArgs?.action === "add") ||
             Boolean(toolArgs && "Role" in toolArgs && "TypeName" in toolArgs);
 
-          if (event.name === "Agent" || event.name === "Task" || isAgySpawn) {
+          if (event.name === "Agent" || event.name === "Task" || isAgySpawn || xAction === "spawn") {
             const desc = String(
               toolArgs?.Role ||
+                toolArgs?.role ||
                 toolArgs?.name ||
                 toolArgs?.description ||
                 tr("子代理", "Subagent"),
@@ -232,16 +239,31 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             const prompt = String(
               toolArgs?.Prompt || toolArgs?.brief || toolArgs?.prompt || "",
             );
+            const xSubId =
+              xAction === "spawn"
+                ? extractCrossModelSubagentIdFromText(resultText) ||
+                  extractCrossModelSubagentIdFromText(
+                    inp?.content !== undefined ? JSON.stringify(inp.content) : "",
+                  )
+                : "";
             const matched =
+              (xSubId ? subagentLookup.byKey.get(xSubId) : undefined) ||
               (event.childId ? subagentLookup.byKey.get(event.childId) : undefined) ||
-              (event.id ? subagentLookup.byKey.get(event.id) : undefined);
+              (event.id ? subagentLookup.byKey.get(event.id) : undefined) ||
+              (xAction === "spawn" && desc ? subagentLookup.byRole.get(desc) : undefined);
             const createdChildId =
+              xSubId ||
               event.childId ||
               matched?.childId ||
               matched?.agentId ||
               extractAgyChildId(inp, resultText) ||
               extractAgentIdFromResult(resultText) ||
               "";
+            const xProviderRaw = String(toolArgs?.provider || matched?.provider || "").toLowerCase();
+            const xProvider =
+              xProviderRaw === "codex" || xProviderRaw === "claude" || xProviderRaw === "antigravity"
+                ? (xProviderRaw as "codex" | "claude" | "antigravity")
+                : null;
             const acpStatus = String(inp?.status || "").toLowerCase();
             const spawnFailed =
               acpStatus === "failed" ||
@@ -257,6 +279,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
               Boolean(
                 createdChildId ||
                   (matched && matched.status !== "failed") ||
+                  (xAction === "spawn" && Boolean(toolArgs?.role || toolArgs?.provider)) ||
                   (results.length > 0 && /Async agent launched/i.test(resultText)),
               );
             if (hasEstablishedSubagent) {
@@ -274,6 +297,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
                       {tr("主会话 → 新建子代理", "Main → Spawn")}
                     </span>
                     <span className="agent-interaction-copy">
+                      {xProvider && <AgentLogo provider={xProvider} size={13} />}
                       <span className="agent-interaction-peer" title={desc}>
                         {desc}
                       </span>
@@ -315,10 +339,10 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             }
           }
 
-          if (event.name === "SendMessage" || baseName === "send_message") {
+          if (event.name === "SendMessage" || baseName === "send_message" || xAction === "message") {
             if (!prefs.showInteractions) return null;
             const to = String(
-              toolArgs?.Recipient || toolArgs?.to || toolArgs?.recipient || "",
+              toolArgs?.subagentId || toolArgs?.Recipient || toolArgs?.to || toolArgs?.recipient || "",
             );
             const summary = String(toolArgs?.summary || "");
             const body = String(
@@ -328,7 +352,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
               ? subagentLookup.byKey.get(to) || subagentLookup.byRole.get(to) || null
               : null;
             const peerLabel = matched?.role || to;
-            const jumpId = matched?.childId || matched?.agentId || matched?.id || "";
+            const jumpId = matched?.childId || matched?.agentId || matched?.id || (xAction === "message" ? to : "");
             return (
               <details
                 className="agent-interaction-card is-outbound"
@@ -375,6 +399,71 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
                       remoteHost={host}
                       remoteCwd={cwd}
                     />
+                  </div>
+                )}
+              </details>
+            );
+          }
+
+          if (xAction === "wait") {
+            if (!prefs.showInteractions) return null;
+            const ids = Array.isArray(toolArgs?.subagentIds)
+              ? (toolArgs.subagentIds as unknown[]).map((v) => String(v || "").trim()).filter(Boolean)
+              : [];
+            const firstId = ids[0] || extractCrossModelSubagentIdFromText(resultText);
+            const matched = firstId ? subagentLookup.byKey.get(firstId) || null : null;
+            const peerLabel =
+              ids.length > 1
+                ? tr(`${ids.length} 个子代理`, `${ids.length} subagents`)
+                : matched?.role || firstId || tr("跨模型子代理", "Cross-model subagent");
+            const summaryPreview = resultText
+              ? resultText.split(/\r?\n/).find((ln) => ln.trim()) || ""
+              : tr("正在等待子代理完成…", "Waiting for subagents…");
+            return (
+              <details
+                className="agent-interaction-card is-inbound"
+                key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                open={prefs.autoExpandInteractions}
+              >
+                <summary>
+                  <span className="agent-interaction-badge">
+                    <ArrowDownLeft size={11} />
+                    {resultText
+                      ? tr("子代理回传 → 主会话", "Subagent → Main")
+                      : tr("等待子代理返回", "Wait subagent")}
+                  </span>
+                  <span className="agent-interaction-copy">
+                    {matched?.provider && <AgentLogo provider={matched.provider} size={13} />}
+                    <span className="agent-interaction-peer" title={peerLabel}>
+                      {peerLabel}
+                    </span>
+                    {summaryPreview && (
+                      <span className="agent-interaction-preview" title={summaryPreview}>
+                        {summaryPreview}
+                      </span>
+                    )}
+                  </span>
+                  <span className="agent-interaction-right">
+                    {canInspectSubagent && firstId && onInspectSubagent && (
+                      <button
+                        type="button"
+                        className="agent-interaction-jump"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onInspectSubagent(firstId);
+                        }}
+                      >
+                        {tr("查看工作流", "Workflow")}
+                        <ChevronRight size={11} />
+                      </button>
+                    )}
+                    <ChevronRight size={13} />
+                  </span>
+                </summary>
+                {resultText && (
+                  <div className="agent-interaction-body">
+                    <MarkdownBody value={resultText} remoteHost={host} remoteCwd={cwd} />
                   </div>
                 )}
               </details>
