@@ -388,7 +388,7 @@
 .conversation-messages {
   width: 100%;
   min-width: 0;
-  max-width: 800px;
+  max-width: var(--conversation-max-width, 800px);
   margin: 0 auto;
   padding: 28px 32px 36px;
 }
@@ -587,7 +587,7 @@
 .conversation-bottom {
   flex-shrink: 0;
   width: 100%;
-  max-width: 800px;
+  max-width: var(--conversation-max-width, 800px);
   align-self: center;
   padding: 8px 32px 12px;
 }
@@ -614,7 +614,7 @@
 .monitor-shell[data-ui-theme="dark"] .chat-compose-surface textarea {
   width: 100%;
   min-height: 48px;
-  max-height: 220px;
+  max-height: var(--composer-max-height, 220px);
   resize: none;
   border: 0;
   padding: 0;

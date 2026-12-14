@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -39,6 +39,7 @@ import {
 } from "@/lib/file-preview";
 import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
 import { useLocale } from "@/lib/i18n";
+import { DEFAULT_LAYOUT_PREFS, useLayoutPrefs } from "@/lib/layout-prefs";
 import { isRemoteBrowserLocation } from "@/lib/remote-ports";
 import { readJsonResponse } from "@/lib/http-json";
 import {
@@ -158,6 +159,7 @@ export function RemoteFilePreviewDrawer() {
   const [copiedKey, setCopiedKey] = useState<"" | "path" | "content">("");
   const [vscodeBusy, setVscodeBusy] = useState(false);
   const [vscodeError, setVscodeError] = useState("");
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
 
   const highlightedLineRef = useRef<HTMLTableRowElement | null>(null);
   const current = nav.index >= 0 ? nav.items[nav.index] || null : null;
@@ -396,6 +398,23 @@ export function RemoteFilePreviewDrawer() {
 
   const canGoBack = nav.index > 0;
   const canGoForward = nav.index >= 0 && nav.index < nav.items.length - 1;
+  const startDrawerResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = layoutPrefs.drawerWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      updateLayoutPrefs({ drawerWidth: startWidth + (startX - moveEvent.clientX) });
+    };
+    const onEnd = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
 
   return (
     <div
@@ -411,6 +430,17 @@ export function RemoteFilePreviewDrawer() {
         aria-modal="true"
         aria-label={tr(`文件预览：${activeName}`, `File preview: ${activeName}`)}
       >
+        <div
+          className="drawer-edge-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={tr("拖动调整预览抽屉宽度（双击重置）", "Resize preview drawer (double-click to reset)")}
+          title={tr("左右拖动调整抽屉宽度（双击重置）", "Drag to resize drawer width")}
+          onPointerDown={startDrawerResize}
+          onDoubleClick={() =>
+            updateLayoutPrefs({ drawerWidth: DEFAULT_LAYOUT_PREFS.drawerWidth })
+          }
+        />
         <header className="file-preview-header">
           <div className="file-preview-header-top">
             <div className="file-preview-title-group">

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { ChevronDown, LoaderCircle, Terminal, Wrench, Brain, List } from "lucide-react";
 import { MarkdownBody } from "@/features/workspace/shared";
+import { CopyablePre } from "@/components/copyable-pre";
 import type { DialogueEvent } from "@/features/workspace/types";
 import { useLocale } from "@/lib/i18n";
 
@@ -53,9 +54,9 @@ export function ActivityDisclosure({
             <div key={event.id} className="conversation-tool">
               <strong>{event.title || event.toolName || tr("执行记录", "Activity")}</strong>
               {event.command && (
-                <pre>
+                <CopyablePre text={event.command} label={tr("命令", "Command")}>
                   <code>{event.command}</code>
-                </pre>
+                </CopyablePre>
               )}
               <MarkdownBody
                 value={event.output || event.text || tr("暂无输出", "No output")}

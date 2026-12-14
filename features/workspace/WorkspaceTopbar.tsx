@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   SquareTerminal,
   Sun,
   Wifi,
@@ -50,6 +51,7 @@ export function WorkspaceTopbar({
   section,
   onNavigate,
   onOpenSettings,
+  onOpenLayoutPrefs,
 }: Pick<
   WorkspaceController,
   | "setMobileHostsOpen"
@@ -79,6 +81,7 @@ export function WorkspaceTopbar({
   section?: Section;
   onNavigate?: (next: Section) => void;
   onOpenSettings?: (tab?: SettingsTab) => void;
+  onOpenLayoutPrefs?: () => void;
 }) {
   const { locale, toggleLocale, tr } = useLocale();
   return (
@@ -272,6 +275,12 @@ export function WorkspaceTopbar({
               {snapshot.scanning ? tr("扫描中", "Scanning") : tr("立即扫描", "Scan now")}
             </button>
             <div className="topbar-more-divider" role="separator" />
+            {onOpenLayoutPrefs && (
+              <button type="button" onClick={onOpenLayoutPrefs}>
+                <SlidersHorizontal size={15} />
+                <span>{tr("页面模块比例", "Layout Proportions")}</span>
+              </button>
+            )}
             <button
               type="button"
               aria-label={

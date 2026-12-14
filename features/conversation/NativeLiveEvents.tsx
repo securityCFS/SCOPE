@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
+import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
@@ -193,7 +194,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
                   </span>
                 )}
               </summary>
-              <pre>{text}</pre>
+              <CopyablePre text={text} />
             </details>
           );
         }
@@ -206,7 +207,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
                 <ListChecks size={13} />
                 <strong>{tr("执行计划", "Plan")}</strong>
               </summary>
-              <pre>{text}</pre>
+              <CopyablePre text={text} />
             </details>
           );
         }
@@ -576,14 +577,18 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
                 )}
               </summary>
               {commandStr && (
-                <pre>
+                <CopyablePre text={commandStr} label={tr("命令", "Command")}>
                   <code>{commandStr}</code>
-                </pre>
+                </CopyablePre>
               )}
-              {formattedInput && !commandStr && <pre>{formattedInput}</pre>}
-              {acpOutput && <pre>{acpOutput}</pre>}
+              {formattedInput && !commandStr && (
+                <CopyablePre text={formattedInput} label={tr("输入", "Input")} />
+              )}
+              {acpOutput && (
+                <CopyablePre text={acpOutput} label={tr("输出", "Output")} />
+              )}
               {results.map((item, i) => (
-                <pre key={i}>{item.text}</pre>
+                <CopyablePre key={i} text={item.text || ""} label={tr("输出", "Output")} />
               ))}
             </details>
           );

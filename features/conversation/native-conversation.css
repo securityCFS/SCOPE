@@ -96,7 +96,7 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
-  padding: 24px max(24px, calc((100% - 760px) / 2));
+  padding: 24px max(24px, calc((100% - var(--conversation-max-width, 780px)) / 2));
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
@@ -127,7 +127,7 @@
   max-width: min(86%, 620px);
 }
 .native-message.assistant {
-  max-width: min(100%, 760px);
+  max-width: min(100%, var(--conversation-max-width, 780px));
 }
 .native-message .markdown-body > :first-child {
   margin-top: 0;
@@ -200,7 +200,7 @@
   background: var(--panel);
 }
 .native-compose-wrap {
-  width: min(760px, calc(100% - 32px));
+  width: min(var(--conversation-max-width, 780px), calc(100% - 32px));
   margin: 8px auto 12px;
   flex-shrink: 0;
 }
@@ -224,7 +224,7 @@
 .monitor-shell[data-ui-theme="dark"] .native-composer textarea {
   width: 100%;
   min-height: 44px;
-  max-height: 180px;
+  max-height: var(--composer-max-height, 190px);
   padding: 0;
   margin: 0;
   background: transparent;
@@ -460,7 +460,7 @@
 }
 .native-history-activity,
 .native-history-thinking {
-  max-width: 760px;
+  max-width: min(100%, var(--conversation-max-width, 780px));
   margin: 8px auto;
   color: var(--muted);
   font-size: 12px;
@@ -529,7 +529,7 @@
   overflow-wrap: anywhere;
 }
 .native-subagents-card {
-  max-width: 760px;
+  max-width: min(100%, var(--conversation-max-width, 780px));
   margin: 12px 0 18px;
   padding: 10px 14px;
   border: 1px solid var(--line);

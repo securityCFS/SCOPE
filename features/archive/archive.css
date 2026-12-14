@@ -115,6 +115,27 @@ button.sidebar-history-title {
   overflow-y: auto;
 }
 .archive-sidebar {
-  max-height: 30vh;
+  max-height: var(--sidebar-archive-max-h, 26vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 880px) {
+  .monitor-shell .host-sidebar:not(.collapsed) {
+    display: block;
+    overflow-y: auto;
+  }
+  .monitor-shell .project-nav {
+    display: block;
+    min-height: 0;
+    flex: none;
+  }
+  .monitor-shell .project-nav-list {
+    overflow: visible;
+    max-height: none;
+  }
+  .archive-sidebar {
+    max-height: none;
+    overflow: visible;
+  }
 }

@@ -13,7 +13,7 @@
 
 .native-message-block.is-assistant {
   align-items: flex-start;
-  max-width: 760px;
+  max-width: min(100%, var(--conversation-max-width, 780px));
 }
 
 .native-message-block > .native-message {

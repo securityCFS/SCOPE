@@ -1,5 +1,6 @@
 "use client";
 import { SshTerminalPanel } from "@/app/components/ssh-terminal";
+import { LayoutProportionsModal } from "@/components/layout-proportions-modal";
 import { RemoteFilePreviewDrawer } from "@/components/remote-file-preview-drawer";
 import { BridgeConnectionGate, BridgeReconnectNotice } from "@/features/workspace/BridgeConnectionGate";
 import { useWorkbench } from "@/features/command-center/use-workbench";
@@ -22,6 +23,11 @@ import { WorkspaceTopbar } from "@/features/workspace/WorkspaceTopbar";
 import { useWorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { useMobileViewport } from "@/features/workspace/hooks/use-mobile-viewport";
 import { LocaleProvider, type SettingsTab } from "@/lib/i18n";
+import {
+  DEFAULT_LAYOUT_PREFS,
+  layoutCssVars,
+  useLayoutPrefs,
+} from "@/lib/layout-prefs";
 import "katex/dist/katex.min.css";
 import {
   AlertTriangle,
@@ -30,22 +36,11 @@ import {
 } from "lucide-react";
 import {
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-
-const SIDEBAR_WIDTH_KEY = "scope:sidebar-width";
-const DEFAULT_SIDEBAR_WIDTH = 270;
-const MIN_SIDEBAR_WIDTH = 210;
-const MAX_SIDEBAR_WIDTH = 420;
-
-function clampSidebarWidth(width: number): number {
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
-}
 
 export default function Home() {
   return (
@@ -196,58 +191,36 @@ function HomeShell() {
     setMobileHostsOpen,
     toggleHostSidebar,
   });
-  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
   const [sidebarResizing, setSidebarResizing] = useState(false);
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      try {
-        const saved = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
-        if (Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH) {
-          setSidebarWidth(clampSidebarWidth(saved));
-        }
-      } catch {
-        /* ignore unavailable storage */
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
+  const [layoutPrefsOpen, setLayoutPrefsOpen] = useState(false);
   const startSidebarResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0 || hostSidebarCollapsed) return;
       event.preventDefault();
       const startX = event.clientX;
-      const startWidth = sidebarWidth;
-      let latest = startWidth;
+      const startWidth = layoutPrefs.sidebarWidth;
       setSidebarResizing(true);
       const onMove = (moveEvent: PointerEvent) => {
-        latest = clampSidebarWidth(startWidth + (moveEvent.clientX - startX));
-        setSidebarWidth(latest);
+        updateLayoutPrefs({
+          sidebarWidth: startWidth + (moveEvent.clientX - startX),
+        });
       };
       const onEnd = () => {
         setSidebarResizing(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onEnd);
         window.removeEventListener("pointercancel", onEnd);
-        try {
-          window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latest));
-        } catch {
-          /* ignore */
-        }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onEnd);
       window.addEventListener("pointercancel", onEnd);
     },
-    [hostSidebarCollapsed, sidebarWidth],
+    [hostSidebarCollapsed, layoutPrefs.sidebarWidth, updateLayoutPrefs],
   );
   const resetSidebarWidth = useCallback(() => {
-    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
-    try {
-      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
-    } catch {
-      /* ignore */
-    }
-  }, []);
+    updateLayoutPrefs({ sidebarWidth: DEFAULT_LAYOUT_PREFS.sidebarWidth });
+  }, [updateLayoutPrefs]);
   if (bridgeState === "offline" && !workspace.snapshot.generatedAt) {
     return <BridgeConnectionGate theme={uiTheme} copied={copied === "scope"}
       onCopy={() => { void copy("npm run scope", "scope"); }} />;
@@ -257,11 +230,14 @@ function HomeShell() {
     <main
       className={`monitor-shell ${isResizing || sidebarResizing ? "is-resizing" : ""}`}
       data-ui-theme={uiTheme}
+      data-sidebar-nav={layoutPrefs.sidebarNavMode}
+      style={layoutCssVars(layoutPrefs)}
     >
       <WorkspaceTopbar
         {...navigationWorkspace}
         section={section}
         onNavigate={navigate}
+        onOpenLayoutPrefs={() => setLayoutPrefsOpen(true)}
         onOpenSettings={(tab = "general") => {
           setSettingsTab(tab);
           navigate("settings");
@@ -278,7 +254,6 @@ function HomeShell() {
         className={`monitor-columns chat-workspace workbench-mode ${
           hostSidebarCollapsed ? "hosts-collapsed" : ""
         }`}
-        style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
         ref={monitorColumnsRef}
       >
         <HostNavigation
@@ -289,6 +264,7 @@ function HomeShell() {
           projectHost={projectHost}
           section={section}
           onNavigate={navigate}
+          onOpenLayoutPrefs={() => setLayoutPrefsOpen(true)}
         />
         {!hostSidebarCollapsed && (
           <div
@@ -501,6 +477,10 @@ function HomeShell() {
         }}
       />
       <RemoteFilePreviewDrawer />
+      <LayoutProportionsModal
+        open={layoutPrefsOpen}
+        onClose={() => setLayoutPrefsOpen(false)}
+      />
       {actionNotice && (
         <div
           className={`action-toast ${actionNotice.kind}`}

@@ -4,8 +4,9 @@ import { bridgeUrl } from "@/features/workspace/shared";
 import { readJsonResponse } from "@/lib/http-json";
 import type { SettingsTab } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n";
+import { DEFAULT_LAYOUT_PREFS, useLayoutPrefs } from "@/lib/layout-prefs";
 import { LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ManagerChat } from "./ManagerChat";
 import { ResourceOverview } from "./ResourceOverview";
 import { TaskComposer } from "./TaskComposer";
@@ -30,7 +31,30 @@ export function WorkbenchSurface({
   onSettingsTabChange?: (next: SettingsTab) => void;
 }) {
   const { tr } = useLocale();
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
+  const startActivityResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = layoutPrefs.workbenchActivityWidth;
+      const onMove = (moveEvent: PointerEvent) => {
+        updateLayoutPrefs({
+          workbenchActivityWidth: startWidth + (startX - moveEvent.clientX),
+        });
+      };
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [layoutPrefs.workbenchActivityWidth, updateLayoutPrefs],
+  );
   const { state } = client;
   const taskQueueEnabled = state?.features?.taskQueue !== false;
 
@@ -122,7 +146,22 @@ export function WorkbenchSurface({
                 )}
               </div>
               {section === "resources" && (
-                <aside className="workbench-activity">
+                <>
+                  <div
+                    className="workbench-activity-resizer"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={tr("拖动调整任务栏宽度（双击重置）", "Resize task panel (double-click to reset)")}
+                    title={tr("左右拖动调整任务栏宽度（双击重置）", "Drag to resize task panel (double-click to reset)")}
+                    onPointerDown={startActivityResize}
+                    onDoubleClick={() =>
+                      updateLayoutPrefs({
+                        workbenchActivityWidth:
+                          DEFAULT_LAYOUT_PREFS.workbenchActivityWidth,
+                      })
+                    }
+                  />
+                  <aside className="workbench-activity">
                   <TaskQueue
                     {...client}
                     tasks={state.tasks.filter((t) => !t.archivedAt)}
@@ -153,6 +192,7 @@ export function WorkbenchSurface({
                     </p>
                   )}
                 </aside>
+                </>
               )}
             </>
           )}
