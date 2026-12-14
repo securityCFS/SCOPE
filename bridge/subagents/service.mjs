@@ -310,6 +310,7 @@ export class CrossModelSubagentService {
     sendSession,
     readSession,
     loadCodexDialogue = null,
+    listProviderModels = null,
     notifyClients = null,
     maxDepth = MAX_SUBAGENT_DEPTH,
     maxConcurrentPerParent = MAX_CONCURRENT_PER_PARENT,
@@ -330,6 +331,7 @@ export class CrossModelSubagentService {
     this.sendSession = sendSession;
     this.readSession = readSession;
     this.loadCodexDialogue = loadCodexDialogue;
+    this.listProviderModels = listProviderModels;
     this.notifyClients = notifyClients;
     this.maxDepth = maxDepth;
     this.maxConcurrentPerParent = maxConcurrentPerParent;
@@ -690,7 +692,9 @@ export class CrossModelSubagentService {
         : provider === "claude"
           ? "auto"
           : provider === "antigravity"
-            ? "workspace"
+            ? isolation === "worktree"
+              ? "full"
+              : "workspace"
             : "auto");
 
     const wrappedPrompt = buildSubagentPrompt({
@@ -993,6 +997,92 @@ export class CrossModelSubagentService {
     };
   }
 
+  async listModels({ host = LOCAL_HOST, provider = "", agyProfile = "", refresh = false } = {}) {
+    const resolvedHost = String(host || LOCAL_HOST).trim() || LOCAL_HOST;
+    const requestedProvider = String(provider || "").trim().toLowerCase();
+    if (requestedProvider && !VALID_SUBAGENT_PROVIDERS.includes(requestedProvider)) {
+      throw new Error(
+        `不支持的子代理类型：${requestedProvider}（仅支持 codex / claude / antigravity）`,
+      );
+    }
+    const targetProviders = requestedProvider ? [requestedProvider] : [...VALID_SUBAGENT_PROVIDERS];
+    const cleanProfile = String(agyProfile || "").trim().slice(0, 64);
+    const force = Boolean(refresh);
+
+    const normalizeModelList = (prov, raw) => {
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.models) ? raw.models : [];
+      if (prov === "codex") {
+        return list.map((m) => ({
+          id: String(m.model || m.id || "").trim(),
+          label: String(m.displayName || m.label || m.model || m.id || "").trim(),
+          ...(m.isDefault ? { isDefault: true } : {}),
+          ...(m.defaultReasoningEffort ? { defaultEffort: String(m.defaultReasoningEffort) } : {}),
+          efforts: Array.isArray(m.supportedReasoningEfforts)
+            ? m.supportedReasoningEfforts
+            : Array.isArray(m.efforts)
+              ? m.efforts
+              : [],
+        })).filter((m) => m.id);
+      }
+      if (prov === "claude") {
+        return list.map((m) => ({
+          id: String(m.id || "").trim(),
+          label: String(m.label || m.id || "").trim(),
+          ...(m.resolvedModel ? { resolvedModel: String(m.resolvedModel) } : {}),
+          efforts: Array.isArray(m.efforts) ? m.efforts : [],
+          ...(typeof m.supportsAutoMode === "boolean" ? { supportsAutoMode: m.supportsAutoMode } : {}),
+        })).filter((m) => m.id);
+      }
+      return list.map((m) => ({
+        id: String(m.id || "").trim(),
+        label: String(m.label || m.id || "").trim(),
+        efforts: Array.isArray(m.efforts) ? m.efforts : [],
+        ...(m.currentEffort ? { currentEffort: String(m.currentEffort) } : {}),
+        ...(typeof m.supportsPlanMode === "boolean" ? { supportsPlanMode: m.supportsPlanMode } : {}),
+      })).filter((m) => m.id);
+    };
+
+    const entries = await Promise.all(
+      targetProviders.map(async (prov) => {
+        if (typeof this.listProviderModels !== "function") {
+          return [prov, { available: false, models: [], error: "模型目录查询服务未配置" }];
+        }
+        try {
+          const raw = await this.listProviderModels({
+            host: resolvedHost,
+            provider: prov,
+            agyProfile: prov === "antigravity" ? cleanProfile : "",
+            refresh: force,
+          });
+          const models = normalizeModelList(prov, raw);
+          return [
+            prov,
+            {
+              available: true,
+              ...(prov === "antigravity" && cleanProfile ? { agyProfile: cleanProfile } : {}),
+              models,
+            },
+          ];
+        } catch (error) {
+          return [
+            prov,
+            {
+              available: false,
+              ...(prov === "antigravity" && cleanProfile ? { agyProfile: cleanProfile } : {}),
+              models: [],
+              error: error instanceof Error ? error.message : String(error),
+            },
+          ];
+        }
+      }),
+    );
+
+    return {
+      host: resolvedHost,
+      providers: Object.fromEntries(entries),
+    };
+  }
+
   async list(filter = {}) {
     const matched = await this.reconcileAll(filter);
     return matched
@@ -1121,6 +1211,28 @@ export class CrossModelSubagentService {
               /* ignore */
             }
           }
+          const pendingSummary = (rec.waitingPermissions || []).slice(0, 6).map((p) => ({
+            requestId: String(p.id || p.requestId || ""),
+            tool: String(p.tool || p.toolName || p.kind || "permission"),
+            description: clip(
+              p.description ||
+                (typeof p.input === "string"
+                  ? p.input
+                  : p.input
+                    ? JSON.stringify(p.input)
+                    : ""),
+              600,
+            ),
+            ...(Array.isArray(p.options) && p.options.length
+              ? {
+                  options: p.options.map((o) => ({
+                    optionId: String(o.optionId || o.id || ""),
+                    label: String(o.name || o.label || o.value || o.optionId || ""),
+                    kind: String(o.kind || o.tone || ""),
+                  })),
+                }
+              : {}),
+          }));
           results.push({
             subagentId: rec.id,
             childSessionId: rec.childSessionId || "",
@@ -1131,6 +1243,7 @@ export class CrossModelSubagentService {
             isolation: rec.isolation,
             branch: rec.branch,
             waitingPermissionsCount: (rec.waitingPermissions || []).length,
+            ...(pendingSummary.length ? { waitingPermissions: pendingSummary } : {}),
             summary: rec.resultSummary || (rec.error ? `错误：${rec.error}` : rec.lastAction || ""),
             error: rec.error || "",
             ...(diffStat ? { diffStat } : {}),
@@ -1172,16 +1285,64 @@ export class CrossModelSubagentService {
     return { ok: true, subagentId: rec.id, deliveryMode: res.deliveryMode || deliveryMode, status: rec.status };
   }
 
-  async approvePermission(subagentId, { requestId, decision, optionId, answers, content } = {}) {
+  async approvePermission(
+    subagentId,
+    {
+      requestId,
+      decision,
+      optionId,
+      answers,
+      content,
+      callerParentSessionId = "",
+      callerParentKey = "",
+    } = {},
+  ) {
     const rec = this.records.get(subagentId);
     if (!rec) throw Object.assign(new Error(`未找到子代理：${subagentId}`), { statusCode: 404 });
+    // Enforce parent ownership when an MCP parent agent exercises delegated approval authority
+    if (
+      (callerParentSessionId || callerParentKey) &&
+      (rec.parentSessionId || rec.parentKey) &&
+      !this.#matchesParent(rec, {
+        parentSessionId: callerParentSessionId,
+        parentKey: callerParentKey,
+      })
+    ) {
+      throw Object.assign(
+        new Error("仅允许由创建该子代理的父会话或用户在界面中审批权限"),
+        { statusCode: 403 },
+      );
+    }
     if (rec.provider === "claude" || rec.provider === "antigravity") {
+      let resolvedOptionId = optionId;
+      if (rec.provider === "antigravity" && resolvedOptionId === undefined) {
+        const cli = rec.childKey ? this.cliConversations?.sessions?.get(rec.childKey) : null;
+        const permList =
+          (Array.isArray(cli?.permissions) && cli.permissions.length ? cli.permissions : rec.waitingPermissions) ||
+          [];
+        const matchedPerm = permList.find(
+          (p) => String(p?.id || p?.requestId || "") === String(requestId || ""),
+        );
+        const opts = Array.isArray(matchedPerm?.options) ? matchedPerm.options : [];
+        if (opts.length > 0) {
+          const picked =
+            decision === "allow"
+              ? opts.find((o) => /^allow_once$/i.test(String(o?.kind || ""))) ||
+                opts.find((o) => /allow/i.test(String(o?.kind || o?.optionId || ""))) ||
+                opts[0]
+              : opts.find((o) => /^reject_once$/i.test(String(o?.kind || ""))) ||
+                opts.find((o) => /reject|deny/i.test(String(o?.kind || o?.optionId || "")));
+          if (picked?.optionId) {
+            resolvedOptionId = String(picked.optionId);
+          }
+        }
+      }
       await this.cliConversations.control({
         key: rec.childKey,
         action: "permission",
         requestId,
         decision,
-        ...(optionId !== undefined ? { optionId } : {}),
+        ...(resolvedOptionId !== undefined ? { optionId: resolvedOptionId } : {}),
         ...(answers ? { answers } : {}),
         ...(content !== undefined ? { content } : {}),
       });

@@ -2,18 +2,24 @@ export function subagentRoutes(
   service,
   { readJsonBody, jsonResponse, trustedOrigins = new Set(), mcpServerPath = "" } = {},
 ) {
-  function isAuthorized(request) {
+  function isAuthorized(request, pathname) {
     const origin = request.headers.origin;
+    const tokenHeader = request.headers["x-scope-subagent-token"];
+    if (origin && !trustedOrigins.has(origin)) return false;
+    if (tokenHeader !== undefined && !service.verifyToken(tokenHeader)) return false;
     if (origin && trustedOrigins.has(origin)) return true;
-    if (service.verifyToken(request.headers["x-scope-subagent-token"])) return true;
-    // Allow read-only local GETs from same-loopback tooling/browser without Origin
-    if (["GET", "HEAD"].includes(request.method || "") && !origin) return true;
-    return false;
+    if (service.verifyToken(tokenHeader)) return true;
+    // Allow read-only local GET/HEAD and gateway-authenticated loopback UI control POSTs
+    // (private-gateway validates session cookie + CSRF, then strips browser Origin before proxying to 127.0.0.1:4815).
+    // Keep POST /api/subagents/spawn strictly requiring a trusted browser Origin or the 0600 local token.
+    if (["GET", "HEAD"].includes(request.method || "")) return true;
+    if (pathname === "/api/subagents/spawn") return false;
+    return !origin;
   }
 
   return async (request, response, url) => {
     if (!url.pathname.startsWith("/api/subagents")) return false;
-    if (!isAuthorized(request)) {
+    if (!isAuthorized(request, url.pathname)) {
       jsonResponse(response, 403, { error: "未授权的 Subagent 控制请求（缺少有效凭证）" });
       return true;
     }
@@ -36,6 +42,19 @@ export function subagentRoutes(
           maxDepth: service.maxDepth,
           maxConcurrentPerParent: service.maxConcurrentPerParent,
         });
+        return true;
+      }
+      if (url.pathname === "/api/subagents/models" && request.method === "GET") {
+        response.setHeader("Cache-Control", "no-store");
+        const catalog = await service.listModels({
+          host: url.searchParams.get("host") || "",
+          provider: url.searchParams.get("provider") || "",
+          agyProfile: url.searchParams.get("agyProfile") || "",
+          refresh:
+            url.searchParams.get("refresh") === "1" ||
+            url.searchParams.get("refresh") === "true",
+        });
+        jsonResponse(response, 200, catalog);
         return true;
       }
       if (url.pathname === "/api/subagents/spawn" && request.method === "POST") {

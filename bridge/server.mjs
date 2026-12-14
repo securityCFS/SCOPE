@@ -3399,6 +3399,26 @@ const subagentService = await new CrossModelSubagentService({
   sendSession: pluginHostServices.sendSession,
   readSession: pluginHostServices.readSession,
   notifyClients,
+  listProviderModels: async ({ host, provider, agyProfile = "", refresh = false }) => {
+    if (provider === "codex") {
+      const hostObj = snapshot.hosts.find((candidate) => candidate.alias === host);
+      if (!hostObj?.reachable) {
+        throw new Error(`主机 ${host} 当前不可连接，无法查询 Codex 模型目录`);
+      }
+      const catalog = await readInstalledModels(hostObj, Boolean(refresh), "active");
+      return catalog?.models || [];
+    }
+    if (provider === "claude" || provider === "antigravity") {
+      const effectiveProfile =
+        provider === "antigravity"
+          ? agyProfile || hostRuntimeConfig(host).defaultAgyProfile || ""
+          : "";
+      return nativeModels.list(host, provider, Boolean(refresh), {
+        agyProfile: effectiveProfile,
+      });
+    }
+    throw new Error(`不支持的子代理类型：${provider}`);
+  },
   loadCodexDialogue: async (host, sessionId) => {
     if (host === LOCAL_HOST) {
       return localDialogue({ host, sessionId, limit: 40 });
