@@ -53,6 +53,7 @@ export function buildSubagentInstructionBlock(client = "generic") {
     peerLine,
     "",
     "### Available MCP Tools",
+    "- `subagent_models(provider?, agyProfile?, host?, refresh?)`: Query exact available model IDs and supported reasoning `effort` levels for `codex`, `claude`, and `antigravity` on this host before choosing a non-default `model` or `effort`.",
     "- `subagent_spawn(provider, role, prompt, isolation=\"readonly\"|\"worktree\"|\"shared\", model?, effort?, agyProfile?, host?, cwd?)`: Non-blocking launch; returns `subagentId` immediately so you can fan out multiple specialists in parallel.",
     "- `subagent_wait(subagentIds, waitMode=\"all\"|\"any\", timeoutSec=180)`: Waits until subagents settle (or pause for human permission approval) and returns concise summaries plus worktree diff stats.",
     "- `subagent_status(subagentId)`: Non-blocking progress check.",

@@ -17,6 +17,35 @@ const DEFAULT_BRIDGE_URL = (process.env.SCOPE_BRIDGE_URL || "http://127.0.0.1:48
 
 export const MCP_TOOLS = [
   {
+    name: "subagent_models",
+    description:
+      "List exact available model IDs and supported reasoning effort levels for cross-model subagents ('codex', 'claude', 'antigravity') on the target SCOPE host. " +
+      "Call this before subagent_spawn whenever you want to select a specific non-default model or reasoning effort level.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["codex", "claude", "antigravity"],
+          description: "Optional provider filter; omit to inspect all three providers in parallel.",
+        },
+        agyProfile: {
+          type: "string",
+          description: "Optional Antigravity profile name (e.g. 'acc2') when inspecting Antigravity models.",
+        },
+        host: {
+          type: "string",
+          description: "Target SCOPE host alias (defaults to current parent host '@local').",
+        },
+        refresh: {
+          type: "boolean",
+          default: false,
+          description: "Force a fresh CLI capability probe instead of reading SCOPE Bridge's cached catalog.",
+        },
+      },
+    },
+  },
+  {
     name: "subagent_spawn",
     description:
       "Spawn an isolated cross-model subagent (Codex/GPT, Claude Code, or Antigravity/Gemini) managed by SCOPE. " +
@@ -48,12 +77,14 @@ export const MCP_TOOLS = [
         },
         model: {
           type: "string",
-          description: "Optional model identifier for the chosen provider (omit for provider default).",
+          description:
+            "Optional model identifier for the chosen provider (omit for provider default; call subagent_models first to discover exact model IDs on this host).",
         },
         effort: {
           type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "Optional reasoning effort level.",
+          enum: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          description:
+            "Optional reasoning effort level supported by the chosen model (call subagent_models to check exact supported levels; for Antigravity, specify model alongside effort).",
         },
         agyProfile: {
           type: "string",
@@ -264,6 +295,14 @@ export function createMcpHandler({
 
   async function callTool(name, args = {}) {
     const ctx = resolveParentContext(env, cwdFallback());
+    if (name === "subagent_models") {
+      const qs = new URLSearchParams();
+      qs.set("host", String(args.host || ctx.parentHost || "@local"));
+      if (args.provider) qs.set("provider", String(args.provider));
+      if (args.agyProfile) qs.set("agyProfile", String(args.agyProfile));
+      if (args.refresh) qs.set("refresh", "1");
+      return bridgeApi("GET", `/api/subagents/models?${qs.toString()}`);
+    }
     if (name === "subagent_spawn") {
       const data = await bridgeApi("POST", "/api/subagents/spawn", {
         host: args.host || ctx.parentHost,

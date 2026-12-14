@@ -319,6 +319,35 @@ test("MCP stdio JSON-RPC handler enforces auth token, resolves profile-isolated 
     }),
     sendSession: async () => ({ ok: true, deliveryMode: "queue" }),
     readSession: async () => ({ status: "completed", lastAssistantText: "MCP subagent result" }),
+    listProviderModels: async ({ provider, agyProfile }) => {
+      if (provider === "codex") {
+        return [
+          {
+            id: "gpt-6.3-astra",
+            model: "gpt-6.3-astra",
+            displayName: "GPT-6.3 Astra",
+            isDefault: true,
+            defaultReasoningEffort: "medium",
+            supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          },
+        ];
+      }
+      if (provider === "claude") {
+        return [
+          {
+            id: "opus",
+            label: "Opus",
+            resolvedModel: "claude-opus-4-6",
+            efforts: ["low", "medium", "high", "max"],
+            supportsAutoMode: true,
+          },
+        ];
+      }
+      if (provider === "antigravity" && agyProfile === "acc2") {
+        return [{ id: "gemini-3.1-pro-high", label: "Gemini 3.1 Pro", efforts: ["low", "high"], supportsPlanMode: true }];
+      }
+      throw new Error("default agy offline");
+    },
   }).load();
 
   const route = subagentRoutes(service, {
@@ -386,6 +415,87 @@ test("MCP stdio JSON-RPC handler enforces auth token, resolves profile-isolated 
   });
   assert.equal(Boolean(statusRes.result.isError), false);
   assert.equal(JSON.parse(statusRes.result.content[0].text).subagent.id, sub.id);
+
+  // subagent_models queries all 3 providers with partial-failure isolation
+  const allModelsRes = await mcp({
+    jsonrpc: "2.0",
+    id: 5,
+    method: "tools/call",
+    params: { name: "subagent_models", arguments: {} },
+  });
+  assert.equal(Boolean(allModelsRes.result.isError), false);
+  const allModels = JSON.parse(allModelsRes.result.content[0].text);
+  assert.equal(allModels.providers.codex.available, true);
+  assert.deepEqual(allModels.providers.codex.models[0].efforts, ["low", "medium", "high", "xhigh"]);
+  assert.equal(allModels.providers.claude.available, true);
+  assert.equal(allModels.providers.claude.models[0].resolvedModel, "claude-opus-4-6");
+  assert.equal(allModels.providers.antigravity.available, false);
+  assert.match(allModels.providers.antigravity.error, /offline/);
+
+  // subagent_models with provider + agyProfile targets specific profile
+  const agyModelsRes = await mcp({
+    jsonrpc: "2.0",
+    id: 6,
+    method: "tools/call",
+    params: { name: "subagent_models", arguments: { provider: "antigravity", agyProfile: "acc2" } },
+  });
+  assert.equal(Boolean(agyModelsRes.result.isError), false);
+  const agyModels = JSON.parse(agyModelsRes.result.content[0].text);
+  assert.equal(agyModels.providers.antigravity.available, true);
+  assert.equal(agyModels.providers.antigravity.agyProfile, "acc2");
+  assert.equal(agyModels.providers.antigravity.models[0].id, "gemini-3.1-pro-high");
+
+  // Gateway-proxied loopback permission POST (origin stripped by private-gateway) is accepted,
+  // while cross-origin POST is rejected (403) and Antigravity ACP auto-resolves optionId.
+  const evilPerm = await fetch(`${bridgeUrl}/api/subagents/${encodeURIComponent(sub.id)}/permission`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+    body: JSON.stringify({ requestId: "1", decision: "allow" }),
+  });
+  assert.equal(evilPerm.status, 403);
+
+  const agyControls = [];
+  service.cliConversations.control = async (body) => {
+    agyControls.push(body);
+    return { status: "queued" };
+  };
+  const agySub = await service.spawn({
+    host: "@local",
+    provider: "antigravity",
+    role: "AGY Reviewer",
+    prompt: "Check file",
+    isolation: "readonly",
+    cwd: "/home/dev/repo",
+    parentProvider: "claude",
+    parentSessionId: "claude-root-1",
+  });
+  service.cliConversations.sessions.set(agySub.childKey, {
+    key: agySub.childKey,
+    provider: "antigravity",
+    host: "@local",
+    status: "waiting_permission",
+    permissions: [
+      {
+        id: "1",
+        kind: "acp-permission",
+        tool: "File docs/harness/tools.md",
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    ],
+    turns: [],
+  });
+  const gatewayPerm = await fetch(`${bridgeUrl}/api/subagents/${encodeURIComponent(agySub.id)}/permission`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requestId: "1", decision: "allow" }),
+  });
+  assert.equal(gatewayPerm.status, 200);
+  assert.equal(agyControls.length, 1);
+  assert.equal(agyControls[0].optionId, "allow");
+  assert.equal(agyControls[0].decision, "allow");
 });
 
 test("probe.py stamps subagentOf from host markers and worktree paths, and mergeCatalogEntries preserves it", async (t) => {
