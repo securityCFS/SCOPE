@@ -9,6 +9,11 @@ import test from "node:test";
 import { jsonResponse, readJsonBody, requestHandler } from "../bridge/http.mjs";
 import { pythonExecutable } from "../bridge/local/python-probe.mjs";
 import {
+  SCOPE_SUBAGENT_PROMPT_BEGIN,
+  SCOPE_SUBAGENT_PROMPT_END,
+  syncSubagentInstructions,
+} from "../bridge/mcp/install-subagent-mcp.mjs";
+import {
   createMcpHandler,
   MCP_TOOLS,
   resolveParentContext,
@@ -560,4 +565,54 @@ test("Codex subagent detects live appServerManager pendingRequests, approves inl
   assert.equal(waitedDone.completed, true);
   assert.equal(waitedDone.results[0].status, "completed");
   assert.equal(waitedDone.results[0].summary, "SCOPE_CROSS_MODEL_OK");
+});
+
+test("syncSubagentInstructions idempotently writes and removes provider-specific instructions across CLAUDE.md, AGENTS.md, and GEMINI.md profiles", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-md-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const claudeMd = path.join(home, ".claude", "CLAUDE.md");
+  const codexMd = path.join(home, ".codex", "AGENTS.md");
+  const geminiMd = path.join(home, ".gemini", "config", "GEMINI.md");
+  const acc2GeminiMd = path.join(home, ".agy-profiles", "acc2", ".gemini", "config", "GEMINI.md");
+
+  await mkdir(path.dirname(claudeMd), { recursive: true });
+  await mkdir(path.dirname(codexMd), { recursive: true });
+  await mkdir(path.dirname(geminiMd), { recursive: true });
+  await mkdir(path.dirname(acc2GeminiMd), { recursive: true });
+  await writeFile(claudeMd, "# Existing Claude Rules\nKeep me.\n", "utf8");
+  await writeFile(codexMd, "# Existing Codex Rules\nKeep me.\n", "utf8");
+  await writeFile(geminiMd, "# Existing Gemini Rules\nKeep me.\n", "utf8");
+
+  const first = syncSubagentInstructions({ homeDir: home, mode: "install" });
+  assert.equal(first.length, 4);
+  assert.ok(first.every((r) => r.ok && r.configured && r.action === "added"));
+
+  const claudeText = await readFile(claudeMd, "utf8");
+  const codexText = await readFile(codexMd, "utf8");
+  const geminiText = await readFile(geminiMd, "utf8");
+  const acc2Text = await readFile(acc2GeminiMd, "utf8");
+
+  assert.ok(claudeText.includes("# Existing Claude Rules"));
+  assert.ok(claudeText.includes("As **Claude Code**"));
+  assert.ok(codexText.includes("As **Codex / GPT**"));
+  assert.ok(geminiText.includes("As **Antigravity / Gemini**"));
+  assert.ok(acc2Text.includes("As **Antigravity / Gemini**"));
+
+  // Idempotent re-install must not duplicate markers
+  const second = syncSubagentInstructions({ homeDir: home, mode: "install" });
+  assert.ok(second.every((r) => r.action === "updated"));
+  const claudeAfterSecond = await readFile(claudeMd, "utf8");
+  assert.equal(claudeAfterSecond.split(SCOPE_SUBAGENT_PROMPT_BEGIN).length - 1, 1);
+
+  const status = syncSubagentInstructions({ homeDir: home, mode: "status" });
+  assert.ok(status.every((r) => r.configured === true));
+
+  // Uninstall cleanly removes only the marked block while preserving user text
+  const removed = syncSubagentInstructions({ homeDir: home, mode: "uninstall" });
+  assert.ok(removed.every((r) => r.removed === true));
+  const claudeCleaned = await readFile(claudeMd, "utf8");
+  assert.ok(claudeCleaned.includes("# Existing Claude Rules"));
+  assert.ok(!claudeCleaned.includes(SCOPE_SUBAGENT_PROMPT_BEGIN));
+  assert.ok(!claudeCleaned.includes(SCOPE_SUBAGENT_PROMPT_END));
 });

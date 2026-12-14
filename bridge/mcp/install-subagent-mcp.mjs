@@ -1,23 +1,208 @@
 #!/usr/bin/env node
 /**
- * Idempotently register/unregister `scope-subagent` MCP server across
- * Antigravity (default + all ~/.agy-profiles/*), Claude Code, and Codex CLI.
+ * Idempotently register/unregister `scope-subagent` MCP server and its
+ * cross-model subagent empowerment instructions across Antigravity
+ * (default + all ~/.agy-profiles/*), Claude Code, and Codex CLI.
  *
  * Usage:
  *   node bridge/mcp/install-subagent-mcp.mjs --install
  *   node bridge/mcp/install-subagent-mcp.mjs --uninstall
  *   node bridge/mcp/install-subagent-mcp.mjs --status
+ *   node bridge/mcp/install-subagent-mcp.mjs --prompts-only
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  removeMarkedBlock,
+  upsertMarkedBlock,
+} from "../remote-bootstrap/scope-protocol.mjs";
 
 const SERVER_NAME = "scope-subagent";
+export const SCOPE_SUBAGENT_PROMPT_BEGIN = "<!-- SCOPE_CROSS_MODEL_SUBAGENTS_BEGIN -->";
+export const SCOPE_SUBAGENT_PROMPT_END = "<!-- SCOPE_CROSS_MODEL_SUBAGENTS_END -->";
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const serverPath = path.resolve(scriptDir, "subagent-server.mjs");
 const nodeBin = process.execPath;
+
+export function buildSubagentInstructionBlock(client = "generic") {
+  const peerLine =
+    client === "claude"
+      ? "As **Claude Code**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Codex / GPT** (`provider=\"codex\"`), **Antigravity / Gemini** (`provider=\"antigravity\"`), or isolated **Claude Code** workers (`provider=\"claude\"`)."
+      : client === "codex"
+        ? "As **Codex / GPT**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Claude Code** (`provider=\"claude\"`), **Antigravity / Gemini** (`provider=\"antigravity\"`), or isolated **Codex** workers (`provider=\"codex\"`)."
+        : client === "antigravity"
+          ? "As **Antigravity / Gemini**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Codex / GPT** (`provider=\"codex\"`), **Claude Code** (`provider=\"claude\"`), or isolated **Antigravity** workers (`provider=\"antigravity\"`, optional `agyProfile`)."
+          : "SCOPE empowers you to spawn and coordinate cross-model subagents (`codex`, `claude`, `antigravity`) via the `scope-subagent` MCP server.";
+
+  return [
+    SCOPE_SUBAGENT_PROMPT_BEGIN,
+    "## SCOPE Cross-Model Subagent Orchestration (`scope-subagent` MCP)",
+    "",
+    peerLine,
+    "",
+    "### Available MCP Tools",
+    "- `subagent_spawn(provider, role, prompt, isolation=\"readonly\"|\"worktree\"|\"shared\", model?, effort?, agyProfile?, host?, cwd?)`: Non-blocking launch; returns `subagentId` immediately so you can fan out multiple specialists in parallel.",
+    "- `subagent_wait(subagentIds, waitMode=\"all\"|\"any\", timeoutSec=180)`: Waits until subagents settle (or pause for human permission approval) and returns concise summaries plus worktree diff stats.",
+    "- `subagent_status(subagentId)`: Non-blocking progress check.",
+    "- `subagent_message(subagentId, message, mode=\"queue\"|\"steer\")`: Send a follow-up question or live mid-turn steering instruction.",
+    "- `subagent_diff(subagentId, action=\"stat\"|\"patch\"|\"apply\"|\"discard\", cleanupWorktree?)`: Inspect, cleanly merge, or discard changes produced by an isolated `worktree` subagent.",
+    "- `subagent_cancel(subagentId, cleanupWorktree?)`: Stop a running subagent and optionally clean up its worktree.",
+    "",
+    "### Isolation & Usage Rules",
+    "1. **Default to `isolation=\"readonly\"`** for audits, code reviews, second opinions, debugging hypotheses, and research (zero disk clutter).",
+    "2. **Use `isolation=\"worktree\"`** whenever a subagent needs to edit code inside a Git repo: SCOPE creates an off-repo Git worktree under `~/.local/state/scope/subagent-worktrees/` so the main project directory stays clean. Review via `subagent_diff(action=\"stat\"|\"patch\")`, then merge (`action=\"apply\", cleanupWorktree=true`) or discard (`action=\"discard\"`). Avoid `isolation=\"shared\"` unless explicitly necessary.",
+    "3. **When to delegate**: Use cross-model subagents when the user asks to invoke/consult another model, for independent cross-model verification/review, or to parallelize distinct specialist workstreams. Do not spawn cross-model subagents for trivial single-step reads.",
+    "4. **Visibility & Guardrails**: Child sessions are automatically hidden from SCOPE's main sidebar and nested into the parent conversation's inline subagent cards and Subagent Drawer. Guardrails enforce max nesting depth `2` and max `4` concurrent cross-model subagents per parent session.",
+    SCOPE_SUBAGENT_PROMPT_END,
+  ].join("\n");
+}
+
+function canonicalTarget(filePath) {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    try {
+      return path.join(realpathSync(path.dirname(filePath)), path.basename(filePath));
+    } catch {
+      return path.resolve(filePath);
+    }
+  }
+}
+
+export function discoverInstructionTargets(homeDir = os.homedir()) {
+  const targets = [
+    { target: "codex (AGENTS.md)", client: "codex", file: path.join(homeDir, ".codex", "AGENTS.md") },
+    { target: "claude (CLAUDE.md)", client: "claude", file: path.join(homeDir, ".claude", "CLAUDE.md") },
+    {
+      target: "antigravity (default GEMINI.md)",
+      client: "antigravity",
+      file: path.join(homeDir, ".gemini", "config", "GEMINI.md"),
+    },
+  ];
+
+  const legacyGemini = path.join(homeDir, ".gemini", "GEMINI.md");
+  try {
+    if (existsSync(legacyGemini) && !lstatSync(legacyGemini).isSymbolicLink()) {
+      targets.push({
+        target: "antigravity (legacy GEMINI.md)",
+        client: "antigravity",
+        file: legacyGemini,
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const agyProfilesDir = path.join(homeDir, ".agy-profiles");
+  if (existsSync(agyProfilesDir)) {
+    for (const entry of readdirSync(agyProfilesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (!/^[a-zA-Z0-9._-]{1,64}$/.test(entry.name)) continue;
+      targets.push({
+        target: `antigravity (${entry.name} GEMINI.md)`,
+        client: "antigravity",
+        file: path.join(agyProfilesDir, entry.name, ".gemini", "config", "GEMINI.md"),
+      });
+    }
+  }
+
+  const codexProfilesDir = path.join(homeDir, ".codex", "scope-auth-profiles");
+  if (existsSync(codexProfilesDir)) {
+    for (const entry of readdirSync(codexProfilesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      for (const sub of ["home", "scope-home"]) {
+        const subDir = path.join(codexProfilesDir, entry.name, sub);
+        if (existsSync(path.join(subDir, "config.toml"))) {
+          targets.push({
+            target: `codex (${entry.name}/${sub} AGENTS.md)`,
+            client: "codex",
+            file: path.join(subDir, "AGENTS.md"),
+          });
+        }
+      }
+    }
+  }
+
+  const seen = new Set();
+  return targets.filter((item) => {
+    const key = canonicalTarget(item.file);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "install" } = {}) {
+  const targets = discoverInstructionTargets(homeDir);
+  const results = [];
+
+  for (const item of targets) {
+    const exists = existsSync(item.file);
+    const current = exists ? readFileSync(item.file, "utf8") : "";
+    const hasBlock =
+      current.includes(SCOPE_SUBAGENT_PROMPT_BEGIN) &&
+      current.includes(SCOPE_SUBAGENT_PROMPT_END);
+
+    if (mode === "status") {
+      results.push({
+        target: item.target,
+        path: item.file,
+        ok: true,
+        configured: hasBlock,
+      });
+      continue;
+    }
+
+    if (mode === "uninstall") {
+      if (exists && hasBlock) {
+        const cleaned = removeMarkedBlock(
+          current,
+          SCOPE_SUBAGENT_PROMPT_BEGIN,
+          SCOPE_SUBAGENT_PROMPT_END,
+        );
+        writeFileSync(item.file, cleaned, "utf8");
+      }
+      results.push({
+        target: item.target,
+        path: item.file,
+        ok: true,
+        removed: Boolean(exists && hasBlock),
+      });
+      continue;
+    }
+
+    mkdirSync(path.dirname(item.file), { recursive: true, mode: 0o700 });
+    const block = buildSubagentInstructionBlock(item.client);
+    const updated = upsertMarkedBlock(
+      current,
+      SCOPE_SUBAGENT_PROMPT_BEGIN,
+      SCOPE_SUBAGENT_PROMPT_END,
+      block,
+    );
+    writeFileSync(item.file, updated, "utf8");
+    results.push({
+      target: item.target,
+      path: item.file,
+      ok: true,
+      configured: true,
+      action: hasBlock ? "updated" : "added",
+    });
+  }
+
+  return results;
+}
 
 function run(cmd, args, env = process.env) {
   const res = spawnSync(cmd, args, {
@@ -65,96 +250,113 @@ function main() {
     : process.argv.includes("--status")
       ? "status"
       : "install";
+  const promptsOnly = process.argv.includes("--prompts-only");
+  const mcpOnly = process.argv.includes("--mcp-only");
 
   const results = [];
 
-  // 1. Antigravity (default + isolated profiles)
-  for (const profile of agyProfileHomes()) {
-    const label = `antigravity (${profile.name})`;
-    if (mode === "status") {
-      const r = run("agy", ["mcp", "list"], profile.env);
-      results.push({
-        target: label,
-        ok: r.ok,
-        configured: r.stdout.includes(SERVER_NAME),
-        detail: r.missing ? "agy not installed" : r.stdout || r.stderr,
-      });
-    } else if (mode === "uninstall") {
-      const r = run("agy", ["mcp", "remove", SERVER_NAME], profile.env);
-      results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-    } else {
-      const r = run(
-        "agy",
-        ["mcp", "add", "--env", `SCOPE_REAL_HOME=${os.homedir()}`, SERVER_NAME, nodeBin, serverPath],
-        profile.env,
-      );
-      results.push({ target: label, ok: r.ok, detail: r.missing ? "agy not installed" : r.stdout || r.stderr });
+  if (!promptsOnly) {
+    // 1. Antigravity (default + isolated profiles)
+    for (const profile of agyProfileHomes()) {
+      const label = `antigravity (${profile.name})`;
+      if (mode === "status") {
+        const r = run("agy", ["mcp", "list"], profile.env);
+        results.push({
+          target: label,
+          ok: r.ok,
+          configured: r.stdout.includes(SERVER_NAME),
+          detail: r.missing ? "agy not installed" : r.stdout || r.stderr,
+        });
+      } else if (mode === "uninstall") {
+        const r = run("agy", ["mcp", "remove", SERVER_NAME], profile.env);
+        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
+      } else {
+        const r = run(
+          "agy",
+          ["mcp", "add", "--env", `SCOPE_REAL_HOME=${os.homedir()}`, SERVER_NAME, nodeBin, serverPath],
+          profile.env,
+        );
+        results.push({ target: label, ok: r.ok, detail: r.missing ? "agy not installed" : r.stdout || r.stderr });
+      }
+    }
+
+    // 2. Claude Code (user scope)
+    {
+      const label = "claude (user)";
+      if (mode === "status") {
+        const r = run("claude", ["mcp", "get", SERVER_NAME]);
+        results.push({
+          target: label,
+          ok: r.ok,
+          configured: r.ok,
+          detail: r.missing ? "claude not installed" : r.stdout || r.stderr,
+        });
+      } else if (mode === "uninstall") {
+        const r = run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
+        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
+      } else {
+        run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
+        const r = run("claude", [
+          "mcp",
+          "add",
+          "-s",
+          "user",
+          SERVER_NAME,
+          "-e",
+          `SCOPE_REAL_HOME=${os.homedir()}`,
+          "--",
+          nodeBin,
+          serverPath,
+        ]);
+        results.push({ target: label, ok: r.ok, detail: r.missing ? "claude not installed" : r.stdout || r.stderr });
+      }
+    }
+
+    // 3. Codex CLI
+    {
+      const label = "codex";
+      if (mode === "status") {
+        const r = run("codex", ["mcp", "get", SERVER_NAME]);
+        results.push({
+          target: label,
+          ok: r.ok,
+          configured: r.ok,
+          detail: r.missing ? "codex not installed" : r.stdout || r.stderr,
+        });
+      } else if (mode === "uninstall") {
+        const r = run("codex", ["mcp", "remove", SERVER_NAME]);
+        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
+      } else {
+        run("codex", ["mcp", "remove", SERVER_NAME]);
+        const r = run("codex", [
+          "mcp",
+          "add",
+          SERVER_NAME,
+          "--env",
+          `SCOPE_REAL_HOME=${os.homedir()}`,
+          "--",
+          nodeBin,
+          serverPath,
+        ]);
+        results.push({ target: label, ok: r.ok, detail: r.missing ? "codex not installed" : r.stdout || r.stderr });
+      }
     }
   }
 
-  // 2. Claude Code (user scope)
-  {
-    const label = "claude (user)";
-    if (mode === "status") {
-      const r = run("claude", ["mcp", "get", SERVER_NAME]);
-      results.push({
-        target: label,
-        ok: r.ok,
-        configured: r.ok,
-        detail: r.missing ? "claude not installed" : r.stdout || r.stderr,
-      });
-    } else if (mode === "uninstall") {
-      const r = run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
-      results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-    } else {
-      run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
-      const r = run("claude", [
-        "mcp",
-        "add",
-        "-s",
-        "user",
-        SERVER_NAME,
-        "-e",
-        `SCOPE_REAL_HOME=${os.homedir()}`,
-        "--",
-        nodeBin,
-        serverPath,
-      ]);
-      results.push({ target: label, ok: r.ok, detail: r.missing ? "claude not installed" : r.stdout || r.stderr });
-    }
-  }
+  const instructions = mcpOnly ? [] : syncSubagentInstructions({ mode });
 
-  // 3. Codex CLI
-  {
-    const label = "codex";
-    if (mode === "status") {
-      const r = run("codex", ["mcp", "get", SERVER_NAME]);
-      results.push({
-        target: label,
-        ok: r.ok,
-        configured: r.ok,
-        detail: r.missing ? "codex not installed" : r.stdout || r.stderr,
-      });
-    } else if (mode === "uninstall") {
-      const r = run("codex", ["mcp", "remove", SERVER_NAME]);
-      results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-    } else {
-      run("codex", ["mcp", "remove", SERVER_NAME]);
-      const r = run("codex", [
-        "mcp",
-        "add",
-        SERVER_NAME,
-        "--env",
-        `SCOPE_REAL_HOME=${os.homedir()}`,
-        "--",
-        nodeBin,
-        serverPath,
-      ]);
-      results.push({ target: label, ok: r.ok, detail: r.missing ? "codex not installed" : r.stdout || r.stderr });
-    }
-  }
-
-  console.log(JSON.stringify({ mode, serverName: SERVER_NAME, serverPath, results }, null, 2));
+  console.log(
+    JSON.stringify(
+      { mode, serverName: SERVER_NAME, serverPath, results, instructions },
+      null,
+      2,
+    ),
+  );
 }
 
-main();
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+) {
+  main();
+}
