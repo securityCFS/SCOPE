@@ -520,8 +520,8 @@ test("Codex subagent detects live appServerManager pendingRequests, approves inl
     async loadCodexDialogue() {
       return {
         events: [
-          { role: "user", text: "Read verified.txt" },
-          { role: "assistant", text: "SCOPE_CROSS_MODEL_OK" },
+          { kind: "user", text: "Read verified.txt" },
+          { kind: "assistant", text: "SCOPE_CROSS_MODEL_OK" },
         ],
       };
     },

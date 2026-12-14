@@ -902,7 +902,12 @@ export class CrossModelSubagentService {
             const dlg = await this.loadCodexDialogue(rec.host, rec.childSessionId);
             const lastAssistant = [...(dlg?.events || [])]
               .reverse()
-              .find((ev) => ev?.role === "assistant" && typeof ev.text === "string" && ev.text.trim());
+              .find(
+                (ev) =>
+                  (ev?.role === "assistant" || ev?.kind === "assistant") &&
+                  typeof ev.text === "string" &&
+                  ev.text.trim(),
+              );
             if (lastAssistant?.text) {
               rec.resultSummary = clip(lastAssistant.text, MAX_SUMMARY_CHARS);
             }
