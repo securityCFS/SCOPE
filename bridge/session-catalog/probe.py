@@ -252,6 +252,45 @@ def _scope_active_run_status(raw_status, waiting_perms=0):
         return status
     return "running"
 
+def detect_scope_subagent_markers():
+    """Read cross-model subagent lineage markers stored in ~/.local/state/scope/subagents/."""
+    markers = {}
+    sub_dir = Path.home() / ".local" / "state" / "scope" / "subagents"
+    if not sub_dir.is_dir():
+        return markers
+    try:
+        files = list(sub_dir.glob("*.json"))
+    except OSError:
+        return markers
+    for fp in files:
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        prov = str(data.get("childProvider") or "").strip().lower()
+        sid = str(data.get("childSessionId") or "").strip()
+        if not prov or not sid:
+            continue
+        markers[(prov, sid)] = {
+            "subagentId": str(data.get("subagentId") or ""),
+            "parentKey": str(data.get("parentKey") or ""),
+            "parentProvider": str(data.get("parentProvider") or ""),
+            "parentSessionId": str(data.get("parentSessionId") or ""),
+            "parentCwd": str(data.get("parentCwd") or ""),
+            "role": str(data.get("role") or ""),
+            "isolation": str(data.get("isolation") or "readonly"),
+            "worktreePath": str(data.get("worktreePath") or ""),
+            "branch": str(data.get("branch") or ""),
+            "depth": int(data.get("depth") or 1),
+        }
+    return markers
+
+def _is_subagent_worktree_cwd(cwd):
+    norm = str(cwd or "").replace("\\", "/")
+    return "/.local/state/scope/subagent-worktrees/" in norm or norm.endswith("/.local/state/scope/subagent-worktrees")
+
 def detect_scope_active_runs(target_provider=None, target_sid=None):
     """Detect live SCOPE-managed Claude/Antigravity runs on this host from shared disk state."""
     if os.name == "nt":
@@ -1473,6 +1512,7 @@ else:
     claude_locks = detect_claude_external_locks(tmux_ttys)
     agy_locks = detect_agy_external_locks(tmux_ttys)
     scope_runs = detect_scope_active_runs()
+    subagent_markers = detect_scope_subagent_markers()
     for provider in ("codex", "claude"):
         for filename in glob.iglob(os.path.join(roots[provider], "**", "*.jsonl"), recursive=True):
             if provider == "claude" and "subagents" in Path(filename).parts:
@@ -1530,6 +1570,11 @@ else:
     except (sqlite3.Error, ValueError, TypeError) as error:
         errors.append("antigravity: " + str(error))
     for item in entries:
+        sub_marker = subagent_markers.get((item.get("provider"), item.get("sessionId")))
+        if sub_marker:
+            item["subagentOf"] = sub_marker
+        elif _is_subagent_worktree_cwd(item.get("cwd")):
+            item["subagentOf"] = {"isolation": "worktree"}
         if item["provider"] in ("claude", "antigravity"):
             try:
                 state = json.loads((Path.home() / ".local/state/scope" / (item["provider"] + "-sessions") / (item["sessionId"] + ".json")).read_text())

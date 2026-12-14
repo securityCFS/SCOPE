@@ -45,6 +45,11 @@ import { managementRoutes } from "./routes/management.mjs";
 import { sessionDeliveryRoutes } from "./routes/session-delivery.mjs";
 import { createTaskHandoffService } from "./session-handoff.mjs";
 import { taskHandoffRoutes } from "./routes/task-handoff.mjs";
+import {
+  CrossModelSubagentService,
+  isSubagentWorktreePath,
+} from "./subagents/service.mjs";
+import { subagentRoutes } from "./subagents/routes.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -497,6 +502,8 @@ function publicGpuUsage(hosts) {
   };
 }
 
+let subagentServiceRef = null;
+
 function publicSnapshot() {
   const appServer = appServerManager.publicState();
   appServer.sessions = appServer.sessions.map((session) => ({ ...session,
@@ -626,7 +633,25 @@ function publicSnapshot() {
     });
   }
   for (const host of hosts) {
-    host.agents = host.agents.map((agent) => enrichAgentRelations(host, agent));
+    host.agents = host.agents.map((agent) => {
+      const enriched = enrichAgentRelations(host, agent);
+      const sid = enriched.rollout?.id || "";
+      const catalogEntry =
+        sid && catalogRef
+          ? catalogRef.get(JSON.stringify([host.alias, "codex", sid]))
+          : null;
+      const subagentOf =
+        subagentServiceRef?.lookupChild?.({
+          host: host.alias,
+          provider: "codex",
+          sessionId: sid,
+        }) ||
+        catalogEntry?.subagentOf ||
+        (isSubagentWorktreePath(enriched.cwd || enriched.rollout?.cwd)
+          ? { isolation: "worktree" }
+          : null);
+      return subagentOf ? { ...enriched, subagentOf } : enriched;
+    });
   }
   const allAgents = hosts.flatMap((host) => host.agents);
   const effectiveRuntimeConfigs = Object.fromEntries(
@@ -3213,6 +3238,7 @@ const cliConversations = await new CliConversations({
   settings: effectiveProviderSettings,
   catalog: sessionCatalog,
   defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
+  lookupSubagent: (query) => subagentServiceRef?.lookupChild?.(query) || null,
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
 }).load();
@@ -3361,6 +3387,56 @@ const handleTaskHandoff = taskHandoffRoutes(taskHandoffService, {
   readJsonBody,
   jsonResponse,
 });
+const subagentService = await new CrossModelSubagentService({
+  stateDirectory: STATE_DIR,
+  runHostCommand,
+  runSshCommand,
+  getSnapshot: () => snapshot,
+  cliConversations,
+  sessionCatalog,
+  appServerManager,
+  spawnSession: pluginHostServices.spawnSession,
+  sendSession: pluginHostServices.sendSession,
+  readSession: pluginHostServices.readSession,
+  notifyClients,
+  loadCodexDialogue: async (host, sessionId) => {
+    if (host === LOCAL_HOST) {
+      return localDialogue({ host, sessionId, limit: 40 });
+    }
+    const agent =
+      findAgent(host, sessionId) ||
+      historicalSessions.get(sessionKey(host, sessionId));
+    const rolloutPath =
+      agent?.rollout?.path ||
+      sessionCatalog.get(JSON.stringify([host, "codex", sessionId]))?.path;
+    if (!rolloutPath) return { events: [], hasMore: false };
+    const command = [
+      "python3 -",
+      shellQuote(rolloutPath),
+      shellQuote("40"),
+      shellQuote(""),
+      shellQuote("full"),
+    ].join(" ");
+    const res = await runSshCommand(host, command, DIALOGUE_PROBE, DIALOGUE_TIMEOUT_MS);
+    if (res.code !== 0) return { events: [], hasMore: false };
+    try {
+      return JSON.parse(res.stdout.trim());
+    } catch {
+      return { events: [], hasMore: false };
+    }
+  },
+}).load();
+subagentServiceRef = subagentService;
+const handleSubagents = subagentRoutes(subagentService, {
+  readJsonBody,
+  jsonResponse,
+  trustedOrigins: TRUSTED_BROWSER_ORIGINS,
+  mcpServerPath: path.resolve(
+    path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
+    "mcp",
+    "subagent-server.mjs",
+  ),
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -3489,6 +3565,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handlePortForwards(request, response, url)) return;
   if (await handlePlugins(request, response, url)) return;
   if (await handleTaskHandoff(request, response, url)) return;
+  if (await handleSubagents(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;

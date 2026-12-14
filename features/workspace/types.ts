@@ -281,6 +281,18 @@ export type Agent = {
   historical?: boolean;
   appServerManaged?: boolean;
   remoteAppServer?: boolean;
+  subagentOf?: {
+    subagentId?: string;
+    parentKey?: string;
+    parentProvider?: string;
+    parentSessionId?: string;
+    parentCwd?: string;
+    role?: string;
+    isolation?: string;
+    worktreePath?: string;
+    branch?: string;
+    depth?: number;
+  } | null;
   transport?: "app-server";
   capacityRecovery?: CapacityRecovery | null;
   mapping: {

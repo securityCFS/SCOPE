@@ -1,0 +1,467 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { jsonResponse, readJsonBody, requestHandler } from "../bridge/http.mjs";
+import { pythonExecutable } from "../bridge/local/python-probe.mjs";
+import {
+  createMcpHandler,
+  MCP_TOOLS,
+  resolveParentContext,
+} from "../bridge/mcp/subagent-server.mjs";
+import { subagentRoutes } from "../bridge/subagents/routes.mjs";
+import {
+  CrossModelSubagentService,
+  isSubagentWorktreePath,
+} from "../bridge/subagents/service.mjs";
+import { mergeCatalogEntries } from "../lib/session-catalog-merge.js";
+
+function runGit(cwd, args) {
+  const res = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+  return res.stdout.trim();
+}
+
+test("CrossModelSubagentService manages spawn, wait, steer, workflow, depth & concurrency guardrails", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-state-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+
+  const spawned = [];
+  const sent = [];
+  const controls = [];
+  const cliSessions = new Map();
+
+  const service = await new CrossModelSubagentService({
+    stateDirectory: stateDir,
+    hostStateRoot: path.join(stateDir, "host-state"),
+    maxDepth: 2,
+    maxConcurrentPerParent: 2,
+    runHostCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    runSshCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    getSnapshot: () => ({ hosts: [{ alias: "@local", reachable: true, agents: [] }], appServer: { pendingRequests: [] } }),
+    cliConversations: {
+      sessions: cliSessions,
+      read: async () => {},
+      control: async (body) => {
+        controls.push(body);
+        if (body.action === "stop" && cliSessions.has(body.key)) {
+          cliSessions.get(body.key).status = "stopped";
+        }
+      },
+    },
+    sessionCatalog: { dialogue: async () => ({ messages: [] }) },
+    appServerManager: {
+      sessionRecords: () => [],
+      interruptTurn: async () => {},
+    },
+    spawnSession: async (opts) => {
+      spawned.push(opts);
+      const key = `cli:child-${spawned.length}`;
+      const sid = `sid-${opts.provider}-${spawned.length}`;
+      cliSessions.set(key, {
+        key,
+        host: opts.host,
+        provider: opts.provider,
+        sessionId: sid,
+        status: "running",
+        permissions: [],
+        turns: [
+          {
+            id: `t-${spawned.length}`,
+            prompt: opts.prompt,
+            status: "running",
+            events: [{ kind: "tool", name: "Read", input: { path: "app.py" }, output: "ok" }],
+            partial: "Analyzing...",
+            text: "",
+            createdAt: Date.now(),
+          },
+        ],
+        updatedAt: Date.now(),
+      });
+      return { key, sessionId: sid, host: opts.host, provider: opts.provider, cwd: opts.cwd, status: "running" };
+    },
+    sendSession: async (opts) => {
+      sent.push(opts);
+      return { ok: true, deliveryMode: opts.deliveryMode };
+    },
+    readSession: async () => null,
+  }).load();
+
+  // Spawn two specialists in parallel from an Antigravity parent
+  const child1 = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-parent-1",
+    parentCwd: "/home/dev/project",
+    provider: "claude",
+    role: "Security Auditor",
+    prompt: "Audit auth middleware",
+    isolation: "readonly",
+    depth: 0,
+  });
+  const child2 = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-parent-1",
+    parentCwd: "/home/dev/project",
+    provider: "claude",
+    role: "Perf Reviewer",
+    prompt: "Check hot loops",
+    isolation: "readonly",
+    depth: 0,
+  });
+  assert.equal(child1.depth, 1);
+  assert.equal(spawned[0].permissionMode, "plan");
+  assert.equal(spawned[0].subagentDepth, 1);
+
+  // lookupChild returns subagentOf metadata for sidebar hiding
+  const meta = service.lookupChild({
+    host: "@local",
+    provider: "claude",
+    sessionId: child1.childSessionId,
+  });
+  assert.equal(meta?.parentSessionId, "agy-parent-1");
+  assert.equal(meta?.isolation, "readonly");
+
+  // Concurrency cap blocks 3rd active subagent for same parent
+  await assert.rejects(
+    service.spawn({
+      host: "@local",
+      parentProvider: "antigravity",
+      parentSessionId: "agy-parent-1",
+      parentCwd: "/home/dev/project",
+      provider: "claude",
+      role: "Extra Worker",
+      prompt: "Too many",
+      isolation: "readonly",
+    }),
+    /上限 2/,
+  );
+
+  // Depth guardrail blocks grandchildren beyond maxDepth=2
+  await assert.rejects(
+    service.spawn({
+      host: "@local",
+      parentProvider: "claude",
+      parentSessionId: child1.childSessionId,
+      parentCwd: "/home/dev/project",
+      provider: "codex",
+      role: "Deep Grandchild",
+      prompt: "Nested too deep",
+      isolation: "readonly",
+      depth: 2,
+    }),
+    /最大嵌套深度/,
+  );
+
+  // Workflow normalizes live CLI events into drawer steps
+  const wf = await service.workflow(child1.id);
+  assert.equal(wf.found, true);
+  assert.equal(wf.crossModel, true);
+  assert.ok(wf.steps.some((s) => s.kind === "prompt"));
+  assert.ok(wf.steps.some((s) => s.kind === "tool" && s.toolName === "Read"));
+
+  // Steer message forwards cleanly
+  await service.send(child1.id, { message: "Focus on token expiry", mode: "steer" });
+  assert.equal(sent.at(-1).deliveryMode, "steer");
+
+  // Complete child1 and cancel child2, then wait resolves with concise summary
+  const c1 = cliSessions.get(child1.childKey);
+  c1.status = "completed";
+  c1.turns[0].status = "completed";
+  c1.turns[0].text = "Audit complete: 0 critical issues.";
+  await service.cancel(child2.id);
+  assert.equal(controls.at(-1).action, "stop");
+
+  const waited = await service.wait({ subagentIds: [child1.id, child2.id], waitMode: "all", timeoutSec: 5 });
+  assert.equal(waited.completed, true);
+  assert.equal(waited.results[0].status, "completed");
+  assert.match(waited.results[0].summary, /Audit complete/);
+  assert.equal(waited.results[1].status, "stopped");
+});
+
+test("worktree isolation creates off-repo directory outside project root, diffs, merges, and cleans up", async (t) => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-git-"));
+  const repoDir = path.join(workspace, "demo-repo");
+  const stateDir = path.join(workspace, "state");
+  await mkdir(repoDir, { recursive: true });
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  runGit(repoDir, ["init"]);
+  runGit(repoDir, ["config", "user.name", "Test User"]);
+  runGit(repoDir, ["config", "user.email", "test@example.com"]);
+  await writeFile(path.join(repoDir, "README.md"), "hello\n", "utf8");
+  runGit(repoDir, ["add", "."]);
+  runGit(repoDir, ["commit", "-m", "initial"]);
+
+  const hostStateDir = path.join(workspace, "host-state", ".local", "state", "scope");
+  const service = await new CrossModelSubagentService({
+    stateDirectory: stateDir,
+    hostStateRoot: hostStateDir,
+    runHostCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    runSshCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    getSnapshot: () => ({ hosts: [{ alias: "@local", reachable: true, agents: [] }] }),
+    cliConversations: { sessions: new Map() },
+    sessionCatalog: { dialogue: async () => ({ messages: [] }) },
+    appServerManager: { sessionRecords: () => [] },
+    spawnSession: async (opts) => ({
+      key: "cli:wt-1",
+      sessionId: "wt-sid-1",
+      host: opts.host,
+      provider: opts.provider,
+      cwd: opts.cwd,
+      status: "completed",
+    }),
+    sendSession: async () => ({ ok: true }),
+    readSession: async () => null,
+  }).load();
+
+  const sub = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-git-1",
+    parentCwd: repoDir,
+    provider: "codex",
+    role: "Doc Updater",
+    prompt: "Update README",
+    isolation: "worktree",
+  });
+  t.after(async () => {
+    await service.diff(sub.id, { action: "discard" }).catch(() => {});
+  });
+
+  // Worktree MUST live under <hostStateRoot>/subagent-worktrees/, NEVER inside repoDir!
+  assert.equal(isSubagentWorktreePath(sub.worktreePath), true);
+  assert.ok(!path.resolve(sub.worktreePath).startsWith(path.resolve(repoDir)));
+  assert.equal(existsSync(sub.worktreePath), true);
+
+  // Edit file inside isolated worktree: parent repo stays completely clean
+  await writeFile(path.join(sub.worktreePath, "README.md"), "hello from subagent\n", "utf8");
+  assert.equal(runGit(repoDir, ["status", "--porcelain"]), "");
+
+  const patch = await service.diff(sub.id, { action: "patch" });
+  assert.equal(patch.hasWorktree, true);
+  assert.match(patch.patch, /hello from subagent/);
+
+  // Apply & clean merges cleanly into parent repo and removes off-repo worktree
+  const applied = await service.diff(sub.id, { action: "apply", cleanupWorktree: true });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.cleaned, true);
+  assert.equal(existsSync(sub.worktreePath), false);
+  assert.equal((await readFile(path.join(repoDir, "README.md"), "utf8")).trim(), "hello from subagent");
+
+  // Non-Git directory fails closed for worktree isolation
+  const nonGitDir = path.join(workspace, "plain-folder");
+  await mkdir(nonGitDir, { recursive: true });
+  await assert.rejects(
+    service.spawn({
+      host: "@local",
+      parentCwd: nonGitDir,
+      provider: "claude",
+      role: "Writer",
+      prompt: "Edit",
+      isolation: "worktree",
+    }),
+    /不是 Git 仓库/,
+  );
+});
+
+test("MCP stdio JSON-RPC handler enforces auth token, resolves profile-isolated parent run, and drives subagent routes", async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-mcp-"));
+  const stateDir = path.join(tmp, "state");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  // Verify parent context resolves live sessionId from SCOPE_REAL_HOME + SCOPE_PARENT_RUN_ID even under isolated AGY profile HOME
+  const runDir = path.join(tmp, "real-home", ".local", "state", "scope", "runs", "run-xyz");
+  await mkdir(runDir, { recursive: true });
+  await writeFile(path.join(runDir, "interactive.json"), JSON.stringify({ sessionId: "agy-live-999" }), "utf8");
+  const resolved = resolveParentContext(
+    {
+      HOME: path.join(tmp, "real-home", ".agy-profiles", "acc2"),
+      SCOPE_REAL_HOME: path.join(tmp, "real-home"),
+      SCOPE_PARENT_RUN_ID: "run-xyz",
+      SCOPE_PARENT_PROVIDER: "antigravity",
+      SCOPE_PARENT_CWD: "/home/dev/repo",
+      SCOPE_SUBAGENT_DEPTH: "1",
+    },
+    "/fallback",
+  );
+  assert.equal(resolved.parentSessionId, "agy-live-999");
+  assert.equal(resolved.parentProvider, "antigravity");
+  assert.equal(resolved.depth, 1);
+
+  // Boot HTTP server with subagentRoutes + auth token enforcement
+  const service = await new CrossModelSubagentService({
+    stateDirectory: stateDir,
+    hostStateRoot: path.join(tmp, "host-state"),
+    runHostCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    runSshCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    getSnapshot: () => ({ hosts: [{ alias: "@local", reachable: true, agents: [] }] }),
+    cliConversations: { sessions: new Map(), control: async () => {} },
+    sessionCatalog: { dialogue: async () => ({ messages: [] }) },
+    appServerManager: { sessionRecords: () => [] },
+    spawnSession: async (opts) => ({
+      key: "cli:mcp-1",
+      sessionId: "mcp-sid-1",
+      host: opts.host,
+      provider: opts.provider,
+      cwd: opts.cwd,
+      status: "completed",
+    }),
+    sendSession: async () => ({ ok: true, deliveryMode: "queue" }),
+    readSession: async () => ({ status: "completed", lastAssistantText: "MCP subagent result" }),
+  }).load();
+
+  const route = subagentRoutes(service, {
+    readJsonBody,
+    jsonResponse,
+    trustedOrigins: new Set(["http://localhost:3000"]),
+    mcpServerPath: "/scope/bridge/mcp/subagent-server.mjs",
+  });
+  const server = http.createServer(
+    requestHandler(
+      async (req, res, url) => {
+        if (!(await route(req, res, url))) jsonResponse(res, 404, { error: "not found" });
+      },
+      { host: "127.0.0.1", trustedOrigins: new Set(["http://localhost:3000"]) },
+    ),
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const bridgeUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // Unauthorized POST without token or trusted origin is rejected (403)
+  const unauth = await fetch(`${bridgeUrl}/api/subagents/spawn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "claude", role: "Bad", prompt: "nope", cwd: "/work" }),
+  });
+  assert.equal(unauth.status, 403);
+
+  // Authorized MCP handler drives initialize -> tools/list -> subagent_spawn -> subagent_status
+  const mcp = createMcpHandler({
+    bridgeUrl,
+    env: {
+      SCOPE_PARENT_PROVIDER: "antigravity",
+      SCOPE_PARENT_SESSION_ID: "agy-root-1",
+      SCOPE_PARENT_CWD: "/home/dev/repo",
+      SCOPE_SUBAGENT_DEPTH: "0",
+    },
+    tokenLoader: () => service.authToken,
+  });
+
+  const init = await mcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
+  assert.equal(init.result.serverInfo.name, "scope-subagent");
+  const listed = await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  assert.equal(listed.result.tools.length, MCP_TOOLS.length);
+
+  const spawned = await mcp({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "subagent_spawn",
+      arguments: { provider: "codex", role: "GPT Analyst", prompt: "Check math", isolation: "readonly" },
+    },
+  });
+  assert.equal(Boolean(spawned.result.isError), false);
+  const sub = JSON.parse(spawned.result.content[0].text);
+  assert.equal(sub.provider, "codex");
+  assert.equal(sub.parentSessionId, "agy-root-1");
+
+  const statusRes = await mcp({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: { name: "subagent_status", arguments: { subagentId: sub.id } },
+  });
+  assert.equal(Boolean(statusRes.result.isError), false);
+  assert.equal(JSON.parse(statusRes.result.content[0].text).subagent.id, sub.id);
+});
+
+test("probe.py stamps subagentOf from host markers and worktree paths, and mergeCatalogEntries preserves it", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "scope-probe-sub-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const claudeDir = path.join(home, ".claude", "projects", "demo");
+  const subDir = path.join(home, ".local", "state", "scope", "subagents");
+  await Promise.all([mkdir(claudeDir, { recursive: true }), mkdir(subDir, { recursive: true })]);
+
+  await writeFile(
+    path.join(claudeDir, "child-claude.jsonl"),
+    JSON.stringify({
+      type: "user",
+      sessionId: "child-claude",
+      cwd: "/home/dev/repo",
+      message: { role: "user", content: "audit" },
+    }) + "\n",
+  );
+  await writeFile(
+    path.join(claudeDir, "wt-claude.jsonl"),
+    JSON.stringify({
+      type: "user",
+      sessionId: "wt-claude",
+      cwd: "/home/dev/.local/state/scope/subagent-worktrees/repo-123/xsub-1",
+      message: { role: "user", content: "edit in wt" },
+    }) + "\n",
+  );
+  await writeFile(
+    path.join(subDir, "claude-child-claude.json"),
+    JSON.stringify({
+      subagentId: "xsub-abc",
+      parentProvider: "antigravity",
+      parentSessionId: "agy-parent",
+      childProvider: "claude",
+      childSessionId: "child-claude",
+      role: "Reviewer",
+      isolation: "readonly",
+      depth: 1,
+    }),
+  );
+
+  const script = await readFile(new URL("../bridge/session-catalog/probe.py", import.meta.url), "utf8");
+  const res = spawnSync(
+    pythonExecutable(),
+    ["-", Buffer.from(JSON.stringify({ operation: "scan" })).toString("base64url")],
+    {
+      input: script,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        CODEX_HOME: path.join(home, ".codex"),
+        CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+        PYTHONIOENCODING: "utf-8",
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  const marked = parsed.entries.find((e) => e.sessionId === "child-claude");
+  assert.equal(marked.subagentOf?.parentSessionId, "agy-parent");
+  assert.equal(marked.subagentOf?.role, "Reviewer");
+  const wtMarked = parsed.entries.find((e) => e.sessionId === "wt-claude");
+  assert.equal(wtMarked.subagentOf?.isolation, "worktree");
+
+  const merged = mergeCatalogEntries(
+    [{ ...marked, key: JSON.stringify(["gpu-box", "claude", "child-claude"]), host: "gpu-box" }],
+    [
+      {
+        key: "cli:child-1",
+        host: "gpu-box",
+        provider: "claude",
+        sessionId: "child-claude",
+        cwd: "/home/dev/repo",
+        title: "audit",
+        status: "running",
+        updatedAt: Date.now(),
+        managed: true,
+      },
+    ],
+  );
+  assert.equal(merged[0].subagentOf?.parentSessionId, "agy-parent");
+});

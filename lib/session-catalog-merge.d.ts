@@ -28,5 +28,17 @@ export function mergeCatalogEntries<
       waitingPermissions?: number;
       activeSubagents?: number;
     } | null;
+    subagentOf?: {
+      subagentId?: string;
+      parentKey?: string;
+      parentProvider?: string;
+      parentSessionId?: string;
+      parentCwd?: string;
+      role?: string;
+      isolation?: string;
+      worktreePath?: string;
+      branch?: string;
+      depth?: number;
+    } | null;
   },
 >(entries: T[], managed: T[], now?: number): T[];

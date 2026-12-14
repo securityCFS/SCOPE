@@ -23,6 +23,7 @@ import {
 } from "./LiveMessageQueue";
 import { useSlashCommands } from "./use-slash-commands";
 import { useClaudeSubagentWorkflow } from "./use-claude-subagent-workflow";
+import { useCrossModelSubagents } from "./use-cross-model-subagents";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
 import { MessageCopyButton } from "@/components/message-copy-button";
@@ -893,14 +894,6 @@ export function NativeConversation({
     visibleTurns.length,
     working,
   ]);
-  const workingSubagentsCount = useMemo(
-    () => subagents.filter((item) => item.status === "working").length,
-    [subagents],
-  );
-  const totalSubagentsCount = Math.max(
-    nativeHistory.history?.totalSubagents || 0,
-    subagents.length,
-  );
   const externalLock = nativeHistory.history
     ? nativeHistory.history.externalLock || null
     : entry.externalLock || null;
@@ -923,15 +916,35 @@ export function NativeConversation({
   const isDrawerOpen =
     openSubagent?.entryKey === entry.key && canInspectSubagents;
   const activeSubagentId = isDrawerOpen ? openSubagent.id : null;
+  const crossSubagents = useCrossModelSubagents({
+    host: entry.host,
+    parentKey: resolvedCatalogKey,
+    parentProvider: entry.provider,
+    parentSessionId: resolvedSessionId,
+    activeSubagentId,
+    enabled: canInspectSubagents,
+  });
+  const workingSubagentsCount = useMemo(
+    () =>
+      subagents.filter((item) => item.status === "working").length +
+      crossSubagents.records.filter((item) =>
+        ["working", "running", "launching", "waiting_permission"].includes(item.status),
+      ).length,
+    [subagents, crossSubagents.records],
+  );
+  const totalSubagentsCount =
+    Math.max(nativeHistory.history?.totalSubagents || 0, subagents.length) +
+    crossSubagents.records.length;
   const claudeWorkflow = useClaudeSubagentWorkflow(
     resolvedCatalogKey,
     entry.provider,
     subagents,
-    activeSubagentId,
+    crossSubagents.isCrossModelActive ? null : activeSubagentId,
   );
   const subagentDrawerItems = useMemo(
-    () =>
-      subagents.map((item) => ({
+    () => [
+      ...crossSubagents.drawerItems,
+      ...subagents.map((item) => ({
         id: item.childId || item.agentId || item.id,
         label: item.role || item.id,
         role: item.role,
@@ -943,7 +956,8 @@ export function NativeConversation({
         taskTitle: item.taskTitle,
         updatedAt: item.updatedAt,
       })),
-    [subagents],
+    ],
+    [subagents, crossSubagents.drawerItems],
   );
   const refreshNativeHistory = nativeHistory.refresh;
   const wasRemoteScopeActiveRef = useRef(isRemoteScopeActive);
@@ -1620,6 +1634,28 @@ export function NativeConversation({
               respond={(decision, content) => void control("permission", { requestId: request.id, decision, content })} />
             : <NativePermissionRequest key={request.id} request={request} provider={providerName} disabled={controlBusy || Boolean(pendingControl) || !canControl}
               respond={(decision, answers, optionId) => void control("permission", { requestId: request.id, decision, answers, optionId })} />)}
+          {crossSubagents.records.length > 0 && (
+            <div className="cross-subagent-strip">
+              <strong>{tr("跨模型子代理", "Cross-Model Subagents")}</strong>
+              {crossSubagents.records.map((rec) => {
+                const recWorking = ["working", "running", "launching", "waiting_permission"].includes(rec.status);
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    className="cross-subagent-chip"
+                    onClick={() => setOpenSubagent({ entryKey: entry.key, id: rec.id })}
+                    title={rec.lastAction || rec.role}
+                  >
+                    <AgentLogo provider={rec.provider} size={13} />
+                    <span>{rec.role}</span>
+                    {rec.isolation === "worktree" && <span>· WT</span>}
+                    {recWorking && <LoaderCircle size={11} className="is-spinning" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {showFooterSubagentsPanel && (
             <NativeSubagentsPanel
               subagents={footerSubagents}
@@ -1785,22 +1821,50 @@ export function NativeConversation({
         items={subagentDrawerItems}
         totalSubagents={totalSubagentsCount}
         selectedId={activeSubagentId}
-        onSelect={(id) => setOpenSubagent({ entryKey: entry.key, id })}
+        onSelect={(id) => {
+          crossSubagents.clearNotice();
+          setOpenSubagent({ entryKey: entry.key, id });
+        }}
         onClose={() => setOpenSubagent(null)}
-        onRefresh={claudeWorkflow.refresh}
-        loading={claudeWorkflow.loading}
-        error={claudeWorkflow.error}
-        steps={claudeWorkflow.steps}
-        partial={claudeWorkflow.partial}
-        totalSteps={claudeWorkflow.totalSteps}
-        truncated={claudeWorkflow.truncated}
+        onRefresh={crossSubagents.isCrossModelActive ? crossSubagents.refresh : claudeWorkflow.refresh}
+        loading={crossSubagents.isCrossModelActive ? crossSubagents.workflow.loading : claudeWorkflow.loading}
+        error={crossSubagents.isCrossModelActive ? crossSubagents.workflow.error : claudeWorkflow.error}
+        steps={crossSubagents.isCrossModelActive ? crossSubagents.workflow.steps : claudeWorkflow.steps}
+        partial={crossSubagents.isCrossModelActive ? crossSubagents.workflow.partial : claudeWorkflow.partial}
+        totalSteps={crossSubagents.isCrossModelActive ? crossSubagents.workflow.totalSteps : claudeWorkflow.totalSteps}
+        truncated={crossSubagents.isCrossModelActive ? crossSubagents.workflow.truncated : claudeWorkflow.truncated}
         host={entry.host}
-        cwd={entry.cwd}
-        activeStatus={claudeWorkflow.status}
-        activeModel={claudeWorkflow.model}
-        activeTypeName={claudeWorkflow.typeName}
-        activeSpawnDepth={claudeWorkflow.spawnDepth}
-        activeRole={claudeWorkflow.role}
+        cwd={crossSubagents.activeRecord?.cwd || entry.cwd}
+        activeStatus={crossSubagents.isCrossModelActive ? crossSubagents.workflow.status : claudeWorkflow.status}
+        activeModel={crossSubagents.isCrossModelActive ? crossSubagents.workflow.model : claudeWorkflow.model}
+        activeTypeName={crossSubagents.isCrossModelActive ? "" : claudeWorkflow.typeName}
+        activeSpawnDepth={crossSubagents.isCrossModelActive ? crossSubagents.workflow.spawnDepth : claudeWorkflow.spawnDepth}
+        activeRole={crossSubagents.isCrossModelActive ? crossSubagents.workflow.role : claudeWorkflow.role}
+        crossModel={
+          crossSubagents.activeRecord
+            ? {
+                provider: crossSubagents.activeRecord.provider,
+                isolation: crossSubagents.activeRecord.isolation,
+                branch: crossSubagents.activeRecord.branch,
+                worktreePath: crossSubagents.activeRecord.worktreePath,
+                worktreeCleaned: crossSubagents.activeRecord.worktreeCleaned,
+                waitingPermissions: crossSubagents.workflow.waitingPermissions,
+                diff: crossSubagents.diff,
+                actionBusy: crossSubagents.actionBusy,
+                actionNotice: crossSubagents.actionNotice,
+                onSendMessage: (msg, mode) =>
+                  crossSubagents.sendMessage(crossSubagents.activeRecord!.id, msg, mode),
+                onApprovePermission: (reqId, dec) =>
+                  crossSubagents.approvePermission(crossSubagents.activeRecord!.id, reqId, dec),
+                onApplyDiff: (clean) =>
+                  crossSubagents.applyDiff(crossSubagents.activeRecord!.id, clean),
+                onDiscardWorktree: () =>
+                  crossSubagents.discardWorktree(crossSubagents.activeRecord!.id),
+                onCancel: (clean) =>
+                  crossSubagents.cancel(crossSubagents.activeRecord!.id, clean),
+              }
+            : null
+        }
       />
       <TaskHandoffModal
         open={handoffOpen}

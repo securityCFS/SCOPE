@@ -10,14 +10,20 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  GitBranch,
   LoaderCircle,
   RefreshCw,
   Search,
+  Send,
+  ShieldCheck,
   SlidersHorizontal,
+  Square,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
+import { AgentLogo } from "@/components/agent-logo";
 import { useLocale } from "@/lib/i18n";
 import { SubagentDisplayToggles } from "@/components/subagent-display-toggles";
 import { MarkdownBody } from "@/features/workspace/shared";
@@ -55,11 +61,54 @@ export type SubagentDrawerItem = {
   role?: string;
   typeName?: string;
   model?: string;
+  provider?: "codex" | "claude" | "antigravity";
+  crossModel?: boolean;
+  isolation?: "readonly" | "worktree" | "shared";
+  branch?: string;
+  worktreePath?: string;
+  worktreeCleaned?: boolean;
+  waitingPermissionsCount?: number;
   spawnDepth?: number | null;
   status: string;
   lastAction?: string;
   taskTitle?: string;
   updatedAt?: number | null;
+};
+
+export type CrossModelDrawerActions = {
+  provider: "codex" | "claude" | "antigravity";
+  isolation: "readonly" | "worktree" | "shared";
+  branch?: string;
+  worktreePath?: string;
+  worktreeCleaned?: boolean;
+  waitingPermissions?: Array<{
+    id: string;
+    tool?: string;
+    toolName?: string;
+    description?: string;
+  }>;
+  diff: {
+    data: {
+      hasWorktree: boolean;
+      cleaned?: boolean;
+      branch?: string;
+      worktreePath?: string;
+      changedFiles?: Array<{ code: string; file: string }>;
+      stat?: string;
+      patch?: string;
+      truncated?: boolean;
+    } | null;
+    loading: boolean;
+    error: string;
+    load: () => void;
+  };
+  actionBusy: boolean;
+  actionNotice: { kind: "ok" | "error"; text: string } | null;
+  onSendMessage: (message: string, mode: "queue" | "steer") => Promise<void> | void;
+  onApprovePermission: (requestId: string, decision: "allow" | "deny") => Promise<void> | void;
+  onApplyDiff: (cleanupWorktree: boolean) => Promise<void> | void;
+  onDiscardWorktree: () => Promise<void> | void;
+  onCancel: (cleanupWorktree: boolean) => Promise<void> | void;
 };
 
 type StepFilter = "all" | "dialogue" | "tools" | "thinking" | "errors";
@@ -136,6 +185,7 @@ export function SubagentWorkflowDrawer({
   activeTypeName,
   activeSpawnDepth,
   activeRole,
+  crossModel,
 }: {
   open: boolean;
   providerLabel: string;
@@ -160,12 +210,15 @@ export function SubagentWorkflowDrawer({
   activeTypeName?: string;
   activeSpawnDepth?: number | null;
   activeRole?: string;
+  crossModel?: CrossModelDrawerActions | null;
 }) {
   const { tr } = useLocale();
   const [stepFilter, setStepFilter] = useState<StepFilter>("all");
   const [expandAll, setExpandAll] = useState(false);
   const [dirQuery, setDirQuery] = useState("");
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<"workflow" | "diff">("workflow");
+  const [steerInput, setSteerInput] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -276,8 +329,19 @@ export function SubagentWorkflowDrawer({
   const selectSubagent = (nextId: string | null) => {
     setStepFilter("all");
     setExpandAll(false);
+    setDetailTab("workflow");
+    setSteerInput("");
     onSelect(nextId);
   };
+  const showDiffTab = Boolean(crossModel && crossModel.isolation === "worktree");
+  const effectiveTab = showDiffTab ? detailTab : "workflow";
+  const effectiveProviderLabel = crossModel
+    ? crossModel.provider === "codex"
+      ? "Codex · GPT"
+      : crossModel.provider === "claude"
+        ? "Claude Code"
+        : "Antigravity"
+    : providerLabel;
 
   const prefsToggleButton = (
     <button
@@ -420,7 +484,36 @@ export function SubagentWorkflowDrawer({
                                 )}
                                 {statusText[item.status] || item.status}
                               </span>
-                              {item.typeName && (
+                              {item.crossModel && item.provider && (
+                                <span className="subagent-drawer-pill is-cross-model">
+                                  <AgentLogo provider={item.provider} size={11} />
+                                  {item.provider === "codex"
+                                    ? "Codex"
+                                    : item.provider === "claude"
+                                      ? "Claude"
+                                      : "AGY"}
+                                </span>
+                              )}
+                              {item.isolation === "worktree" && (
+                                <span className="subagent-drawer-pill">
+                                  <GitBranch size={10} />
+                                  {item.worktreeCleaned
+                                    ? tr("Worktree 已清理", "Worktree cleaned")
+                                    : item.branch || "Worktree"}
+                                </span>
+                              )}
+                              {item.isolation === "readonly" && item.crossModel && (
+                                <span className="subagent-drawer-pill">
+                                  <ShieldCheck size={10} />
+                                  {tr("只读", "Read-only")}
+                                </span>
+                              )}
+                              {(item.waitingPermissionsCount || 0) > 0 && (
+                                <span className="subagent-drawer-pill is-failed">
+                                  {tr(`待审批 (${item.waitingPermissionsCount})`, `Needs approval (${item.waitingPermissionsCount})`)}
+                                </span>
+                              )}
+                              {item.typeName && !item.crossModel && (
                                 <span className="subagent-drawer-pill">
                                   {item.typeName}
                                 </span>
@@ -472,8 +565,25 @@ export function SubagentWorkflowDrawer({
                     )}
                     {statusText[status] || status}
                   </span>
-                  <span className="subagent-drawer-pill">{providerLabel}</span>
-                  {typeName && (
+                  <span className={`subagent-drawer-pill${crossModel ? " is-cross-model" : ""}`}>
+                    {crossModel && <AgentLogo provider={crossModel.provider} size={11} />}
+                    {effectiveProviderLabel}
+                  </span>
+                  {crossModel?.isolation === "worktree" && (
+                    <span className="subagent-drawer-pill">
+                      <GitBranch size={11} />
+                      {crossModel.worktreeCleaned
+                        ? tr("Worktree 已清理", "Worktree cleaned")
+                        : crossModel.branch || "Worktree"}
+                    </span>
+                  )}
+                  {crossModel?.isolation === "readonly" && (
+                    <span className="subagent-drawer-pill">
+                      <ShieldCheck size={11} />
+                      {tr("只读隔离", "Read-only")}
+                    </span>
+                  )}
+                  {typeName && !crossModel && (
                     <span className="subagent-drawer-pill">{typeName}</span>
                   )}
                   {model && <span className="subagent-drawer-pill">{model}</span>}
@@ -577,7 +687,75 @@ export function SubagentWorkflowDrawer({
               </div>
             )}
 
-            {steps.length > 0 && (
+            {showDiffTab && (
+              <div className="subagent-xtab-bar" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === "workflow"}
+                  className={`subagent-xtab-btn${effectiveTab === "workflow" ? " is-active" : ""}`}
+                  onClick={() => setDetailTab("workflow")}
+                >
+                  <Terminal size={12} />
+                  {tr("执行流", "Workflow")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === "diff"}
+                  className={`subagent-xtab-btn${effectiveTab === "diff" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setDetailTab("diff");
+                    crossModel?.diff.load();
+                  }}
+                >
+                  <GitBranch size={12} />
+                  {tr("代码变更 (Worktree Diff)", "Changes (Worktree Diff)")}
+                </button>
+              </div>
+            )}
+
+            {crossModel?.actionNotice && (
+              <div
+                className={`subagent-drawer-banner${crossModel.actionNotice.kind === "error" ? " is-error" : ""}`}
+                style={{ margin: "8px 18px 0" }}
+              >
+                <span>{crossModel.actionNotice.text}</span>
+              </div>
+            )}
+
+            {crossModel && (crossModel.waitingPermissions?.length || 0) > 0 && (
+              <div className="subagent-xperm-list">
+                {crossModel.waitingPermissions!.map((perm) => (
+                  <div key={perm.id} className="subagent-xperm-card">
+                    <div className="subagent-xperm-text">
+                      <strong>{perm.tool || perm.toolName || tr("权限审批", "Permission")}</strong>
+                      {perm.description && <span>{perm.description}</span>}
+                    </div>
+                    <div className="subagent-xperm-actions">
+                      <button
+                        type="button"
+                        className="subagent-drawer-icon-btn is-active"
+                        disabled={crossModel.actionBusy}
+                        onClick={() => void crossModel.onApprovePermission(perm.id, "allow")}
+                      >
+                        {tr("允许", "Allow")}
+                      </button>
+                      <button
+                        type="button"
+                        className="subagent-drawer-icon-btn"
+                        disabled={crossModel.actionBusy}
+                        onClick={() => void crossModel.onApprovePermission(perm.id, "deny")}
+                      >
+                        {tr("拒绝", "Deny")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {effectiveTab === "workflow" && steps.length > 0 && (
               <div className="subagent-drawer-filters">
                 <div className="subagent-filter-pills" role="tablist">
                   <button
@@ -652,7 +830,83 @@ export function SubagentWorkflowDrawer({
               </div>
             )}
 
-            <div className="subagent-drawer-body">
+            {effectiveTab === "diff" && crossModel ? (
+              <div className="subagent-drawer-body">
+                <div className="subagent-xdiff-toolbar">
+                  <div className="subagent-drawer-meta">
+                    {crossModel.worktreePath && (
+                      <span title={crossModel.worktreePath}>
+                        {tr("隔离路径：", "Worktree: ")}
+                        <code>{crossModel.worktreePath}</code>
+                      </span>
+                    )}
+                  </div>
+                  <div className="subagent-xdiff-btns">
+                    <button
+                      type="button"
+                      className="subagent-drawer-icon-btn"
+                      disabled={crossModel.diff.loading}
+                      onClick={() => crossModel.diff.load()}
+                    >
+                      <RefreshCw size={12} className={crossModel.diff.loading ? "is-spinning" : ""} />
+                      {tr("刷新 Diff", "Refresh Diff")}
+                    </button>
+                    {!crossModel.worktreeCleaned && (
+                      <>
+                        <button
+                          type="button"
+                          className="subagent-drawer-icon-btn is-active"
+                          disabled={crossModel.actionBusy}
+                          onClick={() => void crossModel.onApplyDiff(true)}
+                        >
+                          <GitBranch size={12} />
+                          {tr("合并到主工作区并清理", "Merge & Clean")}
+                        </button>
+                        <button
+                          type="button"
+                          className="subagent-drawer-icon-btn"
+                          disabled={crossModel.actionBusy}
+                          onClick={() => void crossModel.onDiscardWorktree()}
+                        >
+                          <Trash2 size={12} />
+                          {tr("丢弃并清理", "Discard")}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {crossModel.diff.loading ? (
+                  <div className="subagent-drawer-empty">
+                    <LoaderCircle size={18} className="is-spinning" />
+                    <span>{tr("正在读取 Worktree 变更…", "Loading worktree diff…")}</span>
+                  </div>
+                ) : crossModel.diff.error ? (
+                  <div className="subagent-drawer-banner is-error">
+                    <span>{crossModel.diff.error}</span>
+                  </div>
+                ) : crossModel.diff.data?.cleaned || crossModel.worktreeCleaned ? (
+                  <div className="subagent-drawer-empty">
+                    <CheckCircle2 size={18} />
+                    <span>{tr("该隔离 Worktree 已清理，主工作区保持干净。", "Worktree cleaned.")}</span>
+                  </div>
+                ) : !crossModel.diff.data?.patch && !(crossModel.diff.data?.changedFiles?.length) ? (
+                  <div className="subagent-drawer-empty">
+                    <GitBranch size={18} />
+                    <span>{tr("该隔离 Worktree 暂无代码改动。", "No code changes in worktree yet.")}</span>
+                  </div>
+                ) : (
+                  <div className="subagent-xdiff-content">
+                    {crossModel.diff.data?.stat && (
+                      <pre className="subagent-step-pre">{crossModel.diff.data.stat}</pre>
+                    )}
+                    {crossModel.diff.data?.patch && (
+                      <pre className="subagent-step-pre">{crossModel.diff.data.patch}</pre>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="subagent-drawer-body">
               <div className="subagent-steps-list">
                 {error && (
                   <div className="subagent-drawer-banner is-error" role="alert">
@@ -962,6 +1216,51 @@ export function SubagentWorkflowDrawer({
                 )}
               </div>
             </div>
+            )}
+
+            {crossModel && effectiveTab === "workflow" && (
+              <form
+                className="subagent-xcontrol-bar"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const msg = steerInput.trim();
+                  if (!msg || crossModel.actionBusy) return;
+                  setSteerInput("");
+                  void crossModel.onSendMessage(msg, isWorking ? "steer" : "queue");
+                }}
+              >
+                <input
+                  value={steerInput}
+                  onChange={(event) => setSteerInput(event.target.value)}
+                  disabled={crossModel.actionBusy}
+                  placeholder={
+                    isWorking
+                      ? tr("向此子代理发送实时引导（Steer）…", "Steer this running subagent…")
+                      : tr("向此子代理继续追问…", "Send follow-up to this subagent…")
+                  }
+                />
+                <button
+                  type="submit"
+                  className="subagent-drawer-icon-btn is-active"
+                  disabled={crossModel.actionBusy || !steerInput.trim()}
+                >
+                  <Send size={12} />
+                  {isWorking ? tr("引导", "Steer") : tr("发送", "Send")}
+                </button>
+                {isWorking && (
+                  <button
+                    type="button"
+                    className="subagent-drawer-icon-btn"
+                    disabled={crossModel.actionBusy}
+                    onClick={() => void crossModel.onCancel(false)}
+                    title={tr("停止此子代理", "Stop this subagent")}
+                  >
+                    <Square size={12} />
+                    {tr("停止", "Stop")}
+                  </button>
+                )}
+              </form>
+            )}
           </>
         )}
       </aside>
