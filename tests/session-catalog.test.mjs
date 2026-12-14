@@ -166,3 +166,54 @@ test("probe detects active cross-server SCOPE runs on scan and dialogue while ig
   assert.equal(dialogue.scopeRun?.status, "waiting_permission");
   assert.equal(dialogue.scopeRun?.runId, "run-live-claude");
 });
+
+test("probe.py preserves initial launch cwd for Claude sessions despite transient cd into worktrees", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-claude-cwd-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const claudeDir = path.join(home, ".claude", "projects", "-work-myrepo");
+  await mkdir(claudeDir, { recursive: true });
+  const rows = [
+    { type: "session-owner", pid: 1234 },
+    {
+      type: "user",
+      sessionId: "claude-stable-cwd",
+      cwd: "/work/myrepo",
+      message: { role: "user", content: "Build feature" },
+    },
+    {
+      type: "assistant",
+      sessionId: "claude-stable-cwd",
+      cwd: "/work/myrepo/.agents/worktrees/feature-a",
+      message: { role: "assistant", content: "Checking worktree" },
+    },
+    {
+      type: "assistant",
+      sessionId: "claude-stable-cwd",
+      cwd: "/home/dev/.local/state/scope/subagent-worktrees/myrepo-abc/xsub-123",
+      message: { role: "assistant", content: "Inspecting child worktree" },
+    },
+  ];
+  await writeFile(
+    path.join(claudeDir, "claude-stable-cwd.jsonl"),
+    rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: path.join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    PYTHONIOENCODING: "utf-8",
+  };
+  const script = await readFile(new URL("../bridge/session-catalog/probe.py", import.meta.url), "utf8");
+  const result = spawnSync(
+    pythonExecutable(),
+    ["-", Buffer.from(JSON.stringify({ operation: "scan" })).toString("base64url")],
+    { input: script, env, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const scanned = JSON.parse(result.stdout);
+  const entry = scanned.entries.find((e) => e.sessionId === "claude-stable-cwd");
+  assert.equal(entry?.cwd, "/work/myrepo");
+  assert.equal(entry?.subagentOf, undefined);
+});
