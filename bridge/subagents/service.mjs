@@ -856,9 +856,26 @@ export class CrossModelSubagentService {
       const snap = this.getSnapshot?.();
       const hostObj = snap?.hosts?.find((h) => h.alias === rec.host);
       const agent = hostObj?.agents?.find((a) => a.rollout?.id === rec.childSessionId);
-      const pendingReqs = (snap?.appServer?.pendingRequests || snap?.appServer?.pendingInputs || []).filter(
-        (r) => r.host === rec.host && r.threadId === rec.childSessionId,
-      );
+      const livePending =
+        this.appServerManager?.snapshot?.()?.pendingRequests ||
+        snap?.appServer?.pendingRequests ||
+        snap?.appServer?.pendingInputs ||
+        [];
+      const pendingReqs = livePending
+        .filter(
+          (r) =>
+            r.host === rec.host &&
+            r.threadId === rec.childSessionId &&
+            (r.status === undefined || r.status === "pending"),
+        )
+        .map((r) => ({
+          id: String(r.key || r.requestId || ""),
+          requestId: String(r.key || r.requestId || ""),
+          kind: r.kind || "command-approval",
+          tool: r.title || r.kind || "Codex 审批",
+          description: [r.reason, r.command].filter(Boolean).join(" — "),
+          options: Array.isArray(r.decisionOptions) ? r.decisionOptions : [],
+        }));
       rec.waitingPermissions = pendingReqs;
       if (pendingReqs.length > 0) {
         rec.status = "waiting_permission";
@@ -879,19 +896,34 @@ export class CrossModelSubagentService {
       }
       if (agent?.rollout?.lastAssistant) {
         rec.resultSummary = clip(agent.rollout.lastAssistant, MAX_SUMMARY_CHARS);
-      } else if (TERMINAL_STATUSES.has(rec.status) && !rec.resultSummary && this.readSession) {
-        try {
-          const read = await this.readSession({
-            key: rec.childKey,
-            host: rec.host,
-            provider: "codex",
-            sessionId: rec.childSessionId,
-          });
-          if (read?.lastAssistantText || read?.summary) {
-            rec.resultSummary = clip(read.lastAssistantText || read.summary, MAX_SUMMARY_CHARS);
+      } else if (TERMINAL_STATUSES.has(rec.status) && !rec.resultSummary) {
+        if (typeof this.loadCodexDialogue === "function" && rec.childSessionId) {
+          try {
+            const dlg = await this.loadCodexDialogue(rec.host, rec.childSessionId);
+            const lastAssistant = [...(dlg?.events || [])]
+              .reverse()
+              .find((ev) => ev?.role === "assistant" && typeof ev.text === "string" && ev.text.trim());
+            if (lastAssistant?.text) {
+              rec.resultSummary = clip(lastAssistant.text, MAX_SUMMARY_CHARS);
+            }
+          } catch {
+            /* fallback to readSession */
           }
-        } catch {
-          /* ignore */
+        }
+        if (!rec.resultSummary && this.readSession) {
+          try {
+            const read = await this.readSession({
+              key: rec.childKey,
+              host: rec.host,
+              provider: "codex",
+              sessionId: rec.childSessionId,
+            });
+            if (read?.lastAssistantText || read?.summary) {
+              rec.resultSummary = clip(read.lastAssistantText || read.summary, MAX_SUMMARY_CHARS);
+            }
+          } catch {
+            /* ignore */
+          }
         }
       }
       rec.updatedAt = Math.max(rec.updatedAt || 0, agent?.lastActivityAt || Date.now());
@@ -1086,6 +1118,7 @@ export class CrossModelSubagentService {
           }
           results.push({
             subagentId: rec.id,
+            childSessionId: rec.childSessionId || "",
             provider: rec.provider,
             role: rec.role,
             model: rec.model,
@@ -1151,7 +1184,35 @@ export class CrossModelSubagentService {
       this.notifyClients?.();
       return { ok: true, subagentId: rec.id, status: rec.status };
     }
-    throw new Error("当前暂仅支持在抽屉中直接审批 Claude / Antigravity 子代理权限");
+    if (rec.provider === "codex" && typeof this.appServerManager?.answerHumanRequest === "function") {
+      const pending = (this.appServerManager.snapshot?.()?.pendingRequests || []).find(
+        (r) => String(r.key || "") === String(requestId || ""),
+      );
+      let payload;
+      if (pending?.kind === "permissions-approval") {
+        payload = { choice: decision === "allow" ? "grant-turn" : "decline" };
+      } else if (pending?.kind === "mcp-elicitation") {
+        payload = { action: decision === "allow" ? "accept" : decision === "cancel" ? "cancel" : "decline" };
+      } else if (pending?.kind === "user-input") {
+        payload = { answers: answers || {} };
+      } else {
+        const opts = Array.isArray(pending?.decisionOptions) ? pending.decisionOptions : [];
+        const picked =
+          (optionId ? opts.find((o) => o.id === optionId) : null) ||
+          (decision === "allow"
+            ? opts.find((o) => o.value === "accept" || o.tone === "accept") || opts[0]
+            : opts.find((o) => o.value === "decline" || o.value === "cancel" || o.tone === "danger") ||
+              opts.at(-1));
+        payload = {
+          decision: picked ? picked.value : decision === "allow" ? "accept" : "cancel",
+        };
+      }
+      await this.appServerManager.answerHumanRequest(String(requestId || ""), payload);
+      await this.reconcileRecord(rec);
+      this.notifyClients?.();
+      return { ok: true, subagentId: rec.id, status: rec.status };
+    }
+    throw new Error("当前子代理暂不支持直接审批权限");
   }
 
   async diff(subagentId, { action = "stat", cleanupWorktree = false } = {}) {

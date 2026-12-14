@@ -516,7 +516,7 @@ export function createBridgePluginServices({
           cwd: resolvedCwd,
           model: model || null,
           effort: effort || null,
-          yolo: permissionMode === "plan" ? false : runtime.yolo !== false,
+          yolo: permissionMode === "default" ? false : runtime.yolo !== false,
           executable,
           connectionKey,
           prompt,
