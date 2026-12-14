@@ -111,8 +111,8 @@ export function compactSessionTurns(session) {
 
 /** Persistent CLI conversations. One durable spool job per turn; polling never launches work. */
 export class CliConversations {
-  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null }) {
-    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile });
+  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null, lookupSubagent = null }) {
+    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile, lookupSubagent });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
     this.sendRequests = new Map();
     this.controlRequests = new Map();
@@ -176,21 +176,28 @@ export class CliConversations {
     return this.writes;
   }
   entries() {
-    return [...this.sessions.values()].map(({ key, host, provider, sessionId, cwd, title, model, status, updatedAt, phase, subagents, agyProfile }) => ({
-      key,
-      host,
-      provider,
-      sessionId,
-      cwd,
-      title,
-      model,
-      status,
-      updatedAt,
-      phase,
-      managed: true,
-      ...(agyProfile ? { profile: agyProfile } : {}),
-      activeSubagents: Array.isArray(subagents) ? subagents.filter((item) => item?.status === "working").length : 0,
-    }));
+    return [...this.sessions.values()].map(({ key, host, provider, sessionId, cwd, title, model, status, updatedAt, phase, subagents, agyProfile }) => {
+      const subagentOf =
+        typeof this.lookupSubagent === "function"
+          ? this.lookupSubagent({ key, host, provider, sessionId: sessionId || "" })
+          : null;
+      return {
+        key,
+        host,
+        provider,
+        sessionId,
+        cwd,
+        title,
+        model,
+        status,
+        updatedAt,
+        phase,
+        managed: true,
+        ...(agyProfile ? { profile: agyProfile } : {}),
+        ...(subagentOf ? { subagentOf } : {}),
+        activeSubagents: Array.isArray(subagents) ? subagents.filter((item) => item?.status === "working").length : 0,
+      };
+    });
   }
   hostAvailable(host, provider = "") {
     if (host === LOCAL_HOST) {
@@ -380,6 +387,9 @@ export class CliConversations {
       effort,
       resumeSessionId: session.sessionId || null,
       ...(agyProfile ? { agyProfile } : {}),
+      ...(Number.isFinite(Number(body.subagentDepth)) && Number(body.subagentDepth) > 0
+        ? { subagentDepth: Math.floor(Number(body.subagentDepth)) }
+        : {}),
     };
     session.effort = effort;
     session.permissionMode = permissionMode;

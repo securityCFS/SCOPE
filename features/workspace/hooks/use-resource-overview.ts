@@ -300,6 +300,9 @@ export function useResourceOverview({
       projectList(
         snapshot.management.projects || [],
         [...allAgents, ...inactiveAgents].filter((agent) => {
+          if (agent.subagentOf) return false;
+          const normCwd = String(agent.cwd || agent.rollout?.cwd || "").replace(/\\/g, "/");
+          if (normCwd.includes("/.local/state/scope/subagent-worktrees/")) return false;
           const record =
             snapshot.management.sessions[managementKey(agent)]?.archive;
           return record

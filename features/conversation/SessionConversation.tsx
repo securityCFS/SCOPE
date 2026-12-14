@@ -5,6 +5,7 @@ import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
 import { ArrowLeftRight, Bot, FolderOpen, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
+import { AgentLogo } from "@/components/agent-logo";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
 import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
 import {
@@ -14,6 +15,7 @@ import {
 import { HumanRequests } from "@/features/workspace/HumanRequests";
 import { SessionComposer } from "@/features/workspace/SessionComposer";
 import { useCodexSubagentWorkflow } from "@/features/workspace/use-codex-subagent-workflow";
+import { useCrossModelSubagents } from "./use-cross-model-subagents";
 import { ComposerControls } from "./ComposerControls";
 import {
   LiveMessageQueue,
@@ -95,19 +97,27 @@ export function SessionConversation({
   const isDrawerOpen = Boolean(drawerState?.open);
   const activeSubagentId = isDrawerOpen ? drawerState?.id ?? null : null;
   const setDrawerState = onOpenSubagent || setLocalSubagent;
+  const codexSessionKey = agent?.rollout?.id
+    ? JSON.stringify([agent.host, "codex", agent.rollout.id])
+    : "";
+  const crossSubagents = useCrossModelSubagents({
+    host: agent?.host || "",
+    parentKey: codexSessionKey,
+    parentProvider: "codex",
+    parentSessionId: agent?.rollout?.id || "",
+    activeSubagentId,
+    enabled: Boolean(agent),
+  });
   const codexWorkflow = useCodexSubagentWorkflow(
     agent?.host || "",
     agent?.rollout?.id || "",
     subagents,
-    activeSubagentId,
+    crossSubagents.isCrossModelActive ? null : activeSubagentId,
   );
   const codexDrawerItems = useMemo(
-    () => toCodexDrawerItems(subagents),
-    [subagents],
+    () => [...crossSubagents.drawerItems, ...toCodexDrawerItems(subagents)],
+    [subagents, crossSubagents.drawerItems],
   );
-  const codexSessionKey = agent?.rollout?.id
-    ? JSON.stringify([agent.host, "codex", agent.rollout.id])
-    : "";
   const taskGroup = useMemo(
     () =>
       agent
@@ -343,21 +353,21 @@ export function SessionConversation({
               </button>
             );
           })()}
-          {subagentPrefs.showHeaderBadge && subagents.length > 0 && (
+          {subagentPrefs.showHeaderBadge && codexDrawerItems.length > 0 && (
             <button
               type="button"
               className="session-info-trigger"
               onClick={() =>
                 setDrawerState({
                   open: true,
-                  id: subagents.length === 1 ? subagents[0].id : null,
+                  id: codexDrawerItems.length === 1 ? codexDrawerItems[0].id : null,
                 })
               }
-              title={tr("查看本会话所有 Codex 子代理与工作流", "View all Codex subagents and workflows")}
+              title={tr("查看本会话所有子代理与工作流", "View all subagents and workflows")}
             >
               <Bot size={14} />
               <span>
-                {tr(`子代理 · ${subagents.length}`, `Subagents · ${subagents.length}`)}
+                {tr(`子代理 · ${codexDrawerItems.length}`, `Subagents · ${codexDrawerItems.length}`)}
               </span>
             </button>
           )}
@@ -453,6 +463,28 @@ export function SessionConversation({
         subagents={subagents}
         onInspectSubagent={(id) => setDrawerState({ open: true, id })}
       >
+        {crossSubagents.records.length > 0 && (
+          <div className="cross-subagent-strip">
+            <strong>{tr("跨模型子代理", "Cross-Model Subagents")}</strong>
+            {crossSubagents.records.map((rec) => {
+              const recWorking = ["working", "running", "launching", "waiting_permission"].includes(rec.status);
+              return (
+                <button
+                  key={rec.id}
+                  type="button"
+                  className="cross-subagent-chip"
+                  onClick={() => setDrawerState({ open: true, id: rec.id })}
+                  title={rec.lastAction || rec.role}
+                >
+                  <AgentLogo provider={rec.provider} size={13} />
+                  <span>{rec.role}</span>
+                  {rec.isolation === "worktree" && <span>· WT</span>}
+                  {recWorking && <LoaderCircle size={11} className="is-spinning" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {subagentPrefs.showInlineCards && (
           <CodexSubagentsCard
             subagents={subagents}
@@ -509,23 +541,57 @@ export function SessionConversation({
         items={codexDrawerItems}
         totalSubagents={codexDrawerItems.length}
         selectedId={activeSubagentId}
-        onSelect={(id) => setDrawerState({ open: true, id })}
+        onSelect={(id) => {
+          crossSubagents.clearNotice();
+          setDrawerState({ open: true, id });
+        }}
         onClose={() => setDrawerState(null)}
-        onRefresh={codexWorkflow.refresh}
-        onLoadMore={codexWorkflow.loadMore}
-        loading={codexWorkflow.loading}
-        error={codexWorkflow.error}
-        steps={codexWorkflow.steps}
-        hasMore={codexWorkflow.hasMore}
+        onRefresh={crossSubagents.isCrossModelActive ? crossSubagents.refresh : codexWorkflow.refresh}
+        onLoadMore={crossSubagents.isCrossModelActive ? undefined : codexWorkflow.loadMore}
+        loading={crossSubagents.isCrossModelActive ? crossSubagents.workflow.loading : codexWorkflow.loading}
+        error={crossSubagents.isCrossModelActive ? crossSubagents.workflow.error : codexWorkflow.error}
+        steps={crossSubagents.isCrossModelActive ? crossSubagents.workflow.steps : codexWorkflow.steps}
+        partial={crossSubagents.isCrossModelActive ? crossSubagents.workflow.partial : undefined}
+        totalSteps={crossSubagents.isCrossModelActive ? crossSubagents.workflow.totalSteps : undefined}
+        truncated={crossSubagents.isCrossModelActive ? crossSubagents.workflow.truncated : undefined}
+        hasMore={crossSubagents.isCrossModelActive ? false : codexWorkflow.hasMore}
         host={agent.host}
-        cwd={agent.cwd}
-        activeStatus={codexWorkflow.status}
-        activeModel={codexWorkflow.model}
-        activeTypeName={codexWorkflow.selected?.agentRole || ""}
+        cwd={crossSubagents.activeRecord?.cwd || agent.cwd}
+        activeStatus={crossSubagents.isCrossModelActive ? crossSubagents.workflow.status : codexWorkflow.status}
+        activeModel={crossSubagents.isCrossModelActive ? crossSubagents.workflow.model : codexWorkflow.model}
+        activeTypeName={crossSubagents.isCrossModelActive ? "" : codexWorkflow.selected?.agentRole || ""}
+        activeSpawnDepth={crossSubagents.isCrossModelActive ? crossSubagents.workflow.spawnDepth : undefined}
         activeRole={
-          codexWorkflow.selected?.agentNickname ||
-          codexWorkflow.selected?.agentPath ||
-          ""
+          crossSubagents.isCrossModelActive
+            ? crossSubagents.workflow.role
+            : codexWorkflow.selected?.agentNickname ||
+              codexWorkflow.selected?.agentPath ||
+              ""
+        }
+        crossModel={
+          crossSubagents.activeRecord
+            ? {
+                provider: crossSubagents.activeRecord.provider,
+                isolation: crossSubagents.activeRecord.isolation,
+                branch: crossSubagents.activeRecord.branch,
+                worktreePath: crossSubagents.activeRecord.worktreePath,
+                worktreeCleaned: crossSubagents.activeRecord.worktreeCleaned,
+                waitingPermissions: crossSubagents.workflow.waitingPermissions,
+                diff: crossSubagents.diff,
+                actionBusy: crossSubagents.actionBusy,
+                actionNotice: crossSubagents.actionNotice,
+                onSendMessage: (msg, mode) =>
+                  crossSubagents.sendMessage(crossSubagents.activeRecord!.id, msg, mode),
+                onApprovePermission: (reqId, dec) =>
+                  crossSubagents.approvePermission(crossSubagents.activeRecord!.id, reqId, dec),
+                onApplyDiff: (clean) =>
+                  crossSubagents.applyDiff(crossSubagents.activeRecord!.id, clean),
+                onDiscardWorktree: () =>
+                  crossSubagents.discardWorktree(crossSubagents.activeRecord!.id),
+                onCancel: (clean) =>
+                  crossSubagents.cancel(crossSubagents.activeRecord!.id, clean),
+              }
+            : null
         }
       />
       <TaskHandoffModal

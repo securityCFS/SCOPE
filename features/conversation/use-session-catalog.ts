@@ -11,7 +11,20 @@ import { mergeCatalogEntries } from "@/lib/session-catalog-merge";
 
 import type { ExternalLockInfo, ScopeRunInfo } from "./use-native-history";
 
-export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null; scopeRun?: ScopeRunInfo | null };
+export type SubagentLineage = {
+  subagentId?: string;
+  parentKey?: string;
+  parentProvider?: string;
+  parentSessionId?: string;
+  parentCwd?: string;
+  role?: string;
+  isolation?: string;
+  worktreePath?: string;
+  branch?: string;
+  depth?: number;
+};
+
+export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null; scopeRun?: ScopeRunInfo | null; subagentOf?: SubagentLineage | null };
 type Scan = { host: string; count?: number; errors: string[]; stale?: boolean };
 
 const TRANSIENT_FETCH_RE = /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_network|err_http2|err_quic|err_connection/i;
@@ -233,16 +246,47 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     const result: ProjectEntry[] = workspace.projects.map((project) => ({ ...project, sessions: project.sessions.map(session => ({ ...session })) }));
     const projectByKey = new Map<string, ProjectEntry>(result.map((project) => [project.key, project]));
     const codexSessions = new Map(result.flatMap(project => project.sessions.filter(session => session.sessionId).map(session => [JSON.stringify([project.host, session.sessionId]), session] as const)));
+    const crossSubCountByParentKey = new Map<string, number>();
+    const crossSubCountByParentSid = new Map<string, number>();
+    const isSubagentEntry = (item: CatalogEntry) => {
+      if (item.subagentOf) return true;
+      const normCwd = String(item.cwd || "").replace(/\\/g, "/");
+      return normCwd.includes("/.local/state/scope/subagent-worktrees/");
+    };
     for (const entry of combined) {
+      if (!isSubagentEntry(entry)) continue;
+      const isLive =
+        ["running", "launching", "waiting_permission", "stopping", "finishing"].includes(entry.status || "") ||
+        Boolean(entry.scopeRun?.active);
+      if (!isLive) continue;
+      const pk = entry.subagentOf?.parentKey;
+      const psid = entry.subagentOf?.parentSessionId;
+      if (pk) crossSubCountByParentKey.set(pk, (crossSubCountByParentKey.get(pk) || 0) + 1);
+      if (psid) crossSubCountByParentSid.set(`${entry.host}\0${psid}`, (crossSubCountByParentSid.get(`${entry.host}\0${psid}`) || 0) + 1);
+    }
+    for (const entry of combined) {
+      if (isSubagentEntry(entry)) continue;
       if (["archived", "deleted"].includes(entry.phase || "")) continue;
       if (entry.provider === "codex" && workspace.snapshot.management.sessions[`${entry.host}:${entry.sessionId}`]?.archive) continue;
       const matched = entry.provider === "codex" ? codexSessions.get(JSON.stringify([entry.host, entry.sessionId])) : undefined;
-      if (matched) { matched.lastActivityAt = Math.max(matched.lastActivityAt || 0, activityTime(entry.updatedAt)); continue; }
+      if (matched) {
+        matched.lastActivityAt = Math.max(matched.lastActivityAt || 0, activityTime(entry.updatedAt));
+        const extraSubs =
+          crossSubCountByParentKey.get(entry.key) ||
+          (entry.sessionId ? crossSubCountByParentSid.get(`${entry.host}\0${entry.sessionId}`) || 0 : 0);
+        if (extraSubs > 0) {
+          matched.activeSubagents = (matched.activeSubagents || 0) + extraSubs;
+        }
+        continue;
+      }
       const key = projectIdentity(entry.host, entry.cwd)?.key || JSON.stringify([entry.host, entry.cwd]);
       let project = projectByKey.get(key);
       if (!project) { project = { key, host: entry.host, cwd: entry.cwd, name: entry.cwd ? entry.cwd.split(/[\\/]/).filter(Boolean).at(-1) || entry.cwd : "未记录目录", pinned: false, sessions: [] }; result.push(project); projectByKey.set(key, project); }
       const management = workspace.snapshot.management.sessions[`${entry.host}:${entry.sessionId}`];
-      const activeSubagents = entry.activeSubagents || 0;
+      const extraCrossSubs =
+        crossSubCountByParentKey.get(entry.key) ||
+        (entry.sessionId ? crossSubCountByParentSid.get(`${entry.host}\0${entry.sessionId}`) || 0 : 0);
+      const activeSubagents = (entry.activeSubagents || 0) + extraCrossSubs;
       const isLocallyLive = ["running", "launching", "waiting_permission", "stopping", "finishing"].includes(entry.status || "");
       const remoteScopeActive = Boolean(entry.scopeRun?.active) && !isLocallyLive;
       const effectiveStatus = isLocallyLive

@@ -475,6 +475,7 @@ export function createBridgePluginServices({
       effort = "",
       permissionMode = "",
       agyProfile = undefined,
+      subagentDepth = 0,
     }) {
       if (provider === "claude" || provider === "antigravity") {
         const created = await cliConversations.send({
@@ -486,6 +487,7 @@ export function createBridgePluginServices({
           effort,
           permissionMode: permissionMode || (provider === "claude" ? "auto" : "default"),
           ...(provider === "antigravity" && agyProfile !== undefined ? { agyProfile } : {}),
+          ...(subagentDepth > 0 ? { subagentDepth } : {}),
         });
         notifyClients?.();
         return {
@@ -514,7 +516,7 @@ export function createBridgePluginServices({
           cwd: resolvedCwd,
           model: model || null,
           effort: effort || null,
-          yolo: runtime.yolo !== false,
+          yolo: permissionMode === "plan" ? false : runtime.yolo !== false,
           executable,
           connectionKey,
           prompt,

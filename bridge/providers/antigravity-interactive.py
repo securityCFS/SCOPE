@@ -100,10 +100,17 @@ def _agy_home():
 
 def _agy_env():
     profile = str(config.get("agyProfile") or "").strip()
-    if not (profile and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) and profile not in (".", "..")):
-        return None
-    agy_home = Path.home() / ".agy-profiles" / profile
     env = dict(os.environ)
+    env["SCOPE_REAL_HOME"] = str(Path.home())
+    env["SCOPE_PARENT_RUN_ID"] = root.name
+    env["SCOPE_PARENT_PROVIDER"] = "antigravity"
+    env["SCOPE_PARENT_CWD"] = str(config.get("cwd") or "")
+    if config.get("resumeSessionId"):
+        env["SCOPE_PARENT_SESSION_ID"] = str(config.get("resumeSessionId"))
+    env["SCOPE_SUBAGENT_DEPTH"] = str(int(config.get("subagentDepth") or 0))
+    if not (profile and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) and profile not in (".", "..")):
+        return env
+    agy_home = Path.home() / ".agy-profiles" / profile
     for k in ("DBUS_SESSION_BUS_ADDRESS", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
         env.pop(k, None)
     env["HOME"] = str(agy_home)

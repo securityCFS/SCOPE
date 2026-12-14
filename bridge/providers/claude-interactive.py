@@ -895,9 +895,20 @@ if config.get("resumeSessionId"): args += ["--resume", config["resumeSessionId"]
 child = None
 try:
     with (root / "claude-stderr").open("wb") as errors:
+        claude_env = {
+            **os.environ,
+            "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1",
+            "SCOPE_REAL_HOME": str(Path.home()),
+            "SCOPE_PARENT_RUN_ID": root.name,
+            "SCOPE_PARENT_PROVIDER": "claude",
+            "SCOPE_PARENT_CWD": str(config.get("cwd") or ""),
+            "SCOPE_SUBAGENT_DEPTH": str(int(config.get("subagentDepth") or 0)),
+        }
+        if config.get("resumeSessionId"):
+            claude_env["SCOPE_PARENT_SESSION_ID"] = str(config.get("resumeSessionId"))
         child = subprocess.Popen(args, cwd=config["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=errors, start_new_session=True,
-                                 env={**os.environ, "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1"})
+                                 env=claude_env)
         save()
         selector = selectors.DefaultSelector()
         selector.register(child.stdout, selectors.EVENT_READ)

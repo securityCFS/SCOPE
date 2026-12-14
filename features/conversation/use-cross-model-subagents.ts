@@ -1,0 +1,404 @@
+"use client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  SubagentDrawerItem,
+  SubagentWorkflowStep,
+} from "@/components/subagent-workflow-drawer";
+import { conversationRequest } from "./use-session-catalog";
+
+export type CrossModelSubagentRecord = {
+  id: string;
+  host: string;
+  provider: "codex" | "claude" | "antigravity";
+  role: string;
+  model?: string;
+  effort?: string;
+  agyProfile?: string;
+  isolation: "readonly" | "worktree" | "shared";
+  parentKey?: string;
+  parentProvider?: string;
+  parentSessionId?: string;
+  parentCwd?: string;
+  worktreePath?: string;
+  branch?: string;
+  worktreeCleaned?: boolean;
+  cwd?: string;
+  prompt?: string;
+  childKey?: string;
+  childSessionId?: string;
+  status: string;
+  lastAction?: string;
+  resultSummary?: string;
+  error?: string;
+  waitingPermissions?: Array<{
+    id: string;
+    tool?: string;
+    toolName?: string;
+    description?: string;
+    input?: unknown;
+  }>;
+  depth?: number;
+  createdAt?: number;
+  updatedAt?: number;
+  completedAt?: number | null;
+};
+
+export type CrossModelDiffResult = {
+  subagentId: string;
+  isolation: string;
+  hasWorktree: boolean;
+  cleaned?: boolean;
+  worktreePath?: string;
+  branch?: string;
+  changedFiles?: Array<{ code: string; file: string }>;
+  stat?: string;
+  patch?: string;
+  truncated?: boolean;
+};
+
+type WorkflowData = {
+  subagentId: string;
+  provider: "codex" | "claude" | "antigravity";
+  role: string;
+  model?: string;
+  status: string;
+  isolation?: "readonly" | "worktree" | "shared";
+  worktreePath?: string;
+  branch?: string;
+  worktreeCleaned?: boolean;
+  spawnDepth?: number | null;
+  waitingPermissions?: CrossModelSubagentRecord["waitingPermissions"];
+  partial?: string;
+  totalSteps?: number;
+  truncated?: boolean;
+  steps?: SubagentWorkflowStep[];
+};
+
+export function toCrossModelDrawerItems(
+  records: CrossModelSubagentRecord[],
+): SubagentDrawerItem[] {
+  return records.map((rec) => ({
+    id: rec.id,
+    label: rec.role || `${rec.provider} subagent`,
+    role: rec.role || `${rec.provider} subagent`,
+    provider: rec.provider,
+    crossModel: true,
+    isolation: rec.isolation,
+    branch: rec.branch || "",
+    worktreePath: rec.worktreePath || "",
+    worktreeCleaned: Boolean(rec.worktreeCleaned),
+    waitingPermissionsCount: (rec.waitingPermissions || []).length,
+    typeName:
+      rec.provider === "codex"
+        ? "Codex · GPT"
+        : rec.provider === "claude"
+          ? "Claude Code"
+          : "Antigravity",
+    model: rec.model || "",
+    spawnDepth: rec.depth ?? 1,
+    status: rec.status === "waiting_permission" ? "working" : rec.status,
+    lastAction: rec.lastAction || "",
+    taskTitle: rec.isolation === "worktree" ? `跨模型子代理 · Worktree` : "跨模型子代理",
+    updatedAt: rec.updatedAt || rec.createdAt || null,
+  }));
+}
+
+export function useCrossModelSubagents({
+  host,
+  parentKey,
+  parentProvider,
+  parentSessionId,
+  activeSubagentId,
+  enabled = true,
+}: {
+  host: string;
+  parentKey: string;
+  parentProvider: "codex" | "claude" | "antigravity";
+  parentSessionId?: string | null;
+  activeSubagentId: string | null;
+  enabled?: boolean;
+}) {
+  const [records, setRecords] = useState<CrossModelSubagentRecord[]>([]);
+  const [workflow, setWorkflow] = useState<{
+    id: string;
+    data: WorkflowData | null;
+    loading: boolean;
+    error: string;
+  }>({ id: "", data: null, loading: false, error: "" });
+  const [diff, setDiff] = useState<{
+    id: string;
+    data: CrossModelDiffResult | null;
+    loading: boolean;
+    error: string;
+  }>({ id: "", data: null, loading: false, error: "" });
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionNotice, setActionNotice] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+  const reqIdRef = useRef(0);
+
+  const canQuery = Boolean(enabled && host && (parentKey || parentSessionId));
+
+  const fetchList = useCallback(async () => {
+    if (!canQuery) return;
+    try {
+      const params = new URLSearchParams({ host, parentProvider });
+      if (parentKey) params.set("parentKey", parentKey);
+      if (parentSessionId) params.set("parentSessionId", parentSessionId);
+      const res = await conversationRequest<{ subagents?: CrossModelSubagentRecord[] }>(
+        `/api/subagents?${params.toString()}`,
+      );
+      setRecords(Array.isArray(res.subagents) ? res.subagents : []);
+    } catch {
+      /* keep prior records on transient poll errors */
+    }
+  }, [canQuery, host, parentKey, parentProvider, parentSessionId]);
+
+  const hasActive = useMemo(
+    () =>
+      records.some((r) =>
+        ["working", "running", "launching", "waiting_permission"].includes(r.status),
+      ),
+    [records],
+  );
+
+  useEffect(() => {
+    if (!canQuery) return;
+    const initial = setTimeout(() => void fetchList(), 0);
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) void fetchList();
+      },
+      hasActive ? 3_000 : 12_000,
+    );
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [canQuery, fetchList, hasActive]);
+
+  const activeRecord = useMemo(
+    () => (activeSubagentId ? records.find((r) => r.id === activeSubagentId) || null : null),
+    [records, activeSubagentId],
+  );
+  const isCrossModelActive = Boolean(activeRecord);
+
+  const fetchWorkflow = useCallback(
+    async (subId: string, showSpinner = false) => {
+      const reqId = ++reqIdRef.current;
+      if (showSpinner) {
+        setWorkflow((prev) =>
+          prev.id === subId
+            ? { ...prev, loading: true, error: "" }
+            : { id: subId, data: null, loading: true, error: "" },
+        );
+      }
+      try {
+        const data = await conversationRequest<WorkflowData>(
+          `/api/subagents/${encodeURIComponent(subId)}/workflow`,
+        );
+        if (reqId !== reqIdRef.current) return;
+        setWorkflow({ id: subId, data, loading: false, error: "" });
+      } catch (cause) {
+        if (reqId !== reqIdRef.current) return;
+        setWorkflow((prev) => ({
+          id: subId,
+          data: prev.id === subId ? prev.data : null,
+          loading: false,
+          error: (cause as Error).message || "加载异构子代理工作流失败",
+        }));
+      }
+    },
+    [],
+  );
+
+  const fetchDiff = useCallback(async (subId: string) => {
+    setDiff((prev) => ({
+      id: subId,
+      data: prev.id === subId ? prev.data : null,
+      loading: true,
+      error: "",
+    }));
+    try {
+      const data = await conversationRequest<CrossModelDiffResult>(
+        `/api/subagents/${encodeURIComponent(subId)}/diff?action=patch`,
+      );
+      setDiff({ id: subId, data, loading: false, error: "" });
+    } catch (cause) {
+      setDiff((prev) => ({
+        id: subId,
+        data: prev.id === subId ? prev.data : null,
+        loading: false,
+        error: (cause as Error).message || "加载 Worktree Diff 失败",
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeRecord) return;
+    const subId = activeRecord.id;
+    const initial = setTimeout(() => void fetchWorkflow(subId, true), 0);
+    const active = ["working", "running", "launching", "waiting_permission"].includes(
+      activeRecord.status,
+    );
+    if (!active) return () => clearTimeout(initial);
+    const timer = setInterval(() => {
+      if (!document.hidden) void fetchWorkflow(subId, false);
+    }, 2_500);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [activeRecord, fetchWorkflow]);
+
+  const sendMessage = useCallback(
+    async (subId: string, message: string, mode: "queue" | "steer" = "steer") => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        await conversationRequest(`/api/subagents/${encodeURIComponent(subId)}/message`, {
+          message,
+          mode,
+        });
+        setActionNotice({
+          kind: "ok",
+          text: mode === "steer" ? "已发送引导消息给子代理" : "已将消息加入子代理队列",
+        });
+        await Promise.all([fetchList(), fetchWorkflow(subId, false)]);
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchList, fetchWorkflow],
+  );
+
+  const approvePermission = useCallback(
+    async (subId: string, requestId: string, decision: "allow" | "deny") => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        await conversationRequest(`/api/subagents/${encodeURIComponent(subId)}/permission`, {
+          requestId,
+          decision,
+        });
+        setActionNotice({
+          kind: "ok",
+          text: decision === "allow" ? "已批准子代理权限请求" : "已拒绝子代理权限请求",
+        });
+        await Promise.all([fetchList(), fetchWorkflow(subId, false)]);
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchList, fetchWorkflow],
+  );
+
+  const applyDiff = useCallback(
+    async (subId: string, cleanupWorktree = true) => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        await conversationRequest(`/api/subagents/${encodeURIComponent(subId)}/diff`, {
+          action: "apply",
+          cleanupWorktree,
+        });
+        setActionNotice({
+          kind: "ok",
+          text: cleanupWorktree ? "已合并到主工作区并清理隔离 Worktree" : "已合并到主工作区",
+        });
+        await Promise.all([fetchList(), fetchDiff(subId)]);
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchDiff, fetchList],
+  );
+
+  const discardWorktree = useCallback(
+    async (subId: string) => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        await conversationRequest(`/api/subagents/${encodeURIComponent(subId)}/diff`, {
+          action: "discard",
+        });
+        setActionNotice({ kind: "ok", text: "已丢弃并清理隔离 Worktree" });
+        await Promise.all([fetchList(), fetchDiff(subId)]);
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchDiff, fetchList],
+  );
+
+  const cancel = useCallback(
+    async (subId: string, cleanupWorktree = false) => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        await conversationRequest(`/api/subagents/${encodeURIComponent(subId)}/cancel`, {
+          cleanupWorktree,
+        });
+        setActionNotice({ kind: "ok", text: "已停止子代理" });
+        await Promise.all([fetchList(), fetchWorkflow(subId, false)]);
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchList, fetchWorkflow],
+  );
+
+  const drawerItems = useMemo(() => toCrossModelDrawerItems(records), [records]);
+  const activeWorkflow = activeRecord && workflow.id === activeRecord.id ? workflow : null;
+  const activeDiff = activeRecord && diff.id === activeRecord.id ? diff : null;
+
+  return {
+    records,
+    drawerItems,
+    activeRecord,
+    isCrossModelActive,
+    workflow: {
+      steps: activeWorkflow?.data?.steps || [],
+      partial: activeWorkflow?.data?.partial || "",
+      loading: activeWorkflow?.loading ?? Boolean(activeRecord),
+      error: activeWorkflow?.error || "",
+      status: activeWorkflow?.data?.status || activeRecord?.status || "completed",
+      model: activeWorkflow?.data?.model || activeRecord?.model || "",
+      role: activeWorkflow?.data?.role || activeRecord?.role || "",
+      spawnDepth: activeWorkflow?.data?.spawnDepth ?? activeRecord?.depth ?? 1,
+      totalSteps: activeWorkflow?.data?.totalSteps ?? (activeWorkflow?.data?.steps?.length || 0),
+      truncated: Boolean(activeWorkflow?.data?.truncated),
+      waitingPermissions:
+        activeWorkflow?.data?.waitingPermissions || activeRecord?.waitingPermissions || [],
+    },
+    diff: {
+      data: activeDiff?.data || null,
+      loading: activeDiff?.loading ?? false,
+      error: activeDiff?.error || "",
+      load: () => (activeRecord ? void fetchDiff(activeRecord.id) : undefined),
+    },
+    actionBusy,
+    actionNotice,
+    clearNotice: () => setActionNotice(null),
+    sendMessage,
+    approvePermission,
+    applyDiff,
+    discardWorktree,
+    cancel,
+    refresh: () => {
+      void fetchList();
+      if (activeRecord) void fetchWorkflow(activeRecord.id, true);
+    },
+  };
+}
