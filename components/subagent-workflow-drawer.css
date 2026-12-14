@@ -22,7 +22,8 @@
 }
 
 .subagent-drawer {
-  width: min(820px, 95vw);
+  position: relative;
+  width: min(var(--drawer-width, 820px), 95vw);
   max-width: 100%;
   height: 100%;
   background: var(--bg);
@@ -632,7 +633,7 @@
   border-radius: 11px;
   border: 1px solid var(--line);
   background: var(--panel);
-  max-width: 760px;
+  max-width: min(100%, var(--conversation-max-width, 780px));
 }
 
 .native-task-subagents.is-working {
@@ -704,7 +705,7 @@
 /* Parent <-> Subsession bidirectional interaction cards */
 .agent-interaction-card {
   margin: 6px 0 14px;
-  max-width: 760px;
+  max-width: min(100%, var(--conversation-max-width, 780px));
   border-radius: 10px;
   border: 1px solid var(--line-soft);
   background: var(--panel);

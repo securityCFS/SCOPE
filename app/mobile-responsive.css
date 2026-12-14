@@ -75,54 +75,139 @@
   }
 
   .monitor-shell[data-ui-theme] .chat-workspace .host-sidebar {
-    width: min(336px, 88vw);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    width: var(--mobile-sidebar-width, min(336px, 86vw));
+    max-width: 96vw;
+    min-width: 240px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-archive-resizer {
+    display: none;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar.mobile-open .mobile-sidebar-resizer {
+    display: block;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 14px;
+    z-index: 45;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar.mobile-open .mobile-sidebar-resizer::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    right: 3px;
+    width: 4px;
+    height: 44px;
+    transform: translateY(-50%);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--muted) 45%, transparent);
   }
 
   /* Native mobile touch ergonomics for left drawer navigation & session list */
   .monitor-shell[data-ui-theme] .host-sidebar .host-sidebar-head {
-    min-height: 54px;
-    padding: 0 12px 0 16px;
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    background: var(--sidebar);
+    min-height: 46px;
+    height: 46px;
+    padding: 0 10px 0 14px;
   }
 
-  .monitor-shell[data-ui-theme] .host-sidebar .workspace-primary-nav {
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-layout-btn {
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  /* Compact single-row 4-tab primary nav by default on mobile so sessions are never occluded */
+  .monitor-shell[data-ui-theme]:not([data-sidebar-nav="expanded"]) .host-sidebar .workspace-primary-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 4px;
-    padding-bottom: 12px;
+    padding: 8px 10px 6px;
   }
 
-  .monitor-shell[data-ui-theme] .host-sidebar .workspace-primary-nav button {
+  .monitor-shell[data-ui-theme]:not([data-sidebar-nav="expanded"]) .host-sidebar .workspace-primary-nav button {
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
     min-height: 44px;
+    padding: 6px 2px;
+    font-size: 11px;
+    border-radius: 9px;
+    gap: 3px;
+    text-align: center;
+  }
+
+  .monitor-shell[data-ui-theme]:not([data-sidebar-nav="expanded"]) .host-sidebar .workspace-primary-nav button span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .monitor-shell[data-ui-theme][data-sidebar-nav="expanded"] .host-sidebar .workspace-primary-nav {
+    gap: 4px;
+    padding-bottom: 10px;
+  }
+
+  .monitor-shell[data-ui-theme][data-sidebar-nav="expanded"] .host-sidebar .workspace-primary-nav button {
+    min-height: 42px;
     padding: 0 12px;
-    font-size: 14.5px;
+    font-size: 14px;
     border-radius: 10px;
     gap: 10px;
   }
 
+  /* Single-row horizontal swipeable host pills so multi-host setups never push sessions off screen */
   .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+    scrollbar-width: none;
     gap: 6px;
-    margin-bottom: 12px;
+    margin-bottom: 8px;
+    padding-bottom: 2px;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pills::-webkit-scrollbar {
+    display: none;
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pill {
-    height: 34px;
-    padding: 0 12px;
-    font-size: 12.5px;
+    flex-shrink: 0;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .project-search-row {
-    gap: 8px;
-    margin-bottom: 12px;
+    gap: 6px;
+    margin-bottom: 8px;
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .project-search {
-    min-height: 42px;
-    padding: 8px 12px;
+    min-height: 38px;
+    padding: 6px 10px;
     border-radius: 10px;
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .project-rescan-btn {
-    width: 42px;
-    height: 42px;
+    width: 38px;
+    height: 38px;
     border-radius: 10px;
   }
 
@@ -805,6 +890,31 @@
   .monitor-shell[data-ui-theme] .conversation-caption,
   .monitor-shell[data-ui-theme] .native-compose-hint {
     display: none;
+  }
+
+  .drawer-edge-resizer {
+    display: none;
+  }
+
+  .markdown-body .mermaid-stage {
+    padding: 10px 8px;
+    max-height: 440px;
+  }
+
+  .mermaid-lightbox {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .mermaid-lightbox-backdrop {
+    padding: 0;
+  }
+
+  .layout-prefs-modal {
+    width: calc(100vw - 16px);
+    max-height: 90dvh;
   }
 
   /* Stack lock banner cleanly & keep compact on phones */

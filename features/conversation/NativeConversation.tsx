@@ -40,6 +40,7 @@ import {
   useComposerAttachments,
 } from "./use-composer-attachments";
 import { useLocale } from "@/lib/i18n";
+import { useLayoutPrefs } from "@/lib/layout-prefs";
 import { openRemoteFilePreview } from "@/lib/file-preview";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
 import {
@@ -253,11 +254,12 @@ const NativeComposerForm = memo(function NativeComposerForm({
   const [draft, setDraft] = useSessionDraft(entry.key);
   const composer = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { prefs: layoutPrefs } = useLayoutPrefs();
   useAutoResizeTextarea(textareaRef, draft, {
     minHeight: 44,
-    maxHeight: 180,
+    maxHeight: layoutPrefs.composerMaxHeight,
     mobileMinHeight: 40,
-    mobileMaxHeight: 132,
+    mobileMaxHeight: Math.min(layoutPrefs.composerMaxHeight, 220),
   });
   const { tr } = useLocale();
   const attach = useComposerAttachments({

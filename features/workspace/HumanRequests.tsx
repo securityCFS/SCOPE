@@ -1,5 +1,6 @@
 "use client";
 import { QuestionField } from "@/features/conversation/QuestionField";
+import { CopyablePre } from "@/components/copyable-pre";
 import "./human-requests.css";
 import { relativeTime } from "@/features/workspace/shared";
 import { ExternalLink, LoaderCircle, Send } from "lucide-react";
@@ -87,9 +88,7 @@ export function HumanRequests({
                       <p className="human-request-reason">{input.reason}</p>
                     )}
                     {input.command && (
-                      <pre className="human-request-command">
-                        {input.command}
-                      </pre>
+                      <CopyablePre className="human-request-command" text={input.command} label="Command" />
                     )}
                     {(input.cwd || input.grantRoot) && (
                       <dl className="human-request-facts">
@@ -115,7 +114,7 @@ export function HumanRequests({
                         <summary>
                           {change.type} · {change.path}
                         </summary>
-                        <pre>{change.preview}</pre>
+                        <CopyablePre text={change.preview || ""} />
                       </details>
                     ))}
                     {Boolean(
@@ -124,14 +123,14 @@ export function HumanRequests({
                     ) && (
                       <details className="human-request-change">
                         <summary>附加权限详情</summary>
-                        <pre>
-                          {JSON.stringify(
+                        <CopyablePre
+                          text={JSON.stringify(
                             input.additionalPermissions ||
                               input.networkApprovalContext,
                             null,
                             2,
                           )}
-                        </pre>
+                        />
                       </details>
                     )}
                     <div className="human-request-actions">
@@ -168,9 +167,11 @@ export function HumanRequests({
                       <dt>环境</dt>
                       <dd>{input.environmentId || "默认环境"}</dd>
                     </dl>
-                    <pre className="human-request-json">
-                      {JSON.stringify(input.permissions, null, 2)}
-                    </pre>
+                    <CopyablePre
+                      className="human-request-json"
+                      text={JSON.stringify(input.permissions, null, 2)}
+                      label="JSON"
+                    />
                     <div className="human-request-actions">
                       {input.decisionOptions?.map((option) => (
                         <button

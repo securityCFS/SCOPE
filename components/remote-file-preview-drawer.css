@@ -22,7 +22,8 @@
 }
 
 .file-preview-drawer {
-  width: min(940px, 96vw);
+  position: relative;
+  width: min(var(--drawer-width, 900px), 96vw);
   max-width: 100%;
   height: 100%;
   background: var(--bg);

@@ -2,6 +2,7 @@
 import { ArchiveSidebar } from "@/features/archive/ArchiveSidebar";
 import type { CatalogEntry } from "@/features/conversation/use-session-catalog";
 import { useLocale } from "@/lib/i18n";
+import { DEFAULT_LAYOUT_PREFS, useLayoutPrefs } from "@/lib/layout-prefs";
 import type { ArchiveClient } from "@/features/archive/use-session-archives";
 import type { WorkbenchClient } from "@/features/command-center/use-workbench";
 import { ProjectSidebar } from "@/components/project-sidebar";
@@ -12,9 +13,10 @@ import {
   MessageSquare,
   PanelLeft,
   Settings2,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useCallback, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import type { WorkspaceController } from "./use-workspace-controller";
 
 export function HostNavigation({
@@ -39,6 +41,7 @@ export function HostNavigation({
   loadHistoryCache,
   projectHost,
   chooseHost,
+  onOpenLayoutPrefs,
 }: Pick<
   WorkspaceController,
   | "hostSidebarCollapsed"
@@ -63,8 +66,54 @@ export function HostNavigation({
   projectHost: string;
   section: Section;
   onNavigate: (section: Section) => void;
+  onOpenLayoutPrefs?: () => void;
 }) {
   const { tr } = useLocale();
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
+  const startMobileSidebarResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const startX = event.clientX;
+      const vw = Math.max(window.innerWidth || 390, 320);
+      const startWidthPx = (layoutPrefs.mobileSidebarVw / 100) * vw;
+      const onMove = (moveEvent: PointerEvent) => {
+        const nextPx = startWidthPx + (moveEvent.clientX - startX);
+        updateLayoutPrefs({ mobileSidebarVw: Math.round((nextPx / vw) * 100) });
+      };
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [layoutPrefs.mobileSidebarVw, updateLayoutPrefs],
+  );
+  const startArchiveResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startY = event.clientY;
+      const vh = Math.max(window.innerHeight || 800, 480);
+      const startVh = layoutPrefs.sidebarArchiveVh;
+      const onMove = (moveEvent: PointerEvent) => {
+        const deltaVh = ((startY - moveEvent.clientY) / vh) * 100;
+        updateLayoutPrefs({ sidebarArchiveVh: Math.round(startVh + deltaVh) });
+      };
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [layoutPrefs.sidebarArchiveVh, updateLayoutPrefs],
+  );
   const filteredProjects = useMemo(
     () =>
       projects.filter(
@@ -99,6 +148,20 @@ export function HostNavigation({
             {snapshot.summary.online} / {snapshot.summary.hosts}
           </strong>
         </div>
+        {onOpenLayoutPrefs && (
+          <button
+            type="button"
+            className="sidebar-layout-btn"
+            aria-label={tr("调整页面模块比例", "Adjust layout proportions")}
+            title={tr("调整页面模块比例", "Adjust layout proportions")}
+            onClick={() => {
+              setMobileHostsOpen(false);
+              onOpenLayoutPrefs();
+            }}
+          >
+            <SlidersHorizontal size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="host-sidebar-collapse"
@@ -175,6 +238,19 @@ export function HostNavigation({
             : undefined
         }
       />
+      <div
+        className="sidebar-archive-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label={tr("拖动调整归档区占比（双击重置）", "Resize archive section (double-click to reset)")}
+        title={tr("上下拖动调整项目列表与归档区比例（双击重置）", "Drag vertically to resize projects vs archive (double-click to reset)")}
+        onPointerDown={startArchiveResize}
+        onDoubleClick={() =>
+          updateLayoutPrefs({
+            sidebarArchiveVh: DEFAULT_LAYOUT_PREFS.sidebarArchiveVh,
+          })
+        }
+      />
       <ArchiveSidebar
         client={workbench}
         archives={archives}
@@ -184,6 +260,19 @@ export function HostNavigation({
         nativeBusy={Boolean(sessionCatalog?.archiveBusy)}
         onNativeChange={sessionCatalog?.archiveNative}
         onTasks={() => onNavigate("resources")}
+      />
+      <div
+        className="mobile-sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={tr("拖动调整手机侧边栏宽度（双击重置）", "Resize mobile sidebar width (double-click to reset)")}
+        title={tr("左右拖动调整侧边栏占比（双击重置）", "Drag to resize mobile sidebar width")}
+        onPointerDown={startMobileSidebarResize}
+        onDoubleClick={() =>
+          updateLayoutPrefs({
+            mobileSidebarVw: DEFAULT_LAYOUT_PREFS.mobileSidebarVw,
+          })
+        }
       />
     </aside>
   );

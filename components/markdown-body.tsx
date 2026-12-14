@@ -3,7 +3,9 @@
 import { Children, isValidElement, memo, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FormulaCodeBlock, InlineFormulaCode } from "./formula-preview";
+import { MermaidDiagramBlock } from "./mermaid-diagram";
 import { isInlineFormula } from "../lib/formula-preview.js";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -72,6 +74,16 @@ function MarkdownImage({ src, alt, title }: { src: string; alt?: string; title?:
   return <img className="markdown-image" src={imageSrc} alt={alt || tr("Agent 引用的图片", "Embedded image")} title={title || alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
+function extractNodeText(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
+
 function MarkdownCodeBlock({
   className,
   source,
@@ -88,25 +100,10 @@ function MarkdownCodeBlock({
 
   async function copyCode() {
     const text = source.replace(/\n$/, "");
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const helper = document.createElement("textarea");
-        helper.value = text;
-        helper.setAttribute("readonly", "");
-        helper.style.position = "fixed";
-        helper.style.opacity = "0";
-        document.body.appendChild(helper);
-        helper.select();
-        document.execCommand("copy");
-        document.body.removeChild(helper);
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* clipboard may be blocked in restricted contexts */
-    }
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
   }
 
   return (
@@ -150,11 +147,17 @@ export const MarkdownContent = memo(function MarkdownContent({
   // on snapshot/clock updates unmounts <video>, resetting playback and requests.
   // Keep types stable even when the text grows during a streamed reply.
   const components = useMemo<Components>(() => ({
-    pre: ({ children, node: _node, ...props }) => {
+    pre: ({ children, node: _node }) => {
       const child = Children.toArray(children)[0];
       if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
-        const source = String(child.props.children ?? "");
-        if (/^language-(?:tex|latex|math|katex)$/.test(child.props.className || "")) return <FormulaCodeBlock source={source} />;
+        const source = extractNodeText(child.props.children);
+        const langClass = child.props.className || "";
+        if (/^language-(?:tex|latex|math|katex)$/i.test(langClass)) {
+          return <FormulaCodeBlock source={source} />;
+        }
+        if (/^language-mermaid$/i.test(langClass)) {
+          return <MermaidDiagramBlock source={source} />;
+        }
         // Code blocks never pass through the inline formula heuristic.
         return (
           <MarkdownCodeBlock className={child.props.className} source={source}>
@@ -162,7 +165,12 @@ export const MarkdownContent = memo(function MarkdownContent({
           </MarkdownCodeBlock>
         );
       }
-      return <pre {...props}>{children}</pre>;
+      const fallbackSource = extractNodeText(children);
+      return (
+        <MarkdownCodeBlock source={fallbackSource}>
+          {children}
+        </MarkdownCodeBlock>
+      );
     },
     code: ({ children, node: _node, ...props }) => {
       const source = String(children ?? "");

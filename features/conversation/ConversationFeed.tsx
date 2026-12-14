@@ -11,6 +11,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { ActivityDisclosure } from "./ActivityDisclosure";
 import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
+import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import {
   conversationEntries,
@@ -262,9 +263,12 @@ function CodexSubagentInteractionCard({
             <MarkdownBody value={bodyText} remoteHost={host} remoteCwd={cwd} />
           )}
           {event.output && event.output !== bodyText && (
-            <pre className="subagent-step-pre" style={{ marginTop: 8 }}>
-              {event.output}
-            </pre>
+            <CopyablePre
+              className="subagent-step-pre"
+              style={{ marginTop: 8 }}
+              text={event.output}
+              label={tr("输出", "Output")}
+            />
           )}
         </div>
       )}

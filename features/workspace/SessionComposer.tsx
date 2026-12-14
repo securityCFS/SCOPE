@@ -33,6 +33,7 @@ import {
   type DeliveryMode,
 } from "@/features/conversation/LiveMessageQueue";
 import { useLocale } from "@/lib/i18n";
+import { useLayoutPrefs } from "@/lib/layout-prefs";
 
 function ComposerFrame({
   children,
@@ -104,11 +105,12 @@ export function SessionComposer({
   const instructionAttachments = useCodexAttachments(draftScopeKey);
   const composer = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { prefs: layoutPrefs } = useLayoutPrefs();
   useAutoResizeTextarea(textareaRef, instructionDraft, {
     minHeight: conversation ? 48 : 66,
-    maxHeight: 220,
+    maxHeight: layoutPrefs.composerMaxHeight,
     mobileMinHeight: 40,
-    mobileMaxHeight: 136,
+    mobileMaxHeight: Math.min(layoutPrefs.composerMaxHeight, 220),
   });
   const slash = useSlashCommands({provider:"codex",host:selectedAgent?.host || "",cwd:selectedAgent?.cwd || "",sessionId:selectedAgent?.rollout?.id,
     draft:instructionDraft,setDraft:setInstructionDraft,disabled:!conversation || !selectedAppServerSession,

@@ -26,6 +26,7 @@ import {
 import { useSessionDraft } from "@/features/conversation/use-session-draft";
 import { useAutoResizeTextarea } from "@/features/conversation/use-auto-resize-textarea";
 import { useLocale } from "@/lib/i18n";
+import { useLayoutPrefs } from "@/lib/layout-prefs";
 import { taskStatus } from "./types";
 import type { WorkbenchClient } from "./use-workbench";
 
@@ -57,11 +58,12 @@ export function ManagerChat({
   const lastScrollTop = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
   const [newBelow, setNewBelow] = useState(false);
+  const { prefs: layoutPrefs } = useLayoutPrefs();
   useAutoResizeTextarea(textareaRef, draft, {
     minHeight: 52,
-    maxHeight: 200,
+    maxHeight: layoutPrefs.composerMaxHeight,
     mobileMinHeight: 42,
-    mobileMaxHeight: 132,
+    mobileMaxHeight: Math.min(layoutPrefs.composerMaxHeight, 220),
   });
   const configured = Boolean(
     state.config.manager.host && state.config.manager.cwd,

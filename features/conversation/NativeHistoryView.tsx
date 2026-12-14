@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { AgentLogo } from "@/components/agent-logo";
 import { CollapsibleUserMessage } from "@/components/collapsible-user-message";
+import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
@@ -525,7 +526,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                 )}
                 <span>{message.title || "工具记录"}</span>
               </summary>
-              <pre>{message.text}</pre>
+              <CopyablePre text={message.text} />
             </details>
           ) : (
             <>
@@ -540,7 +541,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                         .find((ln) => ln.trim()) || ""}
                     </span>
                   </summary>
-                  <pre>{message.thinking}</pre>
+                  <CopyablePre text={message.thinking} />
                 </details>
               )}
               {message.text && (
@@ -624,12 +625,12 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                         )}
                       </div>
                       {call.command && (
-                        <pre>
+                        <CopyablePre text={call.command} label={tr("命令", "Command")}>
                           <code>{call.command}</code>
-                        </pre>
+                        </CopyablePre>
                       )}
                       {call.argsText && call.argsText !== "{}" && (
-                        <pre>{call.argsText}</pre>
+                        <CopyablePre text={call.argsText} label={tr("参数", "Args")} />
                       )}
                     </div>
                   );
@@ -643,7 +644,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                   <Wrench size={13} />
                   <span>{message.title || "工具调用"}</span>
                 </summary>
-                <pre>{message.activity}</pre>
+                <CopyablePre text={message.activity} />
               </details>
             )
           )}

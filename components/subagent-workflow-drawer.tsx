@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -24,7 +24,9 @@ import {
   X,
 } from "lucide-react";
 import { AgentLogo } from "@/components/agent-logo";
+import { CopyablePre } from "@/components/copyable-pre";
 import { useLocale } from "@/lib/i18n";
+import { DEFAULT_LAYOUT_PREFS, useLayoutPrefs } from "@/lib/layout-prefs";
 import { SubagentDisplayToggles } from "@/components/subagent-display-toggles";
 import { MarkdownBody } from "@/features/workspace/shared";
 import "./subagent-workflow-drawer.css";
@@ -213,7 +215,25 @@ export function SubagentWorkflowDrawer({
   crossModel?: CrossModelDrawerActions | null;
 }) {
   const { tr } = useLocale();
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
   const [stepFilter, setStepFilter] = useState<StepFilter>("all");
+  const startDrawerResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = layoutPrefs.drawerWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      updateLayoutPrefs({ drawerWidth: startWidth + (startX - moveEvent.clientX) });
+    };
+    const onEnd = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
   const [expandAll, setExpandAll] = useState(false);
   const [dirQuery, setDirQuery] = useState("");
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -372,6 +392,17 @@ export function SubagentWorkflowDrawer({
         aria-modal="true"
         aria-label={tr("子代理工作流详情", "Subagent workflow inspector")}
       >
+        <div
+          className="drawer-edge-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={tr("拖动调整抽屉宽度（双击重置）", "Resize drawer width (double-click to reset)")}
+          title={tr("左右拖动调整抽屉宽度（双击重置）", "Drag to resize drawer width")}
+          onPointerDown={startDrawerResize}
+          onDoubleClick={() =>
+            updateLayoutPrefs({ drawerWidth: DEFAULT_LAYOUT_PREFS.drawerWidth })
+          }
+        />
         {!selectedId ? (
           <>
             <header className="subagent-drawer-header">
@@ -897,10 +928,10 @@ export function SubagentWorkflowDrawer({
                 ) : (
                   <div className="subagent-xdiff-content">
                     {crossModel.diff.data?.stat && (
-                      <pre className="subagent-step-pre">{crossModel.diff.data.stat}</pre>
+                      <CopyablePre className="subagent-step-pre" text={crossModel.diff.data.stat} label="Diff Stat" />
                     )}
                     {crossModel.diff.data?.patch && (
-                      <pre className="subagent-step-pre">{crossModel.diff.data.patch}</pre>
+                      <CopyablePre className="subagent-step-pre" text={crossModel.diff.data.patch} label="Patch" />
                     )}
                   </div>
                 )}
@@ -1037,7 +1068,7 @@ export function SubagentWorkflowDrawer({
                             </span>
                           </summary>
                           <div className="subagent-step-body">
-                            <pre className="subagent-step-pre">{step.text}</pre>
+                            <CopyablePre className="subagent-step-pre" text={step.text || ""} />
                           </div>
                         </details>
                       );
@@ -1116,9 +1147,7 @@ export function SubagentWorkflowDrawer({
                                 <div className="subagent-step-section-label">
                                   {tr("命令", "Command")}
                                 </div>
-                                <pre className="subagent-step-pre">
-                                  {step.command}
-                                </pre>
+                                <CopyablePre className="subagent-step-pre" text={step.command} />
                               </div>
                             )}
                             {step.inputPreview && !handbackMd && (
@@ -1126,9 +1155,7 @@ export function SubagentWorkflowDrawer({
                                 <div className="subagent-step-section-label">
                                   {tr("参数 / 输入", "Input")}
                                 </div>
-                                <pre className="subagent-step-pre">
-                                  {step.inputPreview}
-                                </pre>
+                                <CopyablePre className="subagent-step-pre" text={step.inputPreview} />
                               </div>
                             )}
                             {step.output && (
@@ -1138,11 +1165,10 @@ export function SubagentWorkflowDrawer({
                                     ? tr("错误输出", "Error Output")
                                     : tr("执行输出", "Output")}
                                 </div>
-                                <pre
+                                <CopyablePre
                                   className={`subagent-step-pre${step.isError ? " is-error" : ""}`}
-                                >
-                                  {step.output}
-                                </pre>
+                                  text={step.output}
+                                />
                               </div>
                             )}
                           </div>
@@ -1160,9 +1186,7 @@ export function SubagentWorkflowDrawer({
                             </strong>
                             {timeStr && <span>{timeStr}</span>}
                           </div>
-                          <pre className="subagent-step-pre is-error">
-                            {step.text}
-                          </pre>
+                          <CopyablePre className="subagent-step-pre is-error" text={step.text || ""} />
                         </div>
                       );
                     }
