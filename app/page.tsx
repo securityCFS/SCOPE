@@ -20,6 +20,7 @@ import { WorkspaceTools } from "@/features/conversation/WorkspaceTools";
 import { SubmissionDialog } from "@/features/workspace/SubmissionDialog";
 import { WorkspaceTopbar } from "@/features/workspace/WorkspaceTopbar";
 import { useWorkspaceController } from "@/features/workspace/use-workspace-controller";
+import { useMobileViewport } from "@/features/workspace/hooks/use-mobile-viewport";
 import { LocaleProvider, type SettingsTab } from "@/lib/i18n";
 import "katex/dist/katex.min.css";
 import {
@@ -27,7 +28,24 @@ import {
   Check,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+
+const SIDEBAR_WIDTH_KEY = "scope:sidebar-width";
+const DEFAULT_SIDEBAR_WIDTH = 270;
+const MIN_SIDEBAR_WIDTH = 210;
+const MAX_SIDEBAR_WIDTH = 420;
+
+function clampSidebarWidth(width: number): number {
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+}
 
 export default function Home() {
   return (
@@ -163,6 +181,7 @@ function HomeShell() {
     mobileHostsOpen,
     setMobileHostsOpen,
     hostSidebarCollapsed,
+    toggleHostSidebar,
     uiTheme,
     sshTerminalTarget,
     setSshTerminalTarget,
@@ -172,6 +191,63 @@ function HomeShell() {
     isResizing,
     copy,
   } = workspace;
+  useMobileViewport({
+    mobileHostsOpen,
+    setMobileHostsOpen,
+    toggleHostSidebar,
+  });
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const saved = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+        if (Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH) {
+          setSidebarWidth(clampSidebarWidth(saved));
+        }
+      } catch {
+        /* ignore unavailable storage */
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+  const startSidebarResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || hostSidebarCollapsed) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = sidebarWidth;
+      let latest = startWidth;
+      setSidebarResizing(true);
+      const onMove = (moveEvent: PointerEvent) => {
+        latest = clampSidebarWidth(startWidth + (moveEvent.clientX - startX));
+        setSidebarWidth(latest);
+      };
+      const onEnd = () => {
+        setSidebarResizing(false);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+        try {
+          window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latest));
+        } catch {
+          /* ignore */
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [hostSidebarCollapsed, sidebarWidth],
+  );
+  const resetSidebarWidth = useCallback(() => {
+    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
+    } catch {
+      /* ignore */
+    }
+  }, []);
   if (bridgeState === "offline" && !workspace.snapshot.generatedAt) {
     return <BridgeConnectionGate theme={uiTheme} copied={copied === "scope"}
       onCopy={() => { void copy("npm run scope", "scope"); }} />;
@@ -179,7 +255,7 @@ function HomeShell() {
 
   return (
     <main
-      className={`monitor-shell ${isResizing ? "is-resizing" : ""}`}
+      className={`monitor-shell ${isResizing || sidebarResizing ? "is-resizing" : ""}`}
       data-ui-theme={uiTheme}
     >
       <WorkspaceTopbar
@@ -202,6 +278,7 @@ function HomeShell() {
         className={`monitor-columns chat-workspace workbench-mode ${
           hostSidebarCollapsed ? "hosts-collapsed" : ""
         }`}
+        style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
         ref={monitorColumnsRef}
       >
         <HostNavigation
@@ -213,6 +290,17 @@ function HomeShell() {
           section={section}
           onNavigate={navigate}
         />
+        {!hostSidebarCollapsed && (
+          <div
+            className="sidebar-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度（双击重置）"
+            title="拖动调整侧边栏宽度（双击重置）"
+            onPointerDown={startSidebarResize}
+            onDoubleClick={resetSidebarWidth}
+          />
+        )}
 
         {mobileHostsOpen && (
           <button

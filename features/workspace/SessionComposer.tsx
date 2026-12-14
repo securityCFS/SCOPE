@@ -22,6 +22,7 @@ import type { WorkspaceController } from "./use-workspace-controller";
 import type { ComponentProps, ReactNode } from "react";
 import { useRef } from "react";
 import { useSlashCommands } from "@/features/conversation/use-slash-commands";
+import { useAutoResizeTextarea } from "@/features/conversation/use-auto-resize-textarea";
 import {
   codexDraftKey,
   useCodexAttachments,
@@ -102,6 +103,13 @@ export function SessionComposer({
   const [instructionDraft, setInstructionDraft] = useSessionDraft(draftScopeKey);
   const instructionAttachments = useCodexAttachments(draftScopeKey);
   const composer = useRef<HTMLFormElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useAutoResizeTextarea(textareaRef, instructionDraft, {
+    minHeight: conversation ? 48 : 66,
+    maxHeight: 220,
+    mobileMinHeight: 40,
+    mobileMaxHeight: 136,
+  });
   const slash = useSlashCommands({provider:"codex",host:selectedAgent?.host || "",cwd:selectedAgent?.cwd || "",sessionId:selectedAgent?.rollout?.id,
     draft:instructionDraft,setDraft:setInstructionDraft,disabled:!conversation || !selectedAppServerSession,
     onLocal:name => {
@@ -218,10 +226,11 @@ export function SessionComposer({
           )}
           {slash.panel}
           <textarea
+            ref={textareaRef}
             {...slash.inputProps}
             aria-label={tr("发送消息", "Send message")}
             maxLength={20000}
-            rows={3}
+            rows={conversation ? 1 : 3}
             value={instructionDraft}
             placeholder={
               liveDelivery

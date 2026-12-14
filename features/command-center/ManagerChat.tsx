@@ -24,6 +24,7 @@ import {
   useComposerAttachments,
 } from "@/features/conversation/use-composer-attachments";
 import { useSessionDraft } from "@/features/conversation/use-session-draft";
+import { useAutoResizeTextarea } from "@/features/conversation/use-auto-resize-textarea";
 import { useLocale } from "@/lib/i18n";
 import { taskStatus } from "./types";
 import type { WorkbenchClient } from "./use-workbench";
@@ -48,9 +49,20 @@ export function ManagerChat({
   const [sendAfterSetup, setSendAfterSetup] = useState(false);
   const request = useRef({ text: "", id: "" });
   const submittingRef = useRef(false);
-  const bottom = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
+  const interacting = useRef(false);
+  const lastUpwardIntentAt = useRef(0);
+  const lastScrollTop = useRef(0);
+  const [atBottom, setAtBottom] = useState(true);
   const [newBelow, setNewBelow] = useState(false);
+  useAutoResizeTextarea(textareaRef, draft, {
+    minHeight: 52,
+    maxHeight: 200,
+    mobileMinHeight: 42,
+    mobileMaxHeight: 132,
+  });
   const configured = Boolean(
     state.config.manager.host && state.config.manager.cwd,
   );
@@ -68,13 +80,73 @@ export function ManagerChat({
       ),
   );
   useEffect(() => {
-    if (state.messages.length && follow.current)
-      bottom.current?.scrollIntoView({ block: "nearest" });
-    else if (state.messages.length) {
+    const element = scrollerRef.current;
+    if (!element || typeof element.addEventListener !== "function") return;
+    let touchStartY = 0;
+
+    const detach = () => {
+      if (element.scrollHeight <= element.clientHeight + 2) return;
+      lastUpwardIntentAt.current = Date.now();
+      follow.current = false;
+      setAtBottom(false);
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      interacting.current = true;
+      if (event.touches.length === 1) touchStartY = event.touches[0].clientY;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      if (event.touches[0].clientY - touchStartY > 10 && follow.current) detach();
+    };
+    const onTouchEnd = () => {
+      interacting.current = false;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < -2 && follow.current) detach();
+    };
+    element.addEventListener("touchstart", onTouchStart, { passive: true });
+    element.addEventListener("touchmove", onTouchMove, { passive: true });
+    element.addEventListener("touchend", onTouchEnd, { passive: true });
+    element.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    element.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      element.removeEventListener("touchstart", onTouchStart);
+      element.removeEventListener("touchmove", onTouchMove);
+      element.removeEventListener("touchend", onTouchEnd);
+      element.removeEventListener("touchcancel", onTouchEnd);
+      element.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  useEffect(() => {
+    const element = scrollerRef.current;
+    if (!element || !state.messages.length) return;
+    if (follow.current && !interacting.current) {
+      element.scrollTop = element.scrollHeight;
+      lastScrollTop.current = element.scrollTop;
+    } else if (!follow.current) {
       const frame = requestAnimationFrame(() => setNewBelow(true));
       return () => cancelAnimationFrame(frame);
     }
   }, [state.messages.length]);
+
+  function scrollToLatest(smooth = true) {
+    const element = scrollerRef.current;
+    follow.current = true;
+    setAtBottom(true);
+    setNewBelow(false);
+    if (!element) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (smooth && typeof element.scrollTo === "function" && !reducedMotion) {
+      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    } else {
+      element.scrollTop = element.scrollHeight;
+    }
+    lastScrollTop.current = element.scrollTop;
+  }
   async function send(ready = false) {
     if (submittingRef.current) return;
     const text = draft.trim();
@@ -169,16 +241,34 @@ export function ManagerChat({
           </button>
         </div>
       </header>
+      <div className="manager-conversation-wrap">
       <div
+        ref={scrollerRef}
         className="manager-conversation"
         role="log"
         aria-label="总调度对话"
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current =
+          const nearBottom =
             element.scrollHeight - element.scrollTop - element.clientHeight <
             80;
-          if (follow.current) setNewBelow(false);
+          const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
+          const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
+          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 260;
+          if (scrolledUp) {
+            follow.current = false;
+            setAtBottom(false);
+          } else if (nearBottom && scrolledDown) {
+            lastUpwardIntentAt.current = 0;
+            follow.current = true;
+            setAtBottom(true);
+            setNewBelow(false);
+          } else if (nearBottom && !interacting.current && !recentUpwardIntent) {
+            follow.current = true;
+            setAtBottom(true);
+            setNewBelow(false);
+          }
+          lastScrollTop.current = element.scrollTop;
         }}
       >
         {!state.messages.length && (
@@ -287,22 +377,22 @@ export function ManagerChat({
             </div>
           ),
         )}
-        <div ref={bottom} />
+      </div>
+      {(!atBottom || newBelow) && state.messages.length > 0 && (
+        <button
+          type="button"
+          className={`conversation-jump ${newBelow ? "is-unread" : ""}`}
+          onClick={() => scrollToLatest(true)}
+        >
+          {newBelow && <span className="conversation-jump-dot" aria-hidden="true" />}
+          <ArrowDown size={14} />
+          {newBelow
+            ? tr("有新消息 · 回到底部", "New messages · Latest")
+            : tr("回到最新消息", "Jump to latest")}
+        </button>
+      )}
       </div>
       <div className="manager-compose-wrap">
-        {newBelow && (
-          <button
-            className="conversation-stop"
-            onClick={() => {
-              follow.current = true;
-              setNewBelow(false);
-              bottom.current?.scrollIntoView({ block: "nearest" });
-            }}
-          >
-            <ArrowDown size={14} />
-            回到最新消息
-          </button>
-        )}
         {!configured && (
           <div className="setup-callout">
             <span>选择运行总调度的主机和目录，即可开始对话。</span>
@@ -365,8 +455,9 @@ export function ManagerChat({
             }}
           />
           <textarea
+            ref={textareaRef}
             aria-label={tr("发送给总调度", "Message coordinator")}
-            rows={3}
+            rows={1}
             maxLength={16000}
             placeholder={tr(
               "说说你想做什么，或者问问项目现在怎么样…（支持拖拽或粘贴附件）",

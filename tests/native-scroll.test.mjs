@@ -151,3 +151,98 @@ test("async history opens at latest, upward reading stays put, older pages retai
     await act(() => root.unmount());
   }
 });
+
+test("active touch drag and upward wheel never fight ResizeObserver or streaming updates", async () => {
+  let api;
+  function Harness(props) {
+    api = useNativeScroll(props);
+    return h(
+      "div",
+      { ref: api.scroll, onScroll: api.onScroll },
+      h("div", { ref: api.content }),
+    );
+  }
+  const root = createRoot(document.getElementById("root"));
+  let history = { messages: ["initial"] };
+  const render = (extra = {}) =>
+    act(() =>
+      root.render(
+        h(Harness, {
+          history,
+          turns: [],
+          ready: true,
+          working: true,
+          ...extra,
+        }),
+      ),
+    );
+  try {
+    await render();
+    const viewport = document.querySelector("#root > div");
+    let height = 2000,
+      top = 0;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => height },
+      clientHeight: { get: () => 400 },
+      scrollTop: {
+        get: () => top,
+        set: (value) => {
+          top = Math.max(0, Math.min(value, height - 400));
+        },
+      },
+    });
+    await render({ turns: [{ id: "t1" }] });
+    assert.equal(top, 1600);
+    assert.equal(api.atBottom, true);
+    assert.equal(api.hasUnread, false);
+
+    // Simulate finger touching down and dragging downward (scrolling up into history)
+    const touchStart = new window.Event("touchstart");
+    Object.defineProperty(touchStart, "touches", { value: [{ clientY: 300 }] });
+    const touchMove = new window.Event("touchmove");
+    Object.defineProperty(touchMove, "touches", { value: [{ clientY: 332 }] });
+    const touchEnd = new window.Event("touchend");
+
+    await act(() => {
+      viewport.dispatchEvent(touchStart);
+      viewport.dispatchEvent(touchMove);
+    });
+    assert.equal(api.atBottom, false, "upward touch drag must immediately detach bottom-follow");
+
+    // Simulate streaming growth + ResizeObserver while finger is still down
+    viewport.scrollTop = 1560; // still within 80px of bottom, must NOT snap back!
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    height = 2400;
+    history = { messages: ["initial", "streamed chunk"] };
+    await render({ turns: [{ id: "t1", partial: "more" }] });
+    await act(() => resize());
+    assert.equal(top, 1560, "streaming and ResizeObserver must never yank active touch drag back to bottom");
+    assert.equal(api.hasUnread, true, "new streamed content while scrolled up sets unread badge");
+
+    await act(() => viewport.dispatchEvent(touchEnd));
+    assert.equal(top, 1560, "releasing finger must stay at reading position");
+
+    // Jump back to bottom clears unread state
+    await act(() => api.toBottom());
+    assert.equal(top, 2000);
+    assert.equal(api.atBottom, true);
+    assert.equal(api.hasUnread, false);
+
+    // Upward mouse wheel followed by small smooth-scroll frames (3px each) must stay detached
+    const wheelUp = new window.Event("wheel");
+    Object.defineProperty(wheelUp, "deltaY", { value: -40 });
+    await act(() => viewport.dispatchEvent(wheelUp));
+    assert.equal(api.atBottom, false, "upward wheel must immediately detach bottom-follow");
+    for (let step = 1; step <= 10; step++) {
+      viewport.scrollTop = 2000 - step * 3;
+      await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    }
+    assert.equal(
+      api.atBottom,
+      false,
+      "small smooth-scroll upward frames inside the 80px zone must not snap atBottom back to true",
+    );
+  } finally {
+    await act(() => root.unmount());
+  }
+});

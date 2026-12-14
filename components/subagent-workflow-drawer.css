@@ -6,6 +6,8 @@
   backdrop-filter: blur(2px);
   display: flex;
   justify-content: flex-end;
+  touch-action: none;
+  overscroll-behavior: none;
   animation: subagent-backdrop-in 150ms ease-out;
 }
 
@@ -233,9 +235,13 @@
 /* Scrollable body: MUST be block-level scroll viewport so children never flex-shrink */
 .subagent-drawer-body {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 16px 18px 32px;
   display: block;
   scrollbar-width: thin;

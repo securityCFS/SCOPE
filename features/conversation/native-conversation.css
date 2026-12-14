@@ -81,6 +81,7 @@
 .native-messages-wrap {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -88,17 +89,30 @@
 .native-messages {
   overflow-anchor: none;
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 24px max(24px, calc((100% - 760px) / 2));
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
+.native-messages > div {
+  min-width: 0;
+  max-width: 100%;
+}
 .native-turn {
   margin-bottom: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 .native-message {
   margin: 0 0 18px;
+  min-width: 0;
+  max-width: 100%;
   font-size: 14px;
   line-height: 1.75;
   overflow-wrap: anywhere;
@@ -113,7 +127,7 @@
   max-width: min(86%, 620px);
 }
 .native-message.assistant {
-  max-width: 760px;
+  max-width: min(100%, 760px);
 }
 .native-message .markdown-body > :first-child {
   margin-top: 0;
@@ -209,7 +223,7 @@
 .monitor-shell[data-ui-theme="light"] .native-composer textarea,
 .monitor-shell[data-ui-theme="dark"] .native-composer textarea {
   width: 100%;
-  min-height: 48px;
+  min-height: 44px;
   max-height: 180px;
   padding: 0;
   margin: 0;
@@ -218,11 +232,11 @@
   border-radius: 0;
   box-shadow: none;
   outline: none;
-  resize: vertical;
+  resize: none;
   color: var(--text);
   font: inherit;
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.65;
 }
 .monitor-shell[data-ui-theme] .native-composer textarea:disabled {
   opacity: 0.65;
