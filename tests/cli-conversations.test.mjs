@@ -715,3 +715,65 @@ test("AGY session commands are never wiped by empty snapshots and commands route
   assert.deepEqual(body.commands.map((c) => c.name), ["compact"]);
   assert.equal(body.commands[0].kind, "native");
 });
+
+test("ambiguous launch self-heals on remote not_found poll and persisted pre-auth SSH failures recover on load", async (t) => {
+  let launchCount = 0;
+  let pollResult = { status: "not_found", notFound: true, error: "远端未收到启动请求（任务未创建，可安全重试）" };
+  const { client, options } = await service(t, {
+    launch: async () => {
+      launchCount += 1;
+      if (launchCount === 1) throw new Error("远端命令超过 20 秒");
+      return { sessionId: "recovered-sid" };
+    },
+    poll: async () => pollResult,
+  });
+
+  // 1. Ambiguous timeout initially locks as "unknown", then authoritative remote not_found heals it to failed (notLaunched).
+  const first = await client.send({ host: "test-host", cwd: "/workspace", provider: "antigravity", prompt: "try once" });
+  assert.equal(first.status, "unknown");
+  const healed = await client.read(first.key);
+  assert.equal(healed.status, "failed");
+  assert.equal(healed.turns[0].status, "failed");
+  assert.equal(healed.turns[0].notLaunched, true);
+  assert.match(healed.turns[0].error, /远端命令超过 20 秒/);
+
+  // 2. Retrying inside the same session succeeds without hitting "上一轮未返回可续接的会话标识".
+  pollResult = { status: "completed", text: "ok", sessionId: "recovered-sid" };
+  const retried = await client.send({ key: first.key, prompt: "try again" });
+  assert.equal(retried.status, "running");
+  assert.equal(launchCount, 2);
+
+  // 3. A persisted zombie session whose launch died during pre-auth SSH handshake self-heals immediately on load().
+  await writeFile(
+    options.filename,
+    JSON.stringify([
+      {
+        key: "cli:zombie-preauth",
+        host: "test-host",
+        cwd: "/workspace",
+        provider: "antigravity",
+        sessionId: null,
+        title: "Stuck task",
+        status: "unknown",
+        updatedAt: Date.now() - 60_000,
+        turns: [
+          {
+            id: "11111111-1111-4111-8111-111111111112",
+            prompt: "stuck prompt",
+            text: "",
+            status: "launching",
+            createdAt: Date.now() - 60_000,
+            error: "Connection closed by 10.0.0.1 port 22\r\n",
+          },
+        ],
+      },
+    ]),
+    "utf8",
+  );
+  const reloaded = await new CliConversations(options).load();
+  const fixed = reloaded.view(reloaded.sessions.get("cli:zombie-preauth"));
+  assert.equal(fixed.status, "failed");
+  assert.equal(fixed.turns[0].status, "failed");
+  assert.equal(fixed.turns[0].notLaunched, true);
+  assert.match(fixed.turns[0].error, /启动前中断/);
+});

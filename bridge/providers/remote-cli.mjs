@@ -5,6 +5,19 @@ import { nativeGuardCommand } from "./native-session-state.mjs";
 import { claudeInteractiveCommand } from "./claude-interactive.mjs";
 import { antigravityInteractiveCommand } from "./antigravity-interactive.mjs";
 
+const PRE_LAUNCH_SSH_RE =
+  /(?:kex_exchange_identification|connection timed out during banner exchange|connection closed by [^\r\n]+ port \d+|connection refused|could not resolve hostname|no route to host|network is unreachable|permission denied|host key verification failed|ssh:\s*connect to host [^\r\n]+:\s*(?:connection|operation) timed out)/i;
+
+/**
+ * True only when OpenSSH failed before authenticating or invoking the remote
+ * command (e.g. banner exchange timeout / pre-auth closed / DNS / refused).
+ * Post-auth drops ("Connection to <host> closed by remote host") and command
+ * timeouts remain ambiguous so SCOPE never risks launching a duplicate agent.
+ */
+export function isPreLaunchSshFailure(message = "") {
+  return PRE_LAUNCH_SSH_RE.test(String(message || ""));
+}
+
 export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = {}) {
   const script = readFile(new URL("./remote-job.py", import.meta.url), "utf8");
   async function call(host, payload) {
@@ -66,15 +79,27 @@ export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = 
           ...(effectiveTask.agyProfile ? { agyProfile: effectiveTask.agyProfile } : {}),
         });
       }
-      const result = await call(effectiveTask.host, {
-        operation: "launch",
-        id: effectiveTask.id,
-        command,
-        ...(effectiveTask.interactive ? { interactiveConfig: { ...effectiveTask, executable: effectiveProvider.executable || (effectiveTask.provider === "antigravity" ? "agy" : "claude"), model: effectiveProvider.model } } : {}),
-        // Interactive shell startup may spawn zsh and consume stdin before the
-        // agent starts. Pass the quoted prompt in the command, never shell stdin.
-        input: "",
-      });
+      let result;
+      try {
+        result = await call(effectiveTask.host, {
+          operation: "launch",
+          id: effectiveTask.id,
+          command,
+          ...(effectiveTask.interactive ? { interactiveConfig: { ...effectiveTask, executable: effectiveProvider.executable || (effectiveTask.provider === "antigravity" ? "agy" : "claude"), model: effectiveProvider.model } } : {}),
+          // Interactive shell startup may spawn zsh and consume stdin before the
+          // agent starts. Pass the quoted prompt in the command, never shell stdin.
+          input: "",
+        });
+      } catch (error) {
+        if (isPreLaunchSshFailure(error?.message)) {
+          const wrapped = new Error(
+            `SSH 连接在启动前中断（远端任务未创建，可安全重试）：${String(error.message || "").trim()}`,
+          );
+          wrapped.beforeLaunch = true;
+          throw wrapped;
+        }
+        throw error;
+      }
       return { kind: "remote-cli", id: task.id, remotePath: result.remotePath };
     },
     async poll(task) {

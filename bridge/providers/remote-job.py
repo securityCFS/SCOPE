@@ -104,7 +104,16 @@ elif request["operation"] not in ("status", "archive", "restore"):
     raise ValueError("unsupported operation")
 
 status_file = root / "status.json"
-result = json.loads(status_file.read_text()) if status_file.exists() else {"status": "unknown", "error": "等待启动回执；不会重复启动"}
+if not root.exists():
+    result = {
+        "status": "not_found",
+        "notFound": True,
+        "error": "远端未收到启动请求（任务未创建，可安全重试）",
+    }
+elif status_file.exists():
+    result = json.loads(status_file.read_text())
+else:
+    result = {"status": "unknown", "error": "等待启动回执；不会重复启动"}
 if result.get("status") == "running":
     try:
         os.kill(result["pid"], 0)
