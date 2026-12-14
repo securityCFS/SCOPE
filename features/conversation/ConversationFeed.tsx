@@ -315,30 +315,117 @@ export const ConversationFeed = memo(function ConversationFeed({
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const { prefs: subagentPrefs } = useSubagentDisplayPrefs();
+  const { tr } = useLocale();
   const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const interacting = useRef(false);
+  const lastUpwardIntentAt = useRef(0);
+  const lastScrollTop = useRef(0);
   const anchor = useRef<{ height: number; top: number } | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
   const [newBelow, setNewBelow] = useState(false);
-  function toBottom() {
+
+  function toBottom(smooth = false) {
     const element = scroll.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    if (element) {
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (smooth && typeof element.scrollTo === "function" && !reducedMotion) {
+        element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+      } else {
+        element.scrollTop = element.scrollHeight;
+      }
+      lastScrollTop.current = element.scrollTop;
+    }
     follow.current = true;
+    setAtBottom(true);
     setNewBelow(false);
   }
+
+  useEffect(() => {
+    const element = scroll.current;
+    if (!element || typeof element.addEventListener !== "function") return;
+    let touchStartY = 0;
+
+    const detachFollow = () => {
+      if (element.scrollHeight <= element.clientHeight + 2) return;
+      lastUpwardIntentAt.current = Date.now();
+      follow.current = false;
+      setAtBottom(false);
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      interacting.current = true;
+      if (event.touches.length === 1) touchStartY = event.touches[0].clientY;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      if (event.touches[0].clientY - touchStartY > 10 && follow.current) {
+        detachFollow();
+      }
+    };
+    const onTouchEnd = () => {
+      interacting.current = false;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse") {
+        const rect = element.getBoundingClientRect();
+        if (event.clientX >= rect.right - 22) interacting.current = true;
+      } else {
+        interacting.current = true;
+      }
+    };
+    const onPointerEnd = () => {
+      interacting.current = false;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < -2 && follow.current) detachFollow();
+    };
+
+    element.addEventListener("touchstart", onTouchStart, { passive: true });
+    element.addEventListener("touchmove", onTouchMove, { passive: true });
+    element.addEventListener("touchend", onTouchEnd, { passive: true });
+    element.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    element.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerEnd, { passive: true });
+    window.addEventListener("pointercancel", onPointerEnd, { passive: true });
+    element.addEventListener("wheel", onWheel, { passive: true });
+
+    return () => {
+      element.removeEventListener("touchstart", onTouchStart);
+      element.removeEventListener("touchmove", onTouchMove);
+      element.removeEventListener("touchend", onTouchEnd);
+      element.removeEventListener("touchcancel", onTouchEnd);
+      element.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerEnd);
+      window.removeEventListener("pointercancel", onPointerEnd);
+      element.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element) return;
     if (anchor.current) {
       element.scrollTop =
         anchor.current.top + element.scrollHeight - anchor.current.height;
+      lastScrollTop.current = element.scrollTop;
       anchor.current = null;
-    } else if (follow.current) element.scrollTop = element.scrollHeight;
-    else setNewBelow(true);
+    } else if (follow.current && !interacting.current) {
+      element.scrollTop = element.scrollHeight;
+      lastScrollTop.current = element.scrollTop;
+    } else if (!follow.current) {
+      setNewBelow(true);
+    }
   }, [events, working]);
   useEffect(() => {
     const observer = new ResizeObserver(() => {
-      if (follow.current && scroll.current)
+      if (follow.current && !interacting.current && !anchor.current && scroll.current) {
         scroll.current.scrollTop = scroll.current.scrollHeight;
+        lastScrollTop.current = scroll.current.scrollTop;
+      }
     });
     if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
@@ -347,6 +434,8 @@ export const ConversationFeed = memo(function ConversationFeed({
     if (!sentAt || !scroll.current) return;
     follow.current = true;
     scroll.current.scrollTop = scroll.current.scrollHeight;
+    lastScrollTop.current = scroll.current.scrollTop;
+    setAtBottom(true);
     setNewBelow(false);
   }, [sentAt]);
   async function older() {
@@ -354,6 +443,7 @@ export const ConversationFeed = memo(function ConversationFeed({
     if (element)
       anchor.current = { height: element.scrollHeight, top: element.scrollTop };
     follow.current = false;
+    setAtBottom(false);
     await onOlder();
     requestAnimationFrame(() => {
       anchor.current = null;
@@ -378,10 +468,26 @@ export const ConversationFeed = memo(function ConversationFeed({
         aria-label="会话消息"
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current =
+          const nearBottom =
             element.scrollHeight - element.scrollTop - element.clientHeight <
             80;
-          if (follow.current) setNewBelow(false);
+          const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
+          const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
+          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 260;
+          if (scrolledUp) {
+            follow.current = false;
+            setAtBottom(false);
+          } else if (nearBottom && scrolledDown) {
+            lastUpwardIntentAt.current = 0;
+            follow.current = true;
+            setAtBottom(true);
+            setNewBelow(false);
+          } else if (nearBottom && !interacting.current && !recentUpwardIntent) {
+            follow.current = true;
+            setAtBottom(true);
+            setNewBelow(false);
+          }
+          lastScrollTop.current = element.scrollTop;
         }}
       >
         <div className="conversation-messages" ref={content}>
@@ -497,10 +603,17 @@ export const ConversationFeed = memo(function ConversationFeed({
           {children}
         </div>
       </div>
-      {newBelow && (
-        <button className="conversation-jump" onClick={toBottom}>
+      {(!atBottom || newBelow) && (
+        <button
+          type="button"
+          className={`conversation-jump ${newBelow ? "is-unread" : ""}`}
+          onClick={() => toBottom(true)}
+        >
+          {newBelow && <span className="conversation-jump-dot" aria-hidden="true" />}
           <ArrowDown size={14} />
-          回到最新消息
+          {newBelow
+            ? tr("有新消息 · 回到底部", "New messages · Latest")
+            : tr("回到最新消息", "Jump to latest")}
         </button>
       )}
     </div>

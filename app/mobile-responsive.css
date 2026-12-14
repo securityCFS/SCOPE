@@ -3,10 +3,37 @@
  */
 
 @media (max-width: 880px) {
+  html,
+  body {
+    height: 100%;
+    overflow: hidden !important;
+    overscroll-behavior: none;
+  }
+
   .monitor-shell {
-    height: 100vh;
     height: 100dvh;
+    height: var(--app-height, 100dvh);
+    min-height: 0 !important;
     overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar:not(.mobile-open) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .monitor-shell[data-ui-theme] .mobile-backdrop {
+    touch-action: none;
+    overscroll-behavior: none;
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .host-sidebar-collapse {
@@ -260,9 +287,16 @@
     gap: 6px;
     overflow-x: auto;
     overflow-y: hidden;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+    scroll-snap-type: x proximity;
     scrollbar-width: none;
-    padding-bottom: 1px;
+    padding: 0 12px 1px 0;
+  }
+
+  .monitor-shell[data-ui-theme] .conversation-header-actions > * {
+    scroll-snap-align: start;
   }
 
   .monitor-shell[data-ui-theme] .conversation-header-actions::-webkit-scrollbar {
@@ -292,6 +326,8 @@
     z-index: 1590;
     background: rgba(0, 0, 0, 0.42);
     backdrop-filter: blur(2px);
+    touch-action: none;
+    overscroll-behavior: none;
   }
 
   .monitor-shell[data-ui-theme] .port-forwards-popover {
@@ -359,6 +395,52 @@
   .monitor-shell[data-ui-theme] .native-messages,
   .monitor-shell[data-ui-theme] .conversation-messages {
     padding: 14px 14px 20px;
+  }
+
+  .monitor-shell[data-ui-theme] .native-messages,
+  .monitor-shell[data-ui-theme] .conversation-feed,
+  .monitor-shell[data-ui-theme] .manager-conversation {
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+
+  .monitor-shell[data-ui-theme] .native-messages > div,
+  .monitor-shell[data-ui-theme] .native-turn,
+  .monitor-shell[data-ui-theme] .native-message-block,
+  .monitor-shell[data-ui-theme] .native-message,
+  .monitor-shell[data-ui-theme] .markdown-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .monitor-shell[data-ui-theme] .markdown-body pre,
+  .monitor-shell[data-ui-theme] .markdown-body table,
+  .monitor-shell[data-ui-theme] .markdown-body .katex-display,
+  .monitor-shell[data-ui-theme] .markdown-body .formula-preview {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  /* Compact virtual-keyboard state: keep messages & composer comfortably visible */
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .conversation-bottom,
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .native-compose-wrap,
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .chat-workspace .surface-manager .manager-compose-wrap {
+    padding-bottom: 6px;
+  }
+
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .conversation-header,
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .native-conversation .conversation-header {
+    padding: 6px 12px;
+    gap: 4px;
+  }
+
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .conversation-header small,
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .native-conversation .conversation-header small,
+  html[data-mobile-keyboard-open="true"] .monitor-shell[data-ui-theme] .native-lock-banner {
+    display: none;
   }
 
   .monitor-shell[data-ui-theme] .conversation-tool {
@@ -725,18 +807,28 @@
     display: none;
   }
 
-  /* Stack lock banner cleanly so text & unlock button never crowd */
+  /* Stack lock banner cleanly & keep compact on phones */
   .monitor-shell[data-ui-theme] .native-lock-banner {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    align-items: center;
     gap: 8px;
-    padding: 10px 12px;
-    margin: 0 0 8px;
+    padding: 7px 10px;
+    margin: 0 0 6px;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .monitor-shell[data-ui-theme] .native-lock-banner-main {
+    min-width: 0;
+    flex: 1;
   }
 
   .monitor-shell[data-ui-theme] .native-lock-banner-btn {
-    align-self: flex-end;
-    min-height: 32px;
+    align-self: center;
+    flex-shrink: 0;
+    min-height: 28px;
+    padding: 0 8px;
+    font-size: 11px;
   }
 
   /* Full-width native sheet feel for subagent drawer and dialogs */
@@ -876,5 +968,23 @@
     min-height: 31px;
     padding: 0 7px;
     font-size: 11.5px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .monitor-shell button,
+  .monitor-shell summary,
+  .monitor-shell a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .monitor-shell .markdown-code-copy {
+    min-height: 28px;
+    padding: 0 9px;
+  }
+
+  .monitor-shell .conversation-jump {
+    min-height: 36px;
+    padding: 0 15px;
   }
 }

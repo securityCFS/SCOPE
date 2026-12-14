@@ -72,6 +72,73 @@ function MarkdownImage({ src, alt, title }: { src: string; alt?: string; title?:
   return <img className="markdown-image" src={imageSrc} alt={alt || tr("Agent 引用的图片", "Embedded image")} title={title || alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
+function MarkdownCodeBlock({
+  className,
+  source,
+  children,
+}: {
+  className?: string;
+  source: string;
+  children: ReactNode;
+}) {
+  const { tr } = useLocale();
+  const [copied, setCopied] = useState(false);
+  const langMatch = (className || "").match(/language-([^\s]+)/i);
+  const language = langMatch ? langMatch[1] : "";
+
+  async function copyCode() {
+    const text = source.replace(/\n$/, "");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const helper = document.createElement("textarea");
+        helper.value = text;
+        helper.setAttribute("readonly", "");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand("copy");
+        document.body.removeChild(helper);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* clipboard may be blocked in restricted contexts */
+    }
+  }
+
+  return (
+    <div className="markdown-code-block">
+      <div className="markdown-code-head">
+        <span className="markdown-code-lang">{language || tr("代码", "code")}</span>
+        <button
+          type="button"
+          className={`markdown-code-copy ${copied ? "is-copied" : ""}`}
+          aria-label={copied ? tr("已复制代码", "Code copied") : tr("复制代码", "Copy code")}
+          onClick={() => void copyCode()}
+        >
+          {copied ? (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          ) : (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+            </svg>
+          )}
+          <span>{copied ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
+        </button>
+      </div>
+      <pre>
+        <code className={className}>{children}</code>
+      </pre>
+    </div>
+  );
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
   value, className = "", remoteHost, remoteCwd, RemoteFileLink, RemotePortLink,
 }: {
@@ -89,7 +156,11 @@ export const MarkdownContent = memo(function MarkdownContent({
         const source = String(child.props.children ?? "");
         if (/^language-(?:tex|latex|math|katex)$/.test(child.props.className || "")) return <FormulaCodeBlock source={source} />;
         // Code blocks never pass through the inline formula heuristic.
-        return <pre {...props}><code className={child.props.className}>{child.props.children}</code></pre>;
+        return (
+          <MarkdownCodeBlock className={child.props.className} source={source}>
+            {child.props.children}
+          </MarkdownCodeBlock>
+        );
       }
       return <pre {...props}>{children}</pre>;
     },

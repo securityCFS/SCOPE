@@ -100,6 +100,8 @@ test("formula code previews, source toggle and ordinary code render through the 
     assert.equal(container.querySelectorAll(".inline-formula-code .katex").length, 1);
     assert.match(container.querySelector(".formula-note").textContent, /未提供宏定义/);
     assert.equal(container.querySelector("pre code.language-python").textContent.trim(), String.raw`print("\pi")`);
+    assert.equal(container.querySelector(".markdown-code-block .markdown-code-lang").textContent, "python");
+    assert.ok(container.querySelector(".markdown-code-block .markdown-code-copy"));
     await act(() => container.querySelector(".formula-toolbar button").click());
     assert.equal(container.querySelector(".formula-code-block pre code").textContent.trim(), formula);
     await act(() => container.querySelector(".formula-toolbar button").click());

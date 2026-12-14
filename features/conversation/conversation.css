@@ -1,9 +1,47 @@
 /* The main work area is a chat. Monitoring lives in the auxiliary dialog. */
 .monitor-shell[data-ui-theme] .monitor-columns.chat-workspace {
-  grid-template-columns: 270px minmax(0, 1fr);
+  position: relative;
+  grid-template-columns: var(--sidebar-width, 270px) minmax(0, 1fr);
 }
 .monitor-shell[data-ui-theme] .monitor-columns.chat-workspace.hosts-collapsed {
   grid-template-columns: 54px minmax(0, 1fr);
+}
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-width, 270px) - 4px);
+  width: 8px;
+  z-index: 18;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--blue, var(--muted));
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.monitor-shell.is-resizing .sidebar-resizer::after {
+  opacity: 0.72;
+}
+.monitor-shell.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+.monitor-columns.hosts-collapsed .sidebar-resizer {
+  display: none;
 }
 .chat-workspace .surface-manager {
   display: flex;
@@ -337,14 +375,19 @@
 .conversation-feed {
   flex: 1;
   min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   scroll-behavior: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
   overflow-anchor: none;
 }
 .conversation-messages {
+  width: 100%;
+  min-width: 0;
   max-width: 800px;
   margin: 0 auto;
   padding: 28px 32px 36px;
@@ -509,9 +552,37 @@
   bottom: 14px;
   left: 50%;
   transform: translateX(-50%);
-  border-radius: 20px;
-  box-shadow: 0 3px 12px #0001;
+  z-index: 12;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
   white-space: nowrap;
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.conversation-jump:hover {
+  background: var(--panel);
+  border-color: var(--muted-2, var(--line));
+}
+.conversation-jump:active {
+  transform: translateX(-50%) scale(0.97);
+}
+.conversation-jump.is-unread {
+  border-color: color-mix(in srgb, var(--blue, #3b82f6) 55%, var(--line));
+}
+.conversation-jump-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue, #3b82f6);
+  flex-shrink: 0;
 }
 .conversation-bottom {
   flex-shrink: 0;
@@ -542,9 +613,9 @@
 .monitor-shell[data-ui-theme="light"] .chat-compose-surface textarea,
 .monitor-shell[data-ui-theme="dark"] .chat-compose-surface textarea {
   width: 100%;
-  min-height: 70px;
+  min-height: 48px;
   max-height: 220px;
-  resize: vertical;
+  resize: none;
   border: 0;
   padding: 0;
   box-shadow: none;
@@ -553,7 +624,7 @@
   color: var(--text);
   font: inherit;
   font-size: 14px;
-  line-height: 1.8;
+  line-height: 1.7;
 }
 .chat-compose-surface .session-reply-actions {
   margin-top: 8px;
@@ -703,6 +774,8 @@
 .session-drawer-body {
   padding: 14px 16px 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   display: grid;
   gap: 12px;
 }
@@ -785,6 +858,9 @@
   display: none;
 }
 @media (max-width: 880px) {
+  .sidebar-resizer {
+    display: none;
+  }
   .monitor-shell[data-ui-theme] .monitor-columns.chat-workspace,
   .monitor-shell[data-ui-theme]
     .monitor-columns.chat-workspace.hosts-collapsed {
@@ -803,6 +879,7 @@
 @media (max-width: 720px) {
   .monitor-shell[data-ui-theme] {
     height: 100dvh;
+    height: var(--app-height, 100dvh);
     min-height: 0;
     overflow: hidden;
     display: flex;

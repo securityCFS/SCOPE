@@ -49,7 +49,8 @@
 }
 /* Workspace navigation and conversation surfaces use the shared light/dark tokens. */
 .monitor-shell[data-ui-theme] .monitor-columns.workbench-mode {
-  grid-template-columns: 248px minmax(0, 1fr);
+  position: relative;
+  grid-template-columns: var(--sidebar-width, 270px) minmax(0, 1fr);
 }
 .monitor-shell[data-ui-theme] .monitor-columns.workbench-mode.hosts-collapsed {
   grid-template-columns: 54px minmax(0, 1fr);
@@ -99,6 +100,7 @@
   }
   .host-sidebar:not(.mobile-open) {
     visibility: hidden;
+    pointer-events: none;
   }
   .host-sidebar.collapsed.mobile-open .workspace-primary-nav span {
     display: inline;
@@ -134,6 +136,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 304px;
   overflow: hidden;
+  overscroll-behavior: contain;
   background: var(--bg);
   color: var(--text);
 }
@@ -142,10 +145,16 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .workbench-activity {
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   min-width: 0;
   border-left: 1px solid var(--line-soft);
   padding: 24px 16px;
@@ -249,10 +258,23 @@
   min-height: 0;
   flex: 1;
 }
+.manager-conversation-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .manager-conversation {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 0 34px 24px;
   scrollbar-color: var(--line) transparent;
 }
@@ -371,11 +393,11 @@
 .monitor-shell[data-ui-theme] .manager-composer textarea {
   display: block;
   width: 100%;
-  min-height: 66px;
+  min-height: 52px;
   max-height: 220px;
   border: 0;
   outline: none;
-  resize: vertical;
+  resize: none;
   padding: 0;
   font: inherit;
   font-size: 14px;
@@ -1003,7 +1025,10 @@
   .workbench-surface {
     display: block;
     grid-template-columns: minmax(0, 1fr);
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
   .workbench-activity {
     border-left: 0;
@@ -1053,7 +1078,7 @@
     padding: 12px 16px 18px;
   }
   .workbench-primary {
-    min-height: 560px;
+    min-height: 0;
   }
   .workbench-activity {
     padding: 20px;

@@ -12,6 +12,7 @@ import { useNativeHistory, type NativeSubagent } from "./use-native-history";
 import { InlineTaskSubagentGroup, NativeHistoryView, NativeSubagentsPanel } from "./NativeHistoryView";
 import { NativeErrorCard } from "./NativeErrorCard";
 import { useNativeScroll } from "./use-native-scroll";
+import { useAutoResizeTextarea } from "./use-auto-resize-textarea";
 import { setSessionDraft, useSessionDraft } from "./use-session-draft";
 import { NativeModelControl } from "./NativeModelControl";
 import { NativeElicitation } from "./NativeElicitation";
@@ -251,6 +252,13 @@ const NativeComposerForm = memo(function NativeComposerForm({
 }) {
   const [draft, setDraft] = useSessionDraft(entry.key);
   const composer = useRef<HTMLFormElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useAutoResizeTextarea(textareaRef, draft, {
+    minHeight: 44,
+    maxHeight: 180,
+    mobileMinHeight: 40,
+    mobileMaxHeight: 132,
+  });
   const { tr } = useLocale();
   const attach = useComposerAttachments({
     host: entry.host,
@@ -335,6 +343,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
         />
         {slash.panel}
         <textarea
+          ref={textareaRef}
           {...slash.inputProps}
           aria-label={tr("发送消息", "Send message")}
           placeholder={
@@ -363,7 +372,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
                         : tr("加入消息队列（当前轮完成后自动发送，或点 → 立即引导）…", "Queue a follow-up (runs next, or tap → to steer)…")
                       : tr("继续对话…（支持拖拽或粘贴附件）", "Continue conversation… (drop or paste files)")
           }
-          rows={2}
+          rows={1}
           disabled={isComposerReadOnly || !entry.cwd}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
@@ -875,7 +884,7 @@ export function NativeConversation({
     () => (optimisticTurn ? [...(conversation?.turns || []), optimisticTurn] : conversation?.turns),
     [conversation?.turns, optimisticTurn],
   );
-  const { scroll, content, onScroll, toBottom, older, atBottom } = useNativeScroll({
+  const { scroll, content, onScroll, toBottom, older, atBottom, hasUnread } = useNativeScroll({
     history: nativeHistory.history,
     turns: scrollTurns,
     ready:
@@ -1586,9 +1595,16 @@ export function NativeConversation({
         </div>
       </div>
       {!atBottom && (
-        <button type="button" className="conversation-jump" onClick={toBottom}>
+        <button
+          type="button"
+          className={`conversation-jump ${hasUnread ? "is-unread" : ""}`}
+          onClick={() => toBottom(true)}
+        >
+          {hasUnread && <span className="conversation-jump-dot" aria-hidden="true" />}
           <ArrowDown size={14} />
-          {tr("回到最新消息", "Jump to latest")}
+          {hasUnread
+            ? tr("有新消息 · 回到底部", "New messages · Latest")
+            : tr("回到最新消息", "Jump to latest")}
         </button>
       )}
     </div>
