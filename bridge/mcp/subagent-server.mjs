@@ -82,9 +82,8 @@ export const MCP_TOOLS = [
         },
         effort: {
           type: "string",
-          enum: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
           description:
-            "Optional reasoning effort level supported by the chosen model (call subagent_models to check exact supported levels; for Antigravity, specify model alongside effort).",
+            "Optional reasoning effort level supported by the chosen model (e.g. 'low', 'medium', 'high', 'xhigh', 'max', or Codex 'ultra'/'persistent'; call subagent_models to check exact supported levels; for Antigravity, specify model alongside effort).",
         },
         agyProfile: {
           type: "string",
@@ -104,7 +103,7 @@ export const MCP_TOOLS = [
   {
     name: "subagent_wait",
     description:
-      "Wait for one or more cross-model subagents to complete (or pause for human permission approval) and return concise, synthesized summaries plus diff stats without flooding the main context.",
+      "Wait for one or more cross-model subagents to complete (or pause in status='waiting_permission' with full waitingPermissions details so you can review and approve/deny via subagent_approve) and return concise summaries plus diff stats.",
     inputSchema: {
       type: "object",
       required: ["subagentIds"],
@@ -156,6 +155,37 @@ export const MCP_TOOLS = [
           enum: ["queue", "steer"],
           default: "queue",
           description: "'queue' waits for current turn end; 'steer' interrupts/redirects mid-turn when supported.",
+        },
+      },
+    },
+  },
+  {
+    name: "subagent_approve",
+    description:
+      "Approve or deny a pending permission request raised by one of your cross-model subagents (returned in subagent_wait or subagent_status under waitingPermissions). " +
+      "Review the tool/command/path first: approve routine, in-scope reads, tests, and edits inside isolated worktrees; deny or escalate destructive, out-of-scope, or credential-access actions to the user. " +
+      "After approving, call subagent_wait again to continue waiting for completion.",
+    inputSchema: {
+      type: "object",
+      required: ["subagentId", "requestId", "decision"],
+      properties: {
+        subagentId: { type: "string", description: "The subagentId that raised the permission request." },
+        requestId: {
+          type: "string",
+          description: "The requestId (or id) from waitingPermissions returned by subagent_wait / subagent_status.",
+        },
+        decision: {
+          type: "string",
+          enum: ["allow", "deny", "cancel"],
+          description: "Approval decision: 'allow', 'deny', or 'cancel'.",
+        },
+        optionId: {
+          type: "string",
+          description: "Optional provider-specific optionId from waitingPermissions[].options (auto-selected if omitted).",
+        },
+        answers: {
+          type: "object",
+          description: "Optional key-value answers if the subagent asked structured user-input questions.",
         },
       },
     },
@@ -340,6 +370,19 @@ export function createMcpHandler({
       return bridgeApi("POST", `/api/subagents/${id}/message`, {
         message: args.message,
         mode: args.mode || "queue",
+      });
+    }
+    if (name === "subagent_approve") {
+      const id = encodeURIComponent(String(args.subagentId || "").trim());
+      if (!id) throw new Error("subagentId is required");
+      if (!args.requestId) throw new Error("requestId is required");
+      return bridgeApi("POST", `/api/subagents/${id}/permission`, {
+        requestId: String(args.requestId),
+        decision: String(args.decision || "deny"),
+        ...(args.optionId !== undefined ? { optionId: String(args.optionId) } : {}),
+        ...(args.answers ? { answers: args.answers } : {}),
+        callerParentSessionId: ctx.parentSessionId,
+        callerParentKey: ctx.parentKey,
       });
     }
     if (name === "subagent_diff") {

@@ -1211,6 +1211,28 @@ export class CrossModelSubagentService {
               /* ignore */
             }
           }
+          const pendingSummary = (rec.waitingPermissions || []).slice(0, 6).map((p) => ({
+            requestId: String(p.id || p.requestId || ""),
+            tool: String(p.tool || p.toolName || p.kind || "permission"),
+            description: clip(
+              p.description ||
+                (typeof p.input === "string"
+                  ? p.input
+                  : p.input
+                    ? JSON.stringify(p.input)
+                    : ""),
+              600,
+            ),
+            ...(Array.isArray(p.options) && p.options.length
+              ? {
+                  options: p.options.map((o) => ({
+                    optionId: String(o.optionId || o.id || ""),
+                    label: String(o.name || o.label || o.value || o.optionId || ""),
+                    kind: String(o.kind || o.tone || ""),
+                  })),
+                }
+              : {}),
+          }));
           results.push({
             subagentId: rec.id,
             childSessionId: rec.childSessionId || "",
@@ -1221,6 +1243,7 @@ export class CrossModelSubagentService {
             isolation: rec.isolation,
             branch: rec.branch,
             waitingPermissionsCount: (rec.waitingPermissions || []).length,
+            ...(pendingSummary.length ? { waitingPermissions: pendingSummary } : {}),
             summary: rec.resultSummary || (rec.error ? `错误：${rec.error}` : rec.lastAction || ""),
             error: rec.error || "",
             ...(diffStat ? { diffStat } : {}),
@@ -1262,9 +1285,34 @@ export class CrossModelSubagentService {
     return { ok: true, subagentId: rec.id, deliveryMode: res.deliveryMode || deliveryMode, status: rec.status };
   }
 
-  async approvePermission(subagentId, { requestId, decision, optionId, answers, content } = {}) {
+  async approvePermission(
+    subagentId,
+    {
+      requestId,
+      decision,
+      optionId,
+      answers,
+      content,
+      callerParentSessionId = "",
+      callerParentKey = "",
+    } = {},
+  ) {
     const rec = this.records.get(subagentId);
     if (!rec) throw Object.assign(new Error(`未找到子代理：${subagentId}`), { statusCode: 404 });
+    // Enforce parent ownership when an MCP parent agent exercises delegated approval authority
+    if (
+      (callerParentSessionId || callerParentKey) &&
+      (rec.parentSessionId || rec.parentKey) &&
+      !this.#matchesParent(rec, {
+        parentSessionId: callerParentSessionId,
+        parentKey: callerParentKey,
+      })
+    ) {
+      throw Object.assign(
+        new Error("仅允许由创建该子代理的父会话或用户在界面中审批权限"),
+        { statusCode: 403 },
+      );
+    }
     if (rec.provider === "claude" || rec.provider === "antigravity") {
       let resolvedOptionId = optionId;
       if (rec.provider === "antigravity" && resolvedOptionId === undefined) {

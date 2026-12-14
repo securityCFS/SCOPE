@@ -496,6 +496,83 @@ test("MCP stdio JSON-RPC handler enforces auth token, resolves profile-isolated 
   assert.equal(agyControls.length, 1);
   assert.equal(agyControls[0].optionId, "allow");
   assert.equal(agyControls[0].decision, "allow");
+
+  // Parent agent delegated approval via MCP `subagent_approve`:
+  // - `subagent_wait` returns structured `waitingPermissions` details
+  // - Owning parent approves via `subagent_approve`
+  // - Unrelated parent session is rejected (403)
+  const ownedChild = await service.spawn({
+    host: "@local",
+    provider: "antigravity",
+    role: "AGY Owned Child",
+    prompt: "Read docs",
+    isolation: "readonly",
+    cwd: "/home/dev/repo",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-root-1",
+  });
+  service.cliConversations.sessions.set(ownedChild.childKey, {
+    key: ownedChild.childKey,
+    provider: "antigravity",
+    host: "@local",
+    status: "waiting_permission",
+    permissions: [
+      {
+        id: "perm-9",
+        kind: "acp-permission",
+        tool: "File README.md",
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    ],
+    turns: [],
+  });
+  const waitPermRes = await mcp({
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: { name: "subagent_wait", arguments: { subagentIds: [ownedChild.id], timeoutSec: 5 } },
+  });
+  const waitPermData = JSON.parse(waitPermRes.result.content[0].text);
+  assert.equal(waitPermData.results[0].status, "waiting_permission");
+  assert.equal(waitPermData.results[0].waitingPermissions[0].requestId, "perm-9");
+  assert.equal(waitPermData.results[0].waitingPermissions[0].options[0].optionId, "allow");
+
+  const strangerMcp = createMcpHandler({
+    bridgeUrl,
+    env: {
+      SCOPE_PARENT_PROVIDER: "claude",
+      SCOPE_PARENT_SESSION_ID: "other-parent-session",
+      SCOPE_PARENT_CWD: "/home/dev/repo",
+    },
+    tokenLoader: () => service.authToken,
+  });
+  const strangerApprove = await strangerMcp({
+    jsonrpc: "2.0",
+    id: 8,
+    method: "tools/call",
+    params: {
+      name: "subagent_approve",
+      arguments: { subagentId: ownedChild.id, requestId: "perm-9", decision: "allow" },
+    },
+  });
+  assert.equal(strangerApprove.result.isError, true);
+
+  const ownerApprove = await mcp({
+    jsonrpc: "2.0",
+    id: 9,
+    method: "tools/call",
+    params: {
+      name: "subagent_approve",
+      arguments: { subagentId: ownedChild.id, requestId: "perm-9", decision: "allow" },
+    },
+  });
+  assert.equal(Boolean(ownerApprove.result.isError), false);
+  assert.equal(agyControls.length, 2);
+  assert.equal(agyControls[1].requestId, "perm-9");
+  assert.equal(agyControls[1].optionId, "allow");
 });
 
 test("probe.py stamps subagentOf from host markers and worktree paths, and mergeCatalogEntries preserves it", async (t) => {
