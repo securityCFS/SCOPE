@@ -465,3 +465,99 @@ test("probe.py stamps subagentOf from host markers and worktree paths, and merge
   );
   assert.equal(merged[0].subagentOf?.parentSessionId, "agy-parent");
 });
+
+test("Codex subagent detects live appServerManager pendingRequests, approves inline, and extracts final dialogue summary", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-codex-"));
+  const hostStateRoot = path.join(dir, "host-state");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const codexSid = "codex-thread-live-1";
+  let managedStatus = "working";
+  let pendingRequests = [
+    {
+      key: "req-codex-1",
+      kind: "command-approval",
+      host: "@local",
+      threadId: codexSid,
+      status: "pending",
+      title: "命令执行审批",
+      reason: "允许查看测试文件",
+      command: "cat verified.txt",
+      decisionOptions: [
+        { id: "opt-accept", value: "accept", tone: "accept" },
+        { id: "opt-cancel", value: "cancel", tone: "danger" },
+      ],
+    },
+  ];
+  const answered = [];
+
+  const appServerManager = {
+    sessionRecords: () => [{ host: "@local", sessionId: codexSid, status: managedStatus }],
+    snapshot: () => ({ pendingRequests }),
+    async answerHumanRequest(key, payload) {
+      answered.push({ key, payload });
+      pendingRequests = [];
+      managedStatus = "idle";
+      return { key, answeredAt: new Date().toISOString() };
+    },
+  };
+
+  const svc = await new CrossModelSubagentService({
+    stateDirectory: dir,
+    hostStateRoot,
+    getSnapshot: () => ({ hosts: [{ alias: "@local", agents: [] }] }), // intentionally lacks snap.appServer
+    appServerManager,
+    async spawnSession({ provider, cwd }) {
+      return {
+        key: JSON.stringify(["@local", provider, codexSid]),
+        sessionId: codexSid,
+        host: "@local",
+        provider,
+        cwd,
+        status: "working",
+      };
+    },
+    async loadCodexDialogue() {
+      return {
+        events: [
+          { role: "user", text: "Read verified.txt" },
+          { role: "assistant", text: "SCOPE_CROSS_MODEL_OK" },
+        ],
+      };
+    },
+  }).load();
+
+  const spawned = await svc.spawn({
+    host: "@local",
+    provider: "codex",
+    role: "GPT Auditor",
+    prompt: "Read verified.txt",
+    isolation: "readonly",
+    cwd: dir,
+    parentProvider: "antigravity",
+    parentSessionId: "agy-parent-1",
+  });
+
+  // wait() should wake immediately on waiting_permission rather than timing out
+  const waitedPending = await svc.wait({ subagentIds: [spawned.id], timeoutSec: 5 });
+  assert.equal(waitedPending.completed, true);
+  assert.equal(waitedPending.timedOut, false);
+  assert.equal(waitedPending.results[0].status, "waiting_permission");
+  assert.equal(waitedPending.results[0].waitingPermissionsCount, 1);
+  assert.equal(waitedPending.results[0].childSessionId, codexSid);
+
+  // Inline approval via drawer endpoint resolves Codex pending request
+  const approved = await svc.approvePermission(spawned.id, {
+    requestId: "req-codex-1",
+    decision: "allow",
+  });
+  assert.equal(approved.ok, true);
+  assert.equal(answered.length, 1);
+  assert.deepEqual(answered[0], { key: "req-codex-1", payload: { decision: "accept" } });
+
+  // After turn completes, wait() extracts final assistant reply via loadCodexDialogue
+  const waitedDone = await svc.wait({ subagentIds: [spawned.id], timeoutSec: 5 });
+  assert.equal(waitedDone.completed, true);
+  assert.equal(waitedDone.results[0].status, "completed");
+  assert.equal(waitedDone.results[0].summary, "SCOPE_CROSS_MODEL_OK");
+});
