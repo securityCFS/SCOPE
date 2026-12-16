@@ -1,0 +1,10 @@
+# Copy to ~/.cloudflared/scope-mail.yml and fill in the tunnel id.
+# Dedicated tunnel: only the signed inbound hook path is reachable from the internet.
+tunnel: TUNNEL-ID
+credentials-file: /home/USER/.cloudflared/TUNNEL-ID.json
+
+ingress:
+  - hostname: mail-hook.example.com
+    path: ^/v1/inbound$
+    service: http://127.0.0.1:8025
+  - service: http_status:404

@@ -1,0 +1,74 @@
+# scope-mail daemon configuration.
+# Installed copy lives at ~/.config/scope-mail/config.toml (mode 0600).
+# Secrets (HMAC keys, API token) live next to it in secrets.env, never here.
+
+domain = "example.com"
+data_dir = "~/mail/example.com"
+
+[listen]
+# Inbound hook: reached only through the dedicated cloudflared tunnel
+# (ingress restricted to path ^/v1/inbound$). Never bind this publicly.
+hook = "127.0.0.1:8025"
+# Local API for the CLI and the SCOPE plugin. Never expose through a tunnel.
+api = "127.0.0.1:8026"
+
+[worker]
+# Cloudflare Worker endpoint used to send agent replies (send_email binding).
+# Fill in after `wrangler deploy` prints the workers.dev URL.
+send_url = "https://scope-mail.CHANGE-ME.workers.dev/v1/send"
+# Public URL the Worker pushes inbound mail to (via the tunnel).
+hook_public_url = "https://mail-hook.example.com/v1/inbound"
+# Copy of every inbound message is forwarded here by the Worker, so nothing is
+# lost while this VM or the tunnel is down. Each address must be a verified
+# destination address in Cloudflare Email Routing. Empty list disables it.
+backup_forward = []
+
+[trust]
+# Owner mailboxes: the only senders allowed to command the agent, and the only
+# addresses agent replies may be sent to. Each must be a verified destination
+# address in Cloudflare Email Routing (Email -> Email Routing -> Destination addresses).
+owners = []
+# Checks a message from an owner must pass before it is trusted:
+#   "cloudflare-dmarc": first Authentication-Results (authserv-id mx.cloudflare.net)
+#                       reports dmarc=pass with header.from matching the From domain
+#   "dkim":             a local dkimpy verification of a DKIM signature aligned with
+#                       the From domain
+require = ["cloudflare-dmarc", "dkim"]
+
+[agent]
+# Who executes agent tasks:
+#   "scope" - the SCOPE plugin claims tasks and spawns a session (Claude / Antigravity / Codex)
+#   "local" - this daemon runs `backend` itself (headless CLI)
+#   "off"   - tasks are held until approved with `xmail approve <task>`
+runner = "scope"
+# Local parts that address the agent. agent@example.com and agent+anything@example.com match "agent".
+addresses = ["agent"]
+reply_from = "agent@example.com"
+reply_name = "SCOPE Agent"
+workdir = "~/mail-agent/workspace"
+timeout_seconds = 1800
+max_prompt_chars = 20000
+# Backend used when runner = "local".
+backend = "claude"
+
+# Backend command templates (argv lists). The prompt is passed on stdin.
+# Placeholders: {output_file} (temp file for "file" output), {session_id} (in `resume` only).
+# output: "claude-json" | "file" | "text"
+[agent.backends.claude]
+# Read-only + network: only these tools exist, they are pre-approved, everything
+# else is denied without prompting. Reads are confined to the working directory.
+command = [
+  "claude", "-p", "--output-format", "json", "--permission-mode", "dontAsk",
+  "--tools", "Read,Grep,Glob,WebSearch,WebFetch",
+  "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch",
+]
+resume = ["--resume", "{session_id}"]
+output = "claude-json"
+
+[agent.backends.codex]
+# read-only sandbox: no writes, no network for shell commands.
+command = [
+  "codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
+  "-o", "{output_file}", "-",
+]
+output = "file"

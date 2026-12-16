@@ -1,0 +1,57 @@
+{
+  "protocolVersion": 2,
+  "id": "scope-mail",
+  "name": "example.com 邮件网关",
+  "version": "0.1.0",
+  "description": "接入本机 xmaild：在 SCOPE 中只读查看 owner@example.com 收件箱，并支持以 agent@example.com 向受信任邮箱（trust.owners）发送邮件。",
+  "entry": "index.mjs",
+  "files": ["index.mjs", "README.md"],
+  "capabilities": ["sessions:read", "sessions:spawn"],
+  "permissions": [
+    "在 SCOPE Bridge 进程内运行，读取本机 API 令牌文件（默认 ~/.config/scope-mail/api-token）",
+    "仅访问回环地址上的 xmaild 本地 API（默认 http://127.0.0.1:8026）",
+    "开启派发后：按设置在目标主机拉起新的 Agent 会话，并读取该会话的最新回复用于邮件回信",
+    "Codex 会话的权限由 SCOPE 主机 yolo 配置决定，不受只读约束，默认禁止派发"
+  ],
+  "settings": [
+    { "key": "apiUrl", "type": "text", "label": "xmaild 本地 API 地址（仅回环）", "default": "http://127.0.0.1:8026" },
+    { "key": "tokenFile", "type": "text", "label": "API 令牌文件", "default": "~/.config/scope-mail/api-token" },
+    { "key": "dispatch", "type": "boolean", "label": "由 SCOPE 接管 agent@ 邮件任务（默认关闭，仅当 xmaild runner = \"scope\" 时生效）", "default": "false" },
+    {
+      "key": "provider",
+      "type": "select",
+      "label": "目标 Agent",
+      "default": "claude",
+      "options": [
+        { "value": "claude", "label": "Claude Code" },
+        { "value": "antigravity", "label": "Antigravity" },
+        { "value": "codex", "label": "Codex（权限取决于主机 yolo 设置）" }
+      ]
+    },
+    { "key": "host", "type": "text", "label": "执行主机别名（@local 为本机）", "default": "@local" },
+    { "key": "cwd", "type": "text", "label": "工作目录（附件会保存在其 inbox/ 下）", "default": "~/mail-agent/workspace" },
+    {
+      "key": "permissionMode",
+      "type": "select",
+      "label": "权限模式（Claude / Antigravity）",
+      "default": "default",
+      "options": [
+        { "value": "default", "label": "default：只读工具直接可用，联网/写入/命令在 SCOPE 中等待你审批" },
+        { "value": "plan", "label": "plan：只读规划模式" }
+      ]
+    },
+    { "key": "model", "type": "text", "label": "模型（留空使用默认）", "default": "" },
+    { "key": "allowCodex", "type": "boolean", "label": "允许派发给 Codex（不受只读约束）", "default": "false" },
+    { "key": "pollSeconds", "type": "text", "label": "轮询间隔（秒，5–600）", "default": "20" },
+    { "key": "timeoutMinutes", "type": "text", "label": "单个任务等待上限（分钟）", "default": "60" }
+  ],
+  "actions": [
+    { "id": "health", "label": "检查网关状态", "result": "json/v1", "concurrency": "parallel" },
+    { "id": "inbox", "label": "查看收件箱（input: {limit, q}）", "result": "json/v1", "concurrency": "parallel" },
+    { "id": "read", "label": "读取邮件（input: {id}）", "result": "json/v1", "concurrency": "parallel" },
+    { "id": "send", "label": "以 agent@ 发信给受信任邮箱（input: {to?, subject, text}）", "result": "json/v1", "concurrency": "serial" },
+    { "id": "tasks", "label": "查看 Agent 任务", "result": "json/v1", "concurrency": "parallel" },
+    { "id": "approve", "label": "批准/重试任务（input: {task}）", "result": "json/v1", "concurrency": "serial" },
+    { "id": "dispatch-now", "label": "立即派发并回收任务", "result": "json/v1", "concurrency": "serial" }
+  ]
+}

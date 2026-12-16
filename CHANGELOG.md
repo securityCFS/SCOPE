@@ -2,6 +2,33 @@
 
 All notable changes to **SCOPE** (`@godchaser/scope`, formerly `scope-agent-workbench`) are documented in this file.
 
+## [0.3.0] — 2026-12-16
+
+### Added
+
+- **Cross-Model Subagent Orchestration (`scope-subagent` MCP, PRs #25–#30)**:
+  - Any agent (**Codex / GPT**, **Claude Code**, or **Antigravity / Gemini**) can now discover available models & reasoning efforts (`subagent_models`), spawn and message child subagents on another provider/model (`subagent_spawn`, `subagent_wait`, `subagent_status`, `subagent_message`, `subagent_cancel`), inspect or merge git diffs (`subagent_diff`), and handle delegated tool approvals directly from the parent agent (`subagent_approve`).
+  - Off-repo isolated git worktrees (`~/.local/state/scope/subagent-worktrees/`) keep main working trees clean while supporting diff preview, merge-back, and cleanup in the unified **Subagent Drawer** (`Worktree Diff` tab) alongside native inline spawn cards, turn summaries, and working bars.
+  - One-click **Sync SCOPE Protocol** registers `scope-subagent` MCP and injects cross-model orchestration guidance across Codex (`AGENTS.md`), Claude Code (`CLAUDE.md`), and Antigravity (`GEMINI.md`, including isolated profiles).
+- **Outbound-Only Peer Federation & Federated Peer Terminals (`scope peer`)**:
+  - Connect a SCOPE Bridge to another SCOPE instance's Private Gateway (`peer:<id>/<alias>`) without exchanging SSH keys and without granting reverse access back to the local host (`bridge/peers/`, `scripts/peer-cli.mjs`, `docs/peer-federation{,.zh-CN}.md`).
+  - Enforces strict `allowedHosts` and `allowedCwdPrefixes` policies plus payload and keystroke-level egress guards that block local identifiers, IPs, emails, SSH keys, and API tokens before forwarding.
+  - Adds federated **Peer Terminal** WebSocket relay and CLI commands (`scope peer add|login|logout|remove|list|check|exec|shell`).
+- **Sanitized Companion Plugin Packages (`examples/plugins/`)**:
+  - **`examples/plugins/feishu-gateway/` (Protocol v3)**: Feishu / Lark WebSocket bot & meeting audio copilot (`daemon/` Python `sfeishu`, `client/meeting_capture.py`, zero-dependency Protocol v3 `scope-plugin/` with `live: true` SSE topbar panel, meeting minutes export, and atomic concurrent session caps).
+  - **`examples/plugins/mail-gateway/` (Protocol v2)**: Self-hosted Cloudflare Email Routing + Worker + HMAC-signed loopback Maildir/SQLite daemon (`daemon/` `xmail`, `worker/`, and Protocol v2 `scope-plugin/`) for read-only inbox inspection and trusted owner-only agent email task dispatch.
+- **Mermaid Diagrams, Universal Code Copy, Customizable Layout Proportions & Mobile UX Overhaul (PRs #32–#33)**:
+  - Lazy-loaded client-side **Mermaid** diagram rendering (`components/mermaid-diagram.tsx`) with rendered/source toggle across conversations and Markdown file previews.
+  - Universal one-click copy buttons (`lib/clipboard.ts`, `components/copyable-pre.tsx`) across Markdown code blocks, tool inputs/outputs, diffs, formulas, and subagent blocks.
+  - **Layout Proportions Modal** (`components/layout-proportions-modal.tsx`, `lib/layout-prefs.ts`) + draggable splitters (desktop sidebar, right drawer edge, mobile sidebar width) and message width presets (`Compact` / `Standard` / `Wide`), plus fixed mobile viewport/scroll physics (`visualViewport` `--app-height`, compact 1-row nav & swipeable host pills, auto-growing composers, jump-to-latest pill, `Ctrl+B`).
+- **Global Multi-Agent Search, Coordinator Reset & POSIX `@local` Codex Profiles (PRs #19, #22)**:
+  - Overhauled global multi-agent session & chat history search, added one-click Coordinator manager reset, and enabled Codex multi-profile management, quota probing, and Device Auth login on Linux/macOS `@local` hosts.
+
+### Performance & Reliability
+
+- **UI Render & Delta Sync Engine Overhaul (PRs #16, #18, #21, #23)**: Eliminated root render storms, decoupled per-session drafts & attachments (preserved across switches and reloads), added per-session sync deltas, synchronized live cross-server active status & history/titles/timestamps between local and Web SCOPE, and kept newly sent user bubbles visible optimistically.
+- **Background Process & Session Lifecycle Hardening (PRs #17, #20, #24, #31)**: Preserved background bash tasks on normal turn completion (`KillMode=process`), prevented AGY subagent false kills on steer/completion, eliminated launch receipt deadlocks on pre-auth SSH drops, preserved Claude Code initial launch `cwd` despite transient `Bash cd`, and deduplicated topbar menu actions.
+
 ## [0.2.8] — 2026-12-02
 
 ### Added

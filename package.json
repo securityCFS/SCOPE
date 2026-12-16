@@ -1,6 +1,6 @@
 {
   "name": "@godchaser/scope",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "author": {
     "name": "godchaser",
     "url": "https://github.com/securityCFS"
@@ -33,7 +33,11 @@
     "README.md",
     "README.zh-CN.md",
     "docs/remote-access.md",
-    "docs/remote-access.zh-CN.md"
+    "docs/remote-access.zh-CN.md",
+    "docs/peer-federation.md",
+    "docs/peer-federation.zh-CN.md",
+    "docs/plugin-protocol.md",
+    "docs/plugin-protocol.zh-CN.md"
   ],
   "publishConfig": {
     "access": "public"
