@@ -123,6 +123,18 @@ Extend SCOPE without modifying core code via declarative `scope-plugin.json` man
 | **`mail-gateway`** (`examples/plugins/mail-gateway`) | Companion | v2 | Self-hosted Cloudflare Email Routing + Worker + HMAC-signed loopback daemon (`xmaild`) for inbox viewing and trusted owner-only agent email dispatch |
 | **`hello-scope`** (`examples/plugins/hello`) | Starter | v1 | Minimal reference plugin for testing `scope plugin inspect / add / list / remove` |
 
+### Plugin Video Demos (100% Synthetic Sanitized Data)
+
+Click any thumbnail below to play the HD real-UI walkthrough in the **[Plugin Video Gallery](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en)** (all recorded from `npx @godchaser/scope preview` with 100% synthetic data—zero real accounts, third-party tenant IDs, or secrets):
+
+| Google Colab (`google-colab`, v3) | Feishu Meeting & Task Gateway (`feishu-gateway`, v3) |
+| :---: | :---: |
+| [![Watch Google Colab plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-colab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#colab)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#colab) · [Direct MP4](https://securitycfs.github.io/SCOPE/assets/plugin-colab-demo.mp4)</sub> | [![Watch Feishu Gateway plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-feishu-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#feishu)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#feishu) · [Direct MP4](https://securitycfs.github.io/SCOPE/assets/plugin-feishu-demo.mp4)</sub> |
+
+| Git Worktree & Diff (`git-worktree`, v2) | Multi-Agent Collab (`agent-collab`, v2) | Cloudflare Mail Gateway (`mail-gateway`, v2) |
+| :---: | :---: | :---: |
+| [![Watch Git Worktree plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-worktree-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#worktree)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#worktree) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-worktree-demo.mp4)</sub> | [![Watch Agent Collab plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-collab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#collab)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#collab) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-collab-demo.mp4)</sub> | [![Watch Mail Gateway plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-mail-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#mail)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#mail) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-mail-demo.mp4)</sub> |
+
 ---
 
 ## Quickstart

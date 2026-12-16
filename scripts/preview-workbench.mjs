@@ -15,6 +15,7 @@ import { nativeConversationFixture } from "./fixtures/native-conversations.mjs";
 import { PluginRegistry } from "../bridge/plugins/registry.mjs";
 import { pluginRoutes } from "../bridge/plugins/routes.mjs";
 import { createAliyunDlcPlugin } from "../bridge/plugins/aliyun-dlc/index.mjs";
+import { registerPreviewPlugins } from "./fixtures/preview-plugins.mjs";
 import { fileURLToPath } from "node:url";
 import { installPackage } from "../bridge/plugins/package.mjs";
 import { loadExternalPlugins } from "../bridge/plugins/external.mjs";
@@ -236,6 +237,7 @@ const readJsonBody = async (request) => {
 };
 const routes = workbenchRoutes(service, { jsonResponse, readJsonBody });
 const fixturePlugins = new PluginRegistry();
+registerPreviewPlugins(fixturePlugins, { isEn });
 installPackage(fileURLToPath(new URL("../examples/plugins/hello", import.meta.url)), dir);
 loadExternalPlugins(fixturePlugins, dir);
 fixturePlugins.register(createAliyunDlcPlugin({ stateDirectory: dir, legacyHost: "",

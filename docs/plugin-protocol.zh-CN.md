@@ -4,6 +4,8 @@
 
 > **SCOPE — One monitor for all agent sessions.**  
 > 无需修改核心源码，即可通过 SCOPE 插件机制接入 Git Worktree 隔离、跨 Agent 协同、实时线上会议助手（如飞书会议）、集群调度器（Slurm / K8s / DLC）、实验看板或团队内部工作流。Protocol v3 完全向下兼容 v1 与 v2。
+>
+> **实机演示视频（100% 脱敏虚拟数据）**：前往 **[插件演示视频合集页](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh)** 观看 `google-colab`、`feishu-gateway`、`git-worktree`、`agent-collab`、`mail-gateway` 全部 5 支插件高清演示。
 
 > **安全边界声明**：本地导入的外部插件运行在 **Bridge 同一个 Node.js 进程** 中，拥有与 SCOPE 相同的本机文件、网络和 SSH 访问权限。清单里的 `capabilities` 与 `permissions` 仅用于在设置页向用户明示用途，**不是沙箱隔离**。请仅导入和启用经过源码审计的插件。
 
