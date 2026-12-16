@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>SCOPE Plugin Video Demos — 插件实机演示合集 (Protocol v1 / v2 / v3)</title>
+    <meta
+      name="description"
+      content="Watch real-UI video demos of SCOPE v0.3.0 plugins (100% synthetic sanitized data): Google Colab CU & GPU, Feishu Meeting & Task Gateway, Git Worktree & Diff, Multi-Agent Collab, and Cloudflare Email Gateway."
+    />
+    <style>
+      :root {
+        --bg: #f6f5f0;
+        --surface: #ffffff;
+        --surface-soft: #f8fafc;
+        --ink: #0f172a;
+        --muted: #475569;
+        --border: rgba(15, 23, 42, 0.11);
+        --accent: #0284c7;
+        --accent-bg: rgba(2, 132, 199, 0.1);
+        --accent-bd: rgba(2, 132, 199, 0.25);
+        --green: #0f766e;
+        --green-bg: rgba(13, 148, 136, 0.1);
+        --green-bd: rgba(13, 148, 136, 0.24);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        background: var(--bg);
+        background-image: linear-gradient(rgba(15, 23, 42, 0.035) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(15, 23, 42, 0.035) 1px, transparent 1px);
+        background-size: 36px 36px;
+        color: var(--ink);
+        font: 15px/1.6 "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 24px 18px 64px;
+      }
+      .wrap {
+        max-width: 1120px;
+        margin: 0 auto;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 24px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        color: var(--ink);
+        font-weight: 800;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+      .badge {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 3px 10px;
+        border-radius: 8px;
+        background: var(--green-bg);
+        color: var(--green);
+        border: 1px solid var(--green-bd);
+      }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        text-decoration: none;
+        font-size: 13.5px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink);
+        cursor: pointer;
+        transition: border-color 0.15s ease, transform 0.15s ease;
+      }
+      .btn:hover {
+        border-color: rgba(15, 23, 42, 0.3);
+        transform: translateY(-1px);
+      }
+      .btn-primary {
+        background: var(--ink);
+        color: #ffffff;
+        border-color: var(--ink);
+      }
+      .hero {
+        margin-bottom: 28px;
+      }
+      .hero h1 {
+        margin: 0 0 8px;
+        font-size: clamp(24px, 4vw, 34px);
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+      }
+      .hero p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 780px;
+      }
+      .jump-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 16px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink);
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .pill:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .grid {
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 20px;
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+        scroll-margin-top: 20px;
+      }
+      .card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      .card-title {
+        margin: 0 0 4px;
+        font-size: 19px;
+        line-height: 1.3;
+      }
+      .card-desc {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .tags {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .tag {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: var(--accent-bg);
+        color: var(--accent);
+        border: 1px solid var(--accent-bd);
+        white-space: nowrap;
+      }
+      .tag.is-green {
+        background: var(--green-bg);
+        color: var(--green);
+        border-color: var(--green-bd);
+      }
+      .video-shell {
+        background: #0b101b;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1px solid rgba(15, 23, 42, 0.14);
+      }
+      video {
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1280 / 760;
+        background: #0b101b;
+      }
+      .card-foot {
+        margin-top: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.5px;
+        background: var(--surface-soft);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 3px 8px;
+        color: var(--ink);
+      }
+      .foot-links {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .foot-links a {
+        color: var(--accent);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .foot-links a:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="topbar">
+        <a class="brand" href="./index.html">
+          <span>SCOPE</span>
+          <span class="badge" data-i18n="badge">插件实机演示 · 100% 脱敏数据</span>
+        </a>
+        <div class="nav-links">
+          <button type="button" class="btn" id="lang-btn">English</button>
+          <a class="btn" href="./index.html" data-i18n="navHome">返回官网主页</a>
+          <a class="btn" href="https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.zh-CN.md" id="doc-btn" target="_blank" rel="noreferrer" data-i18n="navDoc">插件开发协议 v3</a>
+          <a class="btn btn-primary" href="https://github.com/securityCFS/SCOPE" target="_blank" rel="noreferrer">GitHub ↗</a>
+        </div>
+      </header>
+
+      <section class="hero">
+        <h1 data-i18n="heroTitle">SCOPE 插件生态实机演示（Protocol v1 / v2 / v3）</h1>
+        <p data-i18n="heroDesc">
+          以下 5 支高清短片均由真实 SCOPE Web UI 配合隔离预览底座（<code>npx @godchaser/scope preview</code>）录制，全部数据均为 100% 脱敏虚拟数据（零真实账号、零第三方租户/组织信息、零真实密钥）。
+        </p>
+        <nav class="jump-pills" aria-label="Plugins">
+          <a class="pill" href="#colab">⚡ Google Colab</a>
+          <a class="pill" href="#feishu">💬 Feishu Gateway</a>
+          <a class="pill" href="#worktree">🌿 Git Worktree</a>
+          <a class="pill" href="#collab">🤝 Agent Collab</a>
+          <a class="pill" href="#mail">✉️ Mail Gateway</a>
+        </nav>
+      </section>
+
+      <main class="grid">
+        <article class="card" id="colab">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" data-i18n="c1Title">1. Google Colab 算力与额度（google-colab）</h2>
+              <p class="card-desc" data-i18n="c1Desc">顶栏实时展示 Colab Pro/Pro+ Compute Units 余额与活跃 GPU/TPU 实例数，一键展开实时刷新额度、查看消耗速率或安全释放运行实例。</p>
+            </div>
+            <div class="tags">
+              <span class="tag is-green" data-i18n="builtin">内置插件</span>
+              <span class="tag">Protocol v3 · Live Topbar</span>
+            </div>
+          </div>
+          <div class="video-shell">
+            <video controls playsinline preload="metadata" poster="./assets/plugin-colab-thumb.png">
+              <source src="./assets/plugin-colab-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div class="card-foot">
+            <code>Settings → Plugins → Google Colab</code>
+            <div class="foot-links">
+              <a href="./assets/plugin-colab-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="https://github.com/securityCFS/SCOPE/tree/main/bridge/plugins/google-colab" target="_blank" rel="noreferrer" data-i18n="source">源码 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="card" id="feishu">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" data-i18n="c2Title">2. 飞书会议与开发任务网关（feishu-gateway）</h2>
+              <p class="card-desc" data-i18n="c2Desc">零公网 Webhook 的飞书 WebSocket 长连接网关：顶栏 SSE 实时面板展示会议音频伴侣转写、一键导出结构化纪要、从会议讨论转为开发任务，并原子化强制执行最大并发 Session 上限。</p>
+            </div>
+            <div class="tags">
+              <span class="tag is-green" data-i18n="companion">配套开源插件</span>
+              <span class="tag">Protocol v3 · Live SSE</span>
+            </div>
+          </div>
+          <div class="video-shell">
+            <video controls playsinline preload="metadata" poster="./assets/plugin-feishu-thumb.png">
+              <source src="./assets/plugin-feishu-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div class="card-foot">
+            <code>scope plugin add ./examples/plugins/feishu-gateway/scope-plugin</code>
+            <div class="foot-links">
+              <a href="./assets/plugin-feishu-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="https://github.com/securityCFS/SCOPE/tree/main/examples/plugins/feishu-gateway" target="_blank" rel="noreferrer" data-i18n="source">源码与部署文档 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="card" id="worktree">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" data-i18n="c3Title">3. Git Worktree 隔离与按需 Diff（git-worktree）</h2>
+              <p class="card-desc" data-i18n="c3Desc">在会话顶栏一键查看仓库所有隔离 Worktree 分支与变更统计、按需展开统一 Git Diff（带一键复制），并支持直接表单创建新隔离工作树，让多个 Agent 并发修改互不干扰。</p>
+            </div>
+            <div class="tags">
+              <span class="tag is-green" data-i18n="builtin">内置插件</span>
+              <span class="tag">Protocol v2 · Conversation Slot</span>
+            </div>
+          </div>
+          <div class="video-shell">
+            <video controls playsinline preload="metadata" poster="./assets/plugin-worktree-thumb.png">
+              <source src="./assets/plugin-worktree-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div class="card-foot">
+            <code>Settings → Plugins → Git Worktree</code>
+            <div class="foot-links">
+              <a href="./assets/plugin-worktree-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="https://github.com/securityCFS/SCOPE/tree/main/bridge/plugins/git-worktree" target="_blank" rel="noreferrer" data-i18n="source">源码 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="card" id="collab">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" data-i18n="c4Title">4. 多 Agent 协同与带摘要交接（agent-collab）</h2>
+              <p class="card-desc" data-i18n="c4Desc">在会话顶栏直接查看跨 Codex、Claude Code 与 Antigravity 的协同子会话谱系、读取完整进展摘要，并一键带摘要胶囊 + 自动隔离 Worktree 交接给另一模型继续执行。</p>
+            </div>
+            <div class="tags">
+              <span class="tag is-green" data-i18n="builtin">内置插件</span>
+              <span class="tag">Protocol v2 · Cross-Agent</span>
+            </div>
+          </div>
+          <div class="video-shell">
+            <video controls playsinline preload="metadata" poster="./assets/plugin-collab-thumb.png">
+              <source src="./assets/plugin-collab-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div class="card-foot">
+            <code>Settings → Plugins → Agent Collab</code>
+            <div class="foot-links">
+              <a href="./assets/plugin-collab-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="https://github.com/securityCFS/SCOPE/tree/main/bridge/plugins/agent-collab" target="_blank" rel="noreferrer" data-i18n="source">源码 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="card" id="mail">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" data-i18n="c5Title">5. Cloudflare 自托管邮件代理网关（mail-gateway）</h2>
+              <p class="card-desc" data-i18n="c5Desc">通过 Cloudflare Email Routing + Worker + HMAC 签名本地守护进程（xmaild），在 SCOPE 插件面板中只读检索收件箱、审查经 DMARC/DKIM 双重校验的 Agent 邮件任务并向受信任发件人回信。</p>
+            </div>
+            <div class="tags">
+              <span class="tag is-green" data-i18n="companion">配套开源插件</span>
+              <span class="tag">Protocol v2 · Settings Actions</span>
+            </div>
+          </div>
+          <div class="video-shell">
+            <video controls playsinline preload="metadata" poster="./assets/plugin-mail-thumb.png">
+              <source src="./assets/plugin-mail-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div class="card-foot">
+            <code>scope plugin add ./examples/plugins/mail-gateway/scope-plugin</code>
+            <div class="foot-links">
+              <a href="./assets/plugin-mail-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="https://github.com/securityCFS/SCOPE/tree/main/examples/plugins/mail-gateway" target="_blank" rel="noreferrer" data-i18n="source">源码与部署文档 ↗</a>
+            </div>
+          </div>
+        </article>
+      </main>
+    </div>
+
+    <script>
+      (() => {
+        const COPY = {
+          zh: {
+            btn: "English",
+            badge: "插件实机演示 · 100% 脱敏数据",
+            navHome: "返回官网主页",
+            navDoc: "插件开发协议 v3",
+            heroTitle: "SCOPE 插件生态实机演示（Protocol v1 / v2 / v3）",
+            heroDesc:
+              "以下 5 支高清短片均由真实 SCOPE Web UI 配合隔离预览底座（npx @godchaser/scope preview）录制，全部数据均为 100% 脱敏虚拟数据（零真实账号、零第三方租户/组织信息、零真实密钥）。",
+            builtin: "内置插件",
+            companion: "配套开源插件",
+            directMp4: "直链 MP4 ↗",
+            source: "源码与文档 ↗",
+            c1Title: "1. Google Colab 算力与额度（google-colab）",
+            c1Desc:
+              "顶栏实时展示 Colab Pro/Pro+ Compute Units 余额与活跃 GPU/TPU 实例数，一键展开实时刷新额度、查看消耗速率或安全释放运行实例。",
+            c2Title: "2. 飞书会议与开发任务网关（feishu-gateway）",
+            c2Desc:
+              "零公网 Webhook 的飞书 WebSocket 长连接网关：顶栏 SSE 实时面板展示会议音频伴侣转写、一键导出结构化纪要、从会议讨论转为开发任务，并原子化强制执行最大并发 Session 上限。",
+            c3Title: "3. Git Worktree 隔离与按需 Diff（git-worktree）",
+            c3Desc:
+              "在会话顶栏一键查看仓库所有隔离 Worktree 分支与变更统计、按需展开统一 Git Diff（带一键复制），并支持直接表单创建新隔离工作树，让多个 Agent 并发修改互不干扰。",
+            c4Title: "4. 多 Agent 协同与带摘要交接（agent-collab）",
+            c4Desc:
+              "在会话顶栏直接查看跨 Codex、Claude Code 与 Antigravity 的协同子会话谱系、读取完整进展摘要，并一键带摘要胶囊 + 自动隔离 Worktree 交接给另一模型继续执行。",
+            c5Title: "5. Cloudflare 自托管邮件代理网关（mail-gateway）",
+            c5Desc:
+              "通过 Cloudflare Email Routing + Worker + HMAC 签名本地守护进程（xmaild），在 SCOPE 插件面板中只读检索收件箱、审查经 DMARC/DKIM 双重校验的 Agent 邮件任务并向受信任发件人回信。",
+          },
+          en: {
+            btn: "中文",
+            badge: "Plugin Video Demos · 100% Synthetic Data",
+            navHome: "Back to Homepage",
+            navDoc: "Plugin Protocol v3 Docs",
+            heroTitle: "SCOPE Plugin Ecosystem Video Demos (Protocol v1 / v2 / v3)",
+            heroDesc:
+              "All 5 HD walkthroughs are recorded directly from the real SCOPE Web UI using the isolated synthetic fixture (npx @godchaser/scope preview) — zero real accounts, zero third-party tenant data, and zero real secrets.",
+            builtin: "Built-In Plugin",
+            companion: "Open-Source Companion",
+            directMp4: "Direct MP4 ↗",
+            source: "Source & Docs ↗",
+            c1Title: "1. Google Colab Credits & GPU Runtimes (google-colab)",
+            c1Desc:
+              "Live topbar pill showing Colab Pro/Pro+ Compute Units and active GPU/TPU runtimes, with one-click balance refresh, burn-rate monitoring, and safe runtime release.",
+            c2Title: "2. Feishu / Lark Meeting & Task Gateway (feishu-gateway)",
+            c2Desc:
+              "Outbound-only Feishu WebSocket gateway with zero public webhook: live SSE topbar panel displaying meeting audio copilot transcripts, one-click minutes export, meeting-to-dev-task dispatch, and atomic concurrent session caps.",
+            c3Title: "3. Git Worktree Isolation & On-Demand Diff (git-worktree)",
+            c3Desc:
+              "Conversation drawer listing all isolated repository worktrees and change stats, expandable unified Git diffs with one-click copy, and declarative worktree creation so parallel agents never clash.",
+            c4Title: "4. Multi-Agent Collab & Summary Handoff (agent-collab)",
+            c4Desc:
+              "Inspect linked Codex, Claude Code, and Antigravity sibling sessions right inside the conversation drawer, read verified summaries, and hand off context into a new isolated worktree in one click.",
+            c5Title: "5. Self-Hosted Cloudflare Email Gateway (mail-gateway)",
+            c5Desc:
+              "Cloudflare Email Routing + Worker + HMAC-signed loopback daemon (xmaild) bridged into SCOPE for read-only inbox search, DMARC/DKIM-verified agent email tasks, and trusted owner-only replies.",
+          },
+        };
+        const params = new URLSearchParams(location.search);
+        let lang =
+          params.get("lang") === "en"
+            ? "en"
+            : params.get("lang") === "zh"
+              ? "zh"
+              : (navigator.language || "").toLowerCase().startsWith("zh")
+                ? "zh"
+                : "en";
+        const btn = document.getElementById("lang-btn");
+        const docBtn = document.getElementById("doc-btn");
+        function render() {
+          const d = COPY[lang];
+          document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+          document.querySelectorAll("[data-i18n]").forEach((el) => {
+            const k = el.getAttribute("data-i18n");
+            if (k && d[k]) el.textContent = d[k];
+          });
+          if (btn) btn.textContent = d.btn;
+          if (docBtn) {
+            docBtn.href =
+              lang === "zh"
+                ? "https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.zh-CN.md"
+                : "https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.md";
+          }
+        }
+        btn?.addEventListener("click", () => {
+          lang = lang === "zh" ? "en" : "zh";
+          render();
+        });
+        render();
+      })();
+    </script>
+  </body>
+</html>

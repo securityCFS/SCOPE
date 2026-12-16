@@ -120,6 +120,7 @@
       p1: "Protocol v3 live SSE topbar panels, encrypted secrets & capability-gated session spawning",
       p2: "SHA-256 receipt verification & clean reverse-order onDispose() teardown",
       p3: "Full CLI lifecycle: scope plugin inspect / add / list / remove",
+      plugVideosCta: "Watch 5 Plugin Video Demos",
       plugCta: "Read Plugin Protocol v3",
       qsTag: "Try It in 5 Seconds",
       qsTitle: "Try the isolated preview locally (zero SSH needed).",
@@ -251,6 +252,7 @@
       p1: "Protocol v3 支持 SSE 实时顶栏面板、加密密钥与能力分级会话派发",
       p2: "启动时自动校验目录 SHA-256 摘要，停用或重载时逆序执行 onDispose() 清理",
       p3: "原生 CLI 全生命周期管理：scope plugin inspect / add / list / remove",
+      plugVideosCta: "观看 5 支插件实机视频演示",
       plugCta: "阅读插件开发协议 v3",
       qsTag: "5 秒立即体验",
       qsTitle: "一行命令先试玩，无需配置 SSH",
@@ -283,6 +285,7 @@
   const qsCmd1 = document.getElementById("qs-cmd-1");
   const docsLink = document.getElementById("cta-docs-link");
   const pluginDocsLink = document.getElementById("plugin-docs-link");
+  const pluginVideosLink = document.getElementById("plugin-videos-link");
   const remoteDocsLink = document.getElementById("remote-docs-link");
   const deployDocsLink = document.getElementById("deploy-docs-link");
   const demoToggle = document.getElementById("demo-subagent-toggle");
@@ -344,6 +347,9 @@
         lang === "zh"
           ? "https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.zh-CN.md"
           : "https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.md";
+    }
+    if (pluginVideosLink) {
+      pluginVideosLink.href = lang === "zh" ? "./video-plugins.html?lang=zh" : "./video-plugins.html?lang=en";
     }
     if (remoteDocsLink) {
       remoteDocsLink.href =

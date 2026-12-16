@@ -129,6 +129,18 @@ flowchart LR
 | **`mail-gateway`**（`examples/plugins/mail-gateway`） | 配套生态插件 | v2 | 自托管 Cloudflare Email Routing + Worker + HMAC 签名本地守护进程（`xmaild`），支持收件箱只读查看与受信任发件人 Agent 邮件任务派发 |
 | **`hello-scope`**（`examples/plugins/hello`） | 入门示例 | v1 | 最小插件模板，用于快速体验 `scope plugin inspect / add / list / remove` |
 
+### 插件实机演示视频（100% 脱敏虚拟数据）
+
+点击下方任意封面即可在 **[插件演示视频合集页](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh)** 播放高清实机操作（全部基于 `npx @godchaser/scope preview` 隔离脱敏数据录制，零真实账号、零第三方组织信息与密钥）：
+
+| Google Colab 算力与额度（`google-colab`，v3） | 飞书会议与开发任务网关（`feishu-gateway`，v3） |
+| :---: | :---: |
+| [![观看 Google Colab 插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-colab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#colab)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#colab) · [直链 MP4](https://securitycfs.github.io/SCOPE/assets/plugin-colab-demo.mp4)</sub> | [![观看飞书会议与任务网关插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-feishu-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#feishu)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#feishu) · [直链 MP4](https://securitycfs.github.io/SCOPE/assets/plugin-feishu-demo.mp4)</sub> |
+
+| Git Worktree 隔离与 Diff（`git-worktree`，v2） | 多 Agent 协同交接（`agent-collab`，v2） | Cloudflare 邮件网关（`mail-gateway`，v2） |
+| :---: | :---: | :---: |
+| [![观看 Git Worktree 插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-worktree-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#worktree)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#worktree) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-worktree-demo.mp4)</sub> | [![观看多 Agent 协同插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-collab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#collab)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#collab) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-collab-demo.mp4)</sub> | [![观看邮件网关插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-mail-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#mail)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#mail) · [MP4](https://securitycfs.github.io/SCOPE/assets/plugin-mail-demo.mp4)</sub> |
+
 ---
 
 ## 快速开始

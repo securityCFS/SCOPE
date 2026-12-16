@@ -4,6 +4,8 @@
 
 > **SCOPE — One monitor for all agent sessions.**  
 > Extend SCOPE with opt-in Git Worktree isolation, cross-agent collaboration, real-time meeting copilots (e.g., Feishu), cluster monitors, experiment trackers, GPU job inspectors, or team workflows without bloating the core codebase. Protocol v3 is 100% backward-compatible with v1 and v2.
+>
+> **Video Demos (100% synthetic sanitized data)**: Watch all 5 plugins in action (`google-colab`, `feishu-gateway`, `git-worktree`, `agent-collab`, `mail-gateway`) on the **[Plugin Video Gallery](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en)**.
 
 > **Security & Trust Boundary**: External plugins execute **in-process** inside the Bridge Node.js runtime with the same filesystem, network, and SSH privileges as SCOPE itself. `capabilities` and `permissions` in `scope-plugin.json` are declarative UI disclosures—**not a sandbox**. Only inspect, install, and enable plugin source code you trust.
 
