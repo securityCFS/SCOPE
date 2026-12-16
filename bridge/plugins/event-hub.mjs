@@ -209,6 +209,8 @@ export class PluginEventHub {
   }
 }
 
+const VALID_BADGE_TONES = new Set(["neutral", "accent", "success", "warning", "danger"]);
+
 export function createPluginEventsApi(eventHub, pluginId, isAlive = () => true) {
   const ensureAlive = () => {
     if (typeof isAlive === "function" && !isAlive()) {
@@ -229,6 +231,18 @@ export function createPluginEventsApi(eventHub, pluginId, isAlive = () => true) 
         resultType: "panel/v1",
         ...panel,
       });
+    },
+    publishBadge(badge) {
+      ensureAlive();
+      if (!badge || typeof badge !== "object" || Array.isArray(badge)) {
+        throw fail("badge 事件负载必须是对象");
+      }
+      const text = String(badge.text ?? "").trim();
+      if (!text || text.length > 64) {
+        throw fail("badge.text 必须为 1–64 字符的非空字符串");
+      }
+      const tone = VALID_BADGE_TONES.has(badge.tone) ? badge.tone : "neutral";
+      return eventHub.publish(pluginId, "badge", { text, tone });
     },
     invalidate(detail = {}) {
       ensureAlive();

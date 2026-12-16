@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, readdirS
 import path from "node:path";
 
 const idPattern = /^[a-z][a-z0-9-]{1,63}$/;
-const reserved = new Set(["aliyun-dlc", "git-worktree", "agent-collab"]);
+const reserved = new Set(["aliyun-dlc", "git-worktree", "agent-collab", "google-colab"]);
 const fail = (message) => { throw new Error(message); };
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -127,6 +127,14 @@ export function validatePackageManifest(m) {
     if (a.concurrency !== undefined && !["serial", "parallel"].includes(a.concurrency)) {
       fail("无效的插件操作并发模式");
     }
+    if (a.surface !== undefined) {
+      if (!["card", "slot"].includes(a.surface)) {
+        fail("无效的插件操作展示位置（仅支持 card / slot）");
+      }
+      if (a.surface === "slot" && m.protocolVersion < 3) {
+        fail("actions[].surface = slot 需要插件协议 v3");
+      }
+    }
   }
   if (new Set(m.actions.map((a) => a.id)).size !== m.actions.length) {
     fail("插件操作重复");
@@ -188,12 +196,7 @@ export function inspectPackage(directory) {
   return { manifest, files, digest, size };
 }
 
-export function installPackage(directory, stateDirectory) {
-  const inspected = inspectPackage(directory);
-  const root = path.join(stateDirectory, "extensions");
-  mkdirSync(root, { recursive: true });
-  const destination = path.join(root, inspected.manifest.id);
-  if (existsSync(destination)) fail("此插件已安装；请先停用并移除旧版本，再导入");
+function writeStagedPackage(inspected, root) {
   const staging = path.join(root, `.install-${inspected.manifest.id}-${Date.now()}`);
   mkdirSync(staging);
   for (const [file, data] of inspected.files) {
@@ -203,8 +206,49 @@ export function installPackage(directory, stateDirectory) {
   }
   writeFileSync(path.join(staging, "scope-plugin.json"), JSON.stringify(inspected.manifest, null, 2));
   writeFileSync(path.join(staging, "receipt.json"), JSON.stringify({ digest: inspected.digest, installedAt: new Date().toISOString() }));
+  return staging;
+}
+
+export function installPackage(directory, stateDirectory) {
+  const inspected = inspectPackage(directory);
+  const root = path.join(stateDirectory, "extensions");
+  mkdirSync(root, { recursive: true });
+  const destination = path.join(root, inspected.manifest.id);
+  if (existsSync(destination)) fail("此插件已安装；请先停用并移除旧版本，或使用 plugin update 原地升级");
+  const staging = writeStagedPackage(inspected, root);
   renameSync(staging, destination);
   return { id: inspected.manifest.id, digest: inspected.digest, restartRequired: true };
+}
+
+export function updatePackage(directory, stateDirectory) {
+  const inspected = inspectPackage(directory);
+  const root = path.join(stateDirectory, "extensions");
+  mkdirSync(root, { recursive: true });
+  const destination = path.join(root, inspected.manifest.id);
+  const staging = writeStagedPackage(inspected, root);
+  let archivedPath = null;
+  if (existsSync(destination)) {
+    const archive = path.join(stateDirectory, "extensions-removed");
+    mkdirSync(archive, { recursive: true });
+    archivedPath = path.join(archive, `${inspected.manifest.id}-${Date.now()}`);
+    renameSync(destination, archivedPath);
+  }
+  try {
+    renameSync(staging, destination);
+  } catch (error) {
+    if (archivedPath && existsSync(archivedPath) && !existsSync(destination)) {
+      renameSync(archivedPath, destination);
+    }
+    throw error;
+  }
+  return {
+    id: inspected.manifest.id,
+    version: inspected.manifest.version,
+    digest: inspected.digest,
+    updated: Boolean(archivedPath),
+    configurationPreserved: true,
+    restartRequired: true,
+  };
 }
 
 export function installedPackages(stateDirectory) {

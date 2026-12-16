@@ -28,7 +28,12 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
         .then(async (response) => {
           const value = await readJsonResponse(response, "无法读取插件状态");
           if (!response.ok) throw new Error(value.error || "无法读取插件状态");
-          if (!abort.signal.aborted) setDraft(value);
+          if (!abort.signal.aborted) {
+            setDraft(value);
+            if (value?.status?.state && value.status.state !== "loading") {
+              notifyPluginsChanged();
+            }
+          }
         })
         .catch((cause) => {
           if (!abort.signal.aborted) setError(cause.message);
@@ -277,18 +282,20 @@ export function PluginCard({ plugin, hosts }: { plugin: PluginDescriptor; hosts:
           <code>scope plugin call {m.id} &lt;action&gt;</code> 供 Agent 直接调用。
         </p>
       )}
-      {draft.source === "local" && (
+      {draft.source === "local" && m.actions.some((a) => a.surface !== "slot") && (
         <div className="scope-plugin-actions">
-          {m.actions.map((a) => (
-            <button
-              key={a.id}
-              className="center-secondary"
-              disabled={busy || draft.status.state !== "idle"}
-              onClick={() => void runAction(a.id)}
-            >
-              {a.label}
-            </button>
-          ))}
+          {m.actions
+            .filter((a) => a.surface !== "slot")
+            .map((a) => (
+              <button
+                key={a.id}
+                className="center-secondary"
+                disabled={busy || draft.status.state !== "idle"}
+                onClick={() => void runAction(a.id)}
+              >
+                {a.label}
+              </button>
+            ))}
         </div>
       )}
       {result !== null && (

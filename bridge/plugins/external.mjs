@@ -1,8 +1,11 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { LOCAL_HOST } from "../../lib/execution-host.js";
 import { PluginConfigStore } from "./config-store.mjs";
 import { createPluginHostContext } from "./host-services.mjs";
 import { installedPackages, inspectPackage } from "./package.mjs";
+
+const VALID_BADGE_TONES = new Set(["neutral", "accent", "success", "warning", "danger"]);
 
 /** Trusted native Node extensions (Protocol v1 / v2 / v3), not a sandbox. */
 export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
@@ -37,7 +40,12 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
         ) {
           throw new Error(`请填写有效的${field.label}`);
         }
-        if (v && field.type === "ssh-host" && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(v)) {
+        if (
+          v &&
+          field.type === "ssh-host" &&
+          !(manifest.protocolVersion >= 2 && v === LOCAL_HOST) &&
+          !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(v)
+        ) {
           throw new Error("无效的 SSH 主机");
         }
         if (field.type === "boolean" && v !== "" && v !== "true" && v !== "false") {
@@ -65,10 +73,12 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
   let activeCount = 0;
   let disposers = [];
   let actions = new Map();
+  let badgeProvider = null;
 
   function dispose() {
     generation++;
     actions.clear();
+    badgeProvider = null;
     hostServices?.registry?.eventHub?.reset?.(manifest.id);
     for (const fn of disposers.splice(0).reverse()) {
       try {
@@ -102,7 +112,18 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
       }
       const ctx = {
         config: store.read().config,
-        ...(manifest.protocolVersion >= 3 ? { dataDir } : {}),
+        ...(manifest.protocolVersion >= 3
+          ? {
+              dataDir,
+              topbarBadge(provider) {
+                if (!alive()) throw new Error("插件已卸载");
+                if (typeof provider !== "function") {
+                  throw new Error("topbarBadge 回调必须是函数");
+                }
+                badgeProvider = provider;
+              },
+            }
+          : {}),
         ...(manifest.protocolVersion >= 2 && hostServices
           ? { host: createPluginHostContext(manifest, hostServices, { isAlive: alive }) }
           : {}),
@@ -125,12 +146,14 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
           throw new Error("插件没有注册清单中的全部操作");
         }
         state = "idle";
+        hostServices?.notifyClients?.();
       }
     } catch (cause) {
       if (alive()) {
         dispose();
         error = cause.message;
         state = "error";
+        hostServices?.notifyClients?.();
       }
     }
   }
@@ -140,6 +163,21 @@ export function createExternalPlugin(pkg, stateDirectory, hostServices = null) {
     store,
     source: "local",
     busy: () => activeCount > 0,
+    topbarBadge: () => {
+      if (!started || state !== "idle" || typeof badgeProvider !== "function") return null;
+      try {
+        const raw = badgeProvider();
+        if (!raw || typeof raw !== "object") return null;
+        const text = String(raw.text ?? "").trim();
+        if (!text) return null;
+        return {
+          text: text.slice(0, 64),
+          tone: VALID_BADGE_TONES.has(raw.tone) ? raw.tone : "neutral",
+        };
+      } catch {
+        return null;
+      }
+    },
     status: () => ({ state: activeCount ? "running" : state, result: { error } }),
     configure: () => {
       void mount();

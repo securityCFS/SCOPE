@@ -1,5 +1,5 @@
 import path from "node:path";
-import { inspectPackage, installPackage, installedPackages, removePackage } from "../bridge/plugins/package.mjs";
+import { inspectPackage, installPackage, installedPackages, removePackage, updatePackage } from "../bridge/plugins/package.mjs";
 
 const [operation, ...args] = process.argv.slice(2);
 const stateDirectory = process.env.SCOPE_STATE_DIR
@@ -90,6 +90,8 @@ async function run() {
     };
   } else if (operation === "add" && args[0]) {
     result = installPackage(args[0], stateDirectory);
+  } else if (operation === "update" && args[0]) {
+    result = updatePackage(args[0], stateDirectory);
   } else if (operation === "remove" && args[0]) {
     result = removePackage(args[0], stateDirectory);
   } else if (operation === "list") {
@@ -124,7 +126,7 @@ async function run() {
     result = body;
   } else {
     throw new Error(
-      "用法：scope plugin inspect|add <本地目录> / list / remove <插件ID> / status / call <插件ID> <操作ID> [--json '{...}' | --key=value]",
+      "用法：scope plugin inspect|add|update <本地目录> / list / remove <插件ID> / status / call <插件ID> <操作ID> [--json '{...}' | --key=value]",
     );
   }
   console.log(JSON.stringify(result, null, 2));

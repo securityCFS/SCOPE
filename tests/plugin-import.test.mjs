@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { inspectPackage, installPackage, installedPackages, removePackage } from "../bridge/plugins/package.mjs";
+import { inspectPackage, installPackage, installedPackages, removePackage, updatePackage } from "../bridge/plugins/package.mjs";
 import { loadExternalPlugins } from "../bridge/plugins/external.mjs";
 import { PluginRegistry } from "../bridge/plugins/registry.mjs";
 import { pluginRoutes } from "../bridge/plugins/routes.mjs";
@@ -69,6 +69,7 @@ test("untrusted manifest paths, versions, collisions and private filenames are r
   manifest.protocolVersion = 1; manifest.id = "aliyun-dlc"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   manifest.id = "git-worktree"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   manifest.id = "agent-collab"; save(); assert.throws(() => inspectPackage(source), /冲突/);
+  manifest.id = "google-colab"; save(); assert.throws(() => inspectPackage(source), /冲突/);
   delete manifest.id; save(); assert.throws(() => inspectPackage(source), /ID/);
 });
 test("modified packages are reported without executing or preventing other plugins from loading", t => {
@@ -133,4 +134,33 @@ test("HTTP actions await external results and preserve async errors", async t =>
   }
   assert.deepEqual(await request({}), { status: 200, body: { done: true } });
   assert.deepEqual(await request({ fail: true }), { status: 400, body: { error: "action failed" } });
+});
+
+test("updatePackage atomically upgrades installed external plugins while preserving settings and rejecting invalid updates", t => {
+  const { source, state, manifest, save } = fixture(t);
+  const first = installPackage(source, state);
+  const registry = new PluginRegistry(); loadExternalPlugins(registry, state);
+  registry.configure("hello-scope", { enabled: false, config: { greeting: "KeepMe" } }, 0);
+
+  // Valid update swaps package atomically, archives previous copy, and preserves settings.json
+  manifest.version = "1.1.0";
+  save();
+  writeFileSync(path.join(source, "index.mjs"), 'export function apply(ctx) { ctx.action("hello", () => ({ v: 2, message: ctx.config.greeting })); }');
+  const upgraded = updatePackage(source, state);
+  assert.equal(upgraded.id, "hello-scope");
+  assert.equal(upgraded.version, "1.1.0");
+  assert.equal(upgraded.updated, true);
+  assert.equal(upgraded.configurationPreserved, true);
+  assert.notEqual(upgraded.digest, first.digest);
+  const installed = installedPackages(state);
+  assert.equal(installed.length, 1);
+  assert.equal(installed[0].manifest.version, "1.1.0");
+  const settings = JSON.parse(readFileSync(path.join(state, "plugin-data/hello-scope/settings.json"), "utf8"));
+  assert.equal(settings.config.greeting, "KeepMe");
+
+  // Invalid candidate update fails before touching the currently installed package
+  manifest.protocolVersion = 99;
+  save();
+  assert.throws(() => updatePackage(source, state), /协议/);
+  assert.equal(installedPackages(state)[0].manifest.version, "1.1.0");
 });
