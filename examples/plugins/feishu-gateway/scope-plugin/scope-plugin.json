@@ -1,0 +1,77 @@
+{
+  "protocolVersion": 3,
+  "id": "scope-feishu",
+  "name": "飞书会议与开发任务网关",
+  "version": "0.1.0",
+  "description": "接入本机 scope-feishud（WebSocket 长连接）：支持飞书线上会议接入与纪要导出、飞书机器人/卡片创建与追问 SCOPE 开发任务，并严格执行最大允许并发 Session 数量限制。",
+  "entry": "index.mjs",
+  "files": ["index.mjs", "README.md"],
+  "capabilities": ["sessions:read", "sessions:spawn", "sessions:send", "events:publish"],
+  "permissions": [
+    "在 SCOPE Bridge 进程内运行，读取本机 API 令牌文件（默认 ~/.config/scope-feishu/api-token）",
+    "仅访问回环地址上的 scope-feishud 本地 API（默认 http://127.0.0.1:8028）",
+    "按配置的最大允许 Session 数量上限，在目标主机拉起或追问 Claude Code / Antigravity / Codex 会话，并将结果回传飞书卡片与会中消息",
+    "通过 Protocol v3 实时事件流推送顶栏面板状态更新"
+  ],
+  "settings": [
+    { "key": "apiUrl", "type": "text", "label": "scope-feishud 本地 API 地址（仅回环）", "default": "http://127.0.0.1:8028" },
+    { "key": "tokenFile", "type": "text", "label": "API 令牌文件", "default": "~/.config/scope-feishu/api-token" },
+    { "key": "dispatch", "type": "boolean", "label": "自动认领并派发飞书任务到 SCOPE", "default": "true" },
+    { "key": "maxActiveSessions", "type": "text", "label": "允许的最大并发 Session 数量上限（1–50）", "default": "3" },
+    { "key": "countAllHostSessions", "type": "boolean", "label": "配额统计包含目标主机全部活跃 Session（而不只限飞书创建的）", "default": "false" },
+    {
+      "key": "defaultProvider",
+      "type": "select",
+      "label": "默认目标 Agent（任务未指定时使用）",
+      "default": "antigravity",
+      "options": [
+        { "value": "antigravity", "label": "Antigravity (agy / Gemini 4 Hydrogen)" },
+        { "value": "claude", "label": "Claude Code" },
+        { "value": "codex", "label": "Codex（权限取决于主机 yolo 设置）" }
+      ]
+    },
+    { "key": "defaultHost", "type": "text", "label": "默认执行主机别名（@local 为本机）", "default": "@local" },
+    { "key": "defaultCwd", "type": "text", "label": "默认工作目录", "default": "~/projects/SCOPE" },
+    {
+      "key": "permissionMode",
+      "type": "select",
+      "label": "权限模式（Antigravity / Claude）",
+      "default": "workspace",
+      "options": [
+        { "value": "workspace", "label": "workspace：沙盒内自动读写工作区（Antigravity 无头推荐）" },
+        { "value": "plan", "label": "plan：只读规划模式" },
+        { "value": "default", "label": "default：Claude 只读直接用、写入需审批" },
+        { "value": "full", "label": "full：完全放行（无头免确认）" }
+      ]
+    },
+    { "key": "model", "type": "text", "label": "默认模型（留空跟随主机默认）", "default": "gemini-4-hydrogen-medium" },
+    { "key": "effort", "type": "text", "label": "默认推理强度（如 low / medium / high）", "default": "medium" },
+    { "key": "allowCodex", "type": "boolean", "label": "允许派发给 Codex（权限取决于主机 yolo 配置）", "default": "true" },
+    { "key": "pollSeconds", "type": "text", "label": "轮询间隔（秒，5–300）", "default": "10" },
+    { "key": "timeoutMinutes", "type": "text", "label": "单个任务等待上限（分钟）", "default": "60" }
+  ],
+  "slots": {
+    "topbarPanel": {
+      "id": "feishu-meeting-panel",
+      "label": "飞书会议与任务",
+      "icon": "message-square",
+      "action": "panel-state",
+      "description": "查看飞书长连接、会话配额上限、活跃会议与开发任务队列",
+      "live": true
+    }
+  },
+  "actions": [
+    { "id": "panel-state", "label": "打开飞书会议与任务面板", "result": "panel/v1", "concurrency": "parallel" },
+    { "id": "health", "label": "检查飞书网关状态", "result": "json/v1", "concurrency": "parallel" },
+    { "id": "dispatch-now", "label": "立即派发并回收任务", "result": "json/v1", "concurrency": "serial" },
+    { "id": "join-meeting", "label": "加入飞书会议", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "set-limit", "label": "调整最大并发 Session 数", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "approve-task", "label": "批准/重试任务", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "cancel-task", "label": "取消任务", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "close-session", "label": "释放会话配额", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "export-minutes", "label": "导出会议纪要到飞书文档", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "meeting-decide", "label": "基于最近会议讨论出决策", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "meeting-create-task", "label": "从会议讨论创建开发任务", "result": "panel/v1", "concurrency": "serial" },
+    { "id": "end-meeting", "label": "结束当前会议采集", "result": "panel/v1", "concurrency": "serial" }
+  ]
+}

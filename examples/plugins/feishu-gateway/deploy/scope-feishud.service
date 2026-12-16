@@ -1,0 +1,19 @@
+[Unit]
+Description=scope-feishu daemon (Feishu WebSocket + loopback API 127.0.0.1:8028)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/scope-feishu/daemon
+ExecStart=%h/projects/scope-feishu/daemon/.venv/bin/python -m sfeishu serve
+Restart=on-failure
+RestartSec=5
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=yes
+Nice=5
+
+[Install]
+WantedBy=default.target

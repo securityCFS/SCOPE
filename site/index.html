@@ -6,12 +6,12 @@
     <title>SCOPE: Lightweight, Security-First Web Control Plane for Coding Agents</title>
     <meta
       name="description"
-      content="Ultra-lightweight 13 MB local-first web control plane for Claude Code, Codex, and Antigravity across local and remote SSH GPU servers. Zero telemetry, zero credential collection, one-click Tailscale & Cloudflare remote setup."
+      content="Ultra-lightweight 2-dependency local-first web control plane for Claude Code, Codex, and Antigravity across local and remote SSH GPU servers. Zero telemetry, zero credential collection, cross-model subagents, peer federation, and one-click Tailscale & Cloudflare remote setup."
     />
     <meta property="og:title" content="SCOPE: Lightweight, Security-First Web Control Plane for Coding Agents" />
     <meta
       property="og:description"
-      content="13 MB MIT open-source web control plane for Claude Code, Codex, and Antigravity. Official CLI quota protocol, zero credential harvesting, single-use login URLs, revocable trusted devices, and 1-click Tailscale/Cloudflare remote access."
+      content="MIT open-source web control plane for Claude Code, Codex, and Antigravity (only 2 runtime deps). Cross-model subagent MCP, outbound peer federation, Plugin Protocol v3, official CLI quotas, single-use login URLs, and 1-click Tailscale/Cloudflare remote access."
     />
     <meta property="og:image" content="./assets/scope-preview-dark-en.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -99,7 +99,7 @@
           </span>
           <span class="kicker-chip">
             <span class="pulse-dot is-sky" aria-hidden="true"></span>
-            <span data-i18n="heroPill2">Ultra-Light 13 MB</span>
+            <span data-i18n="heroPill2">Only 2 Runtime Deps</span>
           </span>
           <span class="kicker-chip">
             <span class="pulse-dot is-indigo" aria-hidden="true"></span>
@@ -112,7 +112,7 @@
         </h1>
 
         <p class="hero-subtitle" data-i18n="heroSubtitle">
-          Host Codex, Claude Code (CC), and Antigravity locally and manage every remote SSH agent reachable from your host. Multi-device collaboration across desktop and mobile, 13 MB install, zero remote daemons, and zero sensitive data access.
+          Host Codex, Claude Code (CC), and Antigravity locally and manage every remote SSH agent reachable from your host. Multi-device collaboration across desktop and mobile, cross-model subagents, outbound peer federation, ~8 MB package with 2 runtime deps, and zero sensitive data access.
         </p>
 
         <div class="hero-cmd-box">
@@ -239,10 +239,10 @@
       <!-- MEASURED FOOTPRINT & ZERO-TRUST METRICS -->
       <section class="metrics container" aria-label="Measured footprint and security guarantees">
         <div class="metric-card">
-          <div class="metric-value">13 MB</div>
-          <div class="metric-label" data-i18n="m1Title">Full npm install</div>
+          <div class="metric-value">~8 MB</div>
+          <div class="metric-label" data-i18n="m1Title">npm package tarball</div>
           <p class="metric-desc" data-i18n="m1Desc">
-            4.3 MB tarball with only 2 runtime deps (nodemailer &amp; ws). Zero Electron wrapper or IDE bloat.
+            Only 2 runtime deps (nodemailer &amp; ws) including Mermaid diagrams &amp; companion plugins. Zero Electron bloat.
           </p>
         </div>
         <div class="metric-card">
@@ -350,7 +350,7 @@
                   <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
                 </svg>
               </span>
-              <span class="sec-pill" data-i18n="s5Pill">4.3 MB / 2 Deps</span>
+              <span class="sec-pill" data-i18n="s5Pill">~8 MB / 2 Deps</span>
             </div>
             <h3 data-i18n="s5Title">Ultra-Lightweight Native Footprint</h3>
             <p data-i18n="s5Desc">
@@ -528,7 +528,7 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
           <!-- Card 1: Subagents + Live Interactive Mini Preview -->
           <article class="bento-card is-wide">
             <div class="card-top">
-              <div class="card-badge" data-i18n="f1Badge">Subagents &amp; Collaboration</div>
+              <div class="card-badge" data-i18n="f1Badge">Cross-Model Subagents (MCP)</div>
               <button
                 type="button"
                 class="mini-switch-btn"
@@ -540,36 +540,36 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
                 <span class="demo-pill-track is-on"><span class="demo-pill-thumb"></span></span>
               </button>
             </div>
-            <h3 data-i18n="f1Title">Subagent Directory, Workflow Drawer &amp; Bidirectional Timeline</h3>
+            <h3 data-i18n="f1Title">Cross-Model Subagent Orchestration, Worktree Diff &amp; Delegated Approvals</h3>
             <p data-i18n="f1Desc">
-              Track every Claude Code &amp; Codex subagent per task, inspect step-by-step reasoning and tool calls in a scrollable drawer, and see parent ↔ subagent handbacks &amp; SendMessage exchanges chronologically on both desktop and mobile.
+              Let Codex, Claude Code, and Antigravity spawn each other via scope-subagent MCP with live model/effort selection, off-repo git worktree isolation, unified Worktree Diff &amp; workflow inspection, and delegated parent-agent approvals.
             </p>
             <div class="mock-panel" id="demo-subagent-preview">
               <div class="mock-sub-head">
                 <span class="mock-dot is-green"></span>
-                <strong data-i18n="mockSubHead">Spawned 3 subagents</strong>
+                <strong data-i18n="mockSubHead">Spawned 3 cross-model subagents</strong>
                 <span class="mock-muted">3 completed</span>
               </div>
               <div class="mock-sub-row">
                 <span class="mock-pill is-green">Done</span>
                 <span class="mock-name">Verify ablation metrics</span>
-                <span class="mock-tag">web-fetch</span>
+                <span class="mock-tag">claude · worktree</span>
                 <span class="mock-action" data-i18n="mockInspect">Workflow →</span>
               </div>
               <div class="mock-sub-row is-handback">
                 <span class="mock-pill is-accent">↙ Subagent → Main</span>
                 <span class="mock-name">Verify ablation metrics</span>
-                <span class="mock-muted-clip">Confirmed baseline delta (+4.2%) across 5 seeds</span>
+                <span class="mock-muted-clip">Confirmed baseline delta (+4.2%) across 5 seeds · +48/-12 diff ready</span>
               </div>
             </div>
           </article>
 
-          <!-- Card 2: SSH Auto Port Forwarding + /scope-port/ Proxy -->
+          <!-- Card 2: Peer Federation & Remote Ports -->
           <article class="bento-card">
-            <div class="card-badge" data-i18n="f2Badge">SSH &amp; Remote Ports</div>
-            <h3 data-i18n="f2Title">Auto-Discover Ports &amp; Mobile /scope-port/ Proxy</h3>
+            <div class="card-badge" data-i18n="f2Badge">Peer Federation &amp; Ports</div>
+            <h3 data-i18n="f2Title">Outbound Peer Federation &amp; /scope-port/ Proxy</h3>
             <p data-i18n="f2Desc">
-              Detects TensorBoard, Jupyter, Gradio, Vite, or FastAPI on remote SSH or Linux @local hosts, avoids local port collisions, and proxies allowlisted web apps securely to your phone over HTTPS &amp; WSS.
+              Drive another SCOPE node's hosts &amp; terminals (scope peer) with zero SSH key sharing and real-time egress leak guards, plus auto-discovered TensorBoard, Jupyter, and Gradio over HTTPS &amp; WSS.
             </p>
             <div class="mock-panel is-compact">
               <div class="mock-port-row is-live">
@@ -612,12 +612,12 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
             </div>
           </article>
 
-          <!-- Card 4: GPU Ownership + Terminal Lock + Rich Media -->
+          <!-- Card 4: GPU Ownership + Mermaid + Files + Customizable Layout -->
           <article class="bento-card is-wide">
-            <div class="card-badge" data-i18n="f4Badge">GPU Clusters &amp; Reading Craft</div>
-            <h3 data-i18n="f4Title">GPU Process Ownership, Terminal Lock Safety &amp; Rich Media</h3>
+            <div class="card-badge" data-i18n="f4Badge">GPU Clusters, Mermaid &amp; Workspace Craft</div>
+            <h3 data-i18n="f4Title">GPU Telemetry, Mermaid Diagrams, Web File Preview &amp; Custom Layouts</h3>
             <p data-i18n="f4Desc">
-              Real-time nvidia-smi matched directly to active sessions, auto-detected external TTY locks so SCOPE never hijacks your terminal, inline KaTeX math, remote PNG plots, range-streamed MP4 rollouts, auto-collapsed long prompts, and unified 1-click copy.
+              Real-time nvidia-smi matched to active sessions, lazy Mermaid flowcharts, KaTeX math, built-in Web File Preview &amp; Download drawer, universal 1-click code copy, draggable layout splitters, global multi-agent search, and same-task Session Handoff.
             </p>
             <div class="mock-strip">
               <div class="mock-chip-card">
@@ -626,14 +626,14 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
                 <span class="mock-mono">68.4 / 80 GB</span>
               </div>
               <div class="mock-chip-card is-amber">
-                <span class="mock-chip-k" data-i18n="mockLockK">TTY Guard</span>
-                <strong data-i18n="mockLockV">External pts/11 (Read-only)</strong>
-                <span class="mock-mono">4s live tail</span>
+                <span class="mock-chip-k" data-i18n="mockLockK">Layout &amp; Files</span>
+                <strong data-i18n="mockLockV">Splitters + File Drawer</strong>
+                <span class="mock-mono">Desktop &amp; Mobile PWA</span>
               </div>
               <div class="mock-chip-card">
                 <span class="mock-chip-k" data-i18n="mockMediaK">Rich Media</span>
-                <strong>KaTeX / PNG / MP4</strong>
-                <span class="mock-mono">HTTP 206 Range</span>
+                <strong>Mermaid / KaTeX / MP4</strong>
+                <span class="mock-mono">1-Click Copy + Range</span>
               </div>
             </div>
           </article>
@@ -644,13 +644,13 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
       <section id="plugins" class="section container">
         <div class="plugin-split">
           <div class="plugin-copy">
-            <span class="section-tag" data-i18n="plugTag">Plugin Protocol v1</span>
-            <h2 data-i18n="plugTitle">Extend SCOPE without touching a line of core code.</h2>
+            <span class="section-tag" data-i18n="plugTag">Plugin Protocol v3 &amp; Ecosystem</span>
+            <h2 data-i18n="plugTitle">Extend SCOPE with live topbar panels, bots &amp; cluster tools.</h2>
             <p data-i18n="plugDesc">
-              Plug in Slurm, Kubernetes, Aliyun DLC, WandB dashboards, or custom cluster scripts via a declarative scope-plugin.json manifest, SHA-256 integrity receipts, explicit lifecycle hooks, and auto-rendered Settings UI forms.
+              Built-in opt-in plugins for Google Colab CU &amp; GPU monitoring, Git Worktree isolation, Agent Collab, and Aliyun DLC — plus open-source Feishu/Lark meeting &amp; task gateway (feishu-gateway) and Cloudflare email gateway (mail-gateway) templates.
             </p>
             <ul class="plugin-list">
-              <li data-i18n="p1">Manifest-driven settings forms &amp; action buttons rendered automatically in Settings → Plugins</li>
+              <li data-i18n="p1">Protocol v3 live SSE topbar panels, encrypted secrets &amp; capability-gated session spawning</li>
               <li data-i18n="p2">SHA-256 receipt verification &amp; clean reverse-order onDispose() teardown</li>
               <li data-i18n="p3">Full CLI lifecycle: scope plugin inspect / add / list / remove</li>
             </ul>
@@ -661,7 +661,7 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
               rel="noreferrer"
               id="plugin-docs-link"
             >
-              <span data-i18n="plugCta">Read Plugin Protocol v1</span>
+              <span data-i18n="plugCta">Read Plugin Protocol v3</span>
               <span aria-hidden="true">→</span>
             </a>
           </div>
@@ -669,23 +669,20 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
           <div class="code-card">
             <div class="code-card-head">
               <span>scope-plugin.json</span>
-              <span class="code-pill">protocol v1</span>
+              <span class="code-pill">protocol v3</span>
             </div>
             <pre><code>{
-  "protocolVersion": 1,
-  "id": "slurm-inspector",
-  "name": "Slurm Queue Inspector",
-  "entry": "./index.mjs",
-  "permissions": ["ssh:exec", "network:read"],
-  "settings": [
-    { "key": "host", "label": "Login Host", "type": "string" }
-  ],
-  "actions": [
-    { "id": "squeue", "label": "Refresh Queue" }
-  ]
+  "protocolVersion": 3,
+  "id": "scope-feishu",
+  "name": "Feishu Meeting &amp; Task Gateway",
+  "entry": "index.mjs",
+  "capabilities": ["sessions:read", "sessions:spawn", "sessions:send", "events:publish"],
+  "slots": {
+    "topbarPanel": { "id": "feishu-panel", "action": "panel-state", "live": true }
+  }
 }</code></pre>
             <div class="code-card-foot">
-              <code>$ scope plugin inspect ./examples/plugins/hello</code>
+              <code>$ scope plugin inspect ./examples/plugins/feishu-gateway/scope-plugin</code>
             </div>
           </div>
         </div>
@@ -697,7 +694,7 @@ pwsh -File scripts/setup-remote-cloudflare.ps1 -Domain scope.yourdomain.com -Por
           <span class="section-tag" data-i18n="qsTag">Try It in 5 Seconds</span>
           <h2 data-i18n="qsTitle">Try the isolated preview locally (zero SSH needed).</h2>
           <p data-i18n="qsDesc">
-            Test the real 13 MB workbench locally with synthetic data, then install globally to monitor local and remote SSH GPU agents with full privacy.
+            Test the real 2-dependency workbench locally with synthetic data, then install globally to monitor local and remote SSH GPU agents with full privacy.
           </p>
           <div class="qs-grid">
             <div class="qs-card">

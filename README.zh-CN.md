@@ -14,7 +14,7 @@
 
 <p align="center">
   <strong>纯本地托管、多端部署的 Agent 协同平台</strong><br/>
-  开源自托管、超轻量包体（约 13 MB）、不访问敏感数据。<br/>
+  开源自托管、超轻量包体（仅约 8 MB，2 个运行时依赖）、不访问敏感数据。<br/>
   托管 <b>CC</b>、<b>Codex</b> 与 <b>Antigravity (<code>agy</code>)</b>，完全管理部署机可连接的远程 Agent，支持多端协同。
 </p>
 
@@ -66,18 +66,27 @@
 
 ---
 
+## v0.3.0 核心新能力
+
+- **跨模型 Subagent 编排（`scope-subagent` MCP）**：让 **Codex / GPT**、**Claude Code** 与 **Antigravity (`agy`)** 互相拉起并管理跨模型子代理——支持实时查询可用模型与推理强度（`subagent_models`）、仓外独立 Git Worktree 隔离（抽屉内直接查看 `Worktree Diff` 与一键合并/清理）、主代理委派审批（`subagent_approve`）与原生对话流进度条展示。
+- **单向 Peer Federation 跨节点联邦（`scope peer`）**：无需交换 SSH 密钥，通过对方 Private Gateway 单向接管另一台 SCOPE 节点上的主机与联邦 Web 终端（`peer:<id>/<alias>`、`scope peer exec|shell`），内置主机/目录白名单与按键/载荷级密钥防泄漏拦截。
+- **插件协议 v3 与完整生态插件包**：内置按需启用的 **Google Colab 算力额度**、**Git Worktree**、**Agent Collab**、**Aliyun DLC** 插件，并新增两套脱敏开源的配套插件模板（`examples/plugins/`）：**飞书会议与开发任务网关**（`feishu-gateway`，Protocol v3 实时顶栏面板 + 会议音频采集 + 并发 Session 限额）与 **Cloudflare 邮件代理网关**（`mail-gateway`，Protocol v2）。
+- **Mermaid 流程图、全场景代码复制、自定义模块比例与移动端重构**：内置懒加载 Mermaid 流程图渲染与源码切换、全站代码块/工具输出/Diff/子代理一键复制、桌面/移动端拖拽分栏与自定义比例面板、重构移动端视口与滚动物理（`visualViewport` + 单行紧凑顶栏与主机胶囊）、内置 Web 文件预览/下载抽屉、同任务跨 Agent 交接（Task Handoff）、全局多 Agent 检索，以及 Linux/macOS `@local` Codex 多号与 Device Auth 登录。
+
+---
+
 ## 核心特性
 
-- **极致轻量、零遥测、绝不读取 Claude 凭据**：100% 自托管运行在你自己的设备上（默认仅监听 `127.0.0.1`，全量仅 13 MB，运行时仅 2 个依赖 `ws` 与 `nodemailer`）。所有对话历史严格留在对应主机；Claude Code 配额完全通过未经修改的官方 `claude -p /usage` CLI 读取，绝不触碰 `~/.claude/.credentials.json` 或 macOS 钥匙串。
+- **极致轻量、零遥测、绝不读取 Claude 凭据**：100% 自托管运行在你自己的设备上（默认仅监听 `127.0.0.1`，下载包仅约 8 MB，运行时仅 2 个依赖 `ws` 与 `nodemailer`）。所有对话历史严格留在对应主机；Claude Code 配额完全通过未经修改的官方 `claude -p /usage` CLI 读取，绝不触碰 `~/.claude/.credentials.json` 或 macOS 钥匙串。
+- **跨模型子代理协同（`scope-subagent` MCP）**：支持任意主代理按模型与推理强度跨模型派发子代理，自动创建仓外隔离 Git Worktree 不污染主工作区，在统一抽屉中查看执行步骤与代码 Diff，并支持由主代理直接审批子代理权限请求。
+- **单向联邦控制（`scope peer`）**：跨 SCOPE 实例单向接管远端节点与 Web 终端，零 SSH 密钥共享，所有出站消息与终端击键均经防泄漏守卫实时扫描。
 - **2–3 分钟手机端远程部署（Tailscale Serve / 自定义 Cloudflare 域名）**：内置 `scope start --gateway`、`scope expose tailscale`、`scope expose cloudflare --domain scope.yourdomain.com`、`scope devices` 以及一键启动脚本（`scripts/setup-remote-tailscale.sh`、`scripts/setup-remote-cloudflare.sh`、`scripts/enable-private-access.ps1`、`scripts/setup-remote-cloudflare.ps1`），自带一次性 `?scope_login=` 登录码、90 天可吊销受信任设备与白名单 `/scope-port/<port>/` 端口代理，服务器防火墙零开放端口。
-- **One monitor for all agent sessions**：零侵入扫描你在终端、VS Code 或 `tmux` 里启动过的原生会话（`~/.codex/sessions`、`~/.claude/projects`、`~/.gemini/antigravity-cli`），直接按原生会话 ID 续聊，不破坏原有 CLI 历史。
-- **实时流式交互、审批与后台子代理**：支持 Codex、Claude Code 和 Antigravity 的文件修改/命令审批、交互问答卡片、运行中追加消息、模型/推理强度切换、安全中断，以及 **Claude Code / Antigravity 后台子代理实时工作状态** 追踪。
-- **多 Agent 账号中心与官方 `/usage` 额度**：统一查看 **Codex**（多 Profile 池 + 故障自动切换 + 5h/周额度）、**Claude Code**（纯官方 `claude -p /usage --output-format json --no-session-persistence --strict-mcp-config`，零凭据读取）和 **Antigravity**（官方 `agy -p /usage --output-format json` 分组 5h/周额度）的登录态与余量，并支持一键打开内置 Web SSH 终端登录/切换账号。
-- **GPU 归属与会话并发池**：实时采集各主机 `nvidia-smi` 显存/利用率和训练进程树，自动关联到对应 Agent 会话；提供按主机的常驻会话并发池（`residentSessionsPerHost`）与会话 **保留（Pin）** 机制，避免重要长程任务被误回收。
-- **跨项目总调度（Coordinator）**：只读汇总各主机状态、会话进展和 GPU 资源，在一个对话框里对比实验、定位异常或起草下一步任务。
-- **富媒体渲染与三端 SCOPE 协议一键注入**：原生支持 KaTeX 公式、GFM 表格、远端图片内嵌、HTML5 视频流式预览与 `file://` 行号跳转（全面兼容 Antigravity 的 `file://` 链接习惯），并支持一键向 `~/.codex/AGENTS.md`、`~/.claude/CLAUDE.md` 与 `~/.gemini/config/GEMINI.md` 注入规范协议。
-- **独立 CLI 更新代理路径**：每台主机支持分别配置 Agent 对话运行代理（`preLaunchCommand`）与 CLI 版本检测/更新独立代理（`updatePreCommand`，如 `source ~/.pkg_proxy.sh` 或独立代理别名），互不干扰且支持 Codex 安全热升级。
-- **本机优先、零硬编码密钥**：所有 SSH 主机、出口代理命令（`preLaunchCommand` / `updatePreCommand`）、SMTP 凭据、网关令牌与本地防泄漏词表全部存放在 Git 忽略的 `.scope/` 目录中。
+- **One monitor for all agent sessions + 同任务上下文交接**：零侵入扫描终端、VS Code 或 `tmux` 启动的原生会话，切换会话与刷新页面自动保留各会话草稿和附件，支持一键在 Codex、Claude Code、Antigravity 之间交接任务上下文（`Task Handoff`）。
+- **实时流式交互、全局检索、审批与后台子代理**：支持文件修改/命令审批、交互问答卡片、跨主机全局会话与聊天记录检索、总调度一键重置、安全中断且不误杀后台 bash 任务，以及 **原生 + 跨模型后台子代理实时追踪**。
+- **多 Agent 账号中心与官方 `/usage` 额度**：统一查看 **Codex**（多 Profile 池 + 故障自动切换 + POSIX `@local` Device Auth 登录 + 5h/周额度）、**Claude Code**（纯官方 `claude -p /usage`，零凭据读取）和 **Antigravity**（官方 `agy -p /usage` 分组额度 + `~/.agy-profiles/*` 隔离账号一键切换），内置 Web SSH 终端登录。
+- **GPU 归属与会话并发池**：实时采集各主机 `nvidia-smi` 显存/利用率和训练进程树，自动关联到对应 Agent 会话；提供按主机的常驻会话并发池（`residentSessionsPerHost`）与会话 **保留（Pin）** 机制。
+- **富媒体、Mermaid、内置文件预览与自定义布局**：原生支持 **Mermaid 流程图**、KaTeX 公式、GFM 表格、全场景代码块一键复制、远端图片内嵌、HTML5 视频流式预览、内置 **Web 文件预览/目录浏览/下载抽屉**，以及桌面与移动端 **自定义比例与拖拽分栏**。一键 **同步 SCOPE 协议** 可同步排版与跨模型子代理说明到 `~/.codex/AGENTS.md`、`~/.claude/CLAUDE.md` 与 `~/.gemini/config/GEMINI.md`。
+- **独立 CLI 更新代理与本机优先隐私**：支持每台主机独立配置对话运行代理（`preLaunchCommand`）与 CLI 更新代理（`updatePreCommand`）；所有主机、密钥（`0600`）、网关令牌与本地防泄漏词表全部留在 Git 忽略的 `.scope/` 目录中。
 
 ```mermaid
 flowchart LR
@@ -98,10 +107,27 @@ flowchart LR
 | 网页审批与提问表单 | 支持 | 支持 | 支持 | — |
 | 模型与推理强度切换 | 支持 | 支持 | 支持 | 由远端 profile 控制 |
 | 订阅剩余额度实时查询（`/usage`） | 支持（5h/周 + 多账号） | 支持（官方 `claude -p /usage`，零凭据读取） | 支持（分组 5h/周实时额度） | — |
-| 后台子代理实时状态显示 | Rollout 子代理树 | 支持（实时 + `subagents/`） | 支持（ACP + 子会话日志） | — |
-| `/` 命令与项目技能 | 支持（`skills/list` + `/compact`） | 支持（实时读取 CLI 命令） | 支持（ACP 会话命令） | — |
-| 外部终端 / VS Code 会话观察 | 支持（只读观察） | 历史扫描 | 历史扫描 | — |
-| 网页检查 / 安装 / 更新 CLI | 支持（含安全热切换） | 支持 | 支持版本检查 | 支持 |
+| 后台与跨模型子代理 | Rollout 子代理树 + `scope-subagent` MCP | 原生 `subagents/` + `scope-subagent` MCP | ACP 子会话 + `scope-subagent` MCP | — |
+| 同任务上下文交接 | 支持 | 支持 | 支持（可选 Profile） | — |
+| `/` 命令与项目技能 | 支持（`skills/list` + `/compact`） | 支持（实时命令 + `/context`） | 支持（ACP 会话命令） | — |
+| 外部终端 / VS Code 会话观察 | 支持（只读观察） | 终端防抢占锁 + 历史扫描 | 终端防抢占锁 + 历史扫描 | — |
+| 网页检查 / 安装 / 更新 CLI | 支持（热切换 + `@local` Device Auth） | 支持 | 版本检查 + 多账号切换 | 支持 |
+
+---
+
+## 内置与生态插件（Protocol v3）
+
+无需修改核心源码，即可通过声明式 `scope-plugin.json`（支持 Protocol v1 / v2 / v3、SHA-256 完整性校验、加密密钥、SSE 实时顶栏面板与能力分级宿主服务）按需扩展工作台：
+
+| 插件 | 类型 | 协议版本 | 核心能力 |
+| --- | --- | --- | --- |
+| **`google-colab`** | 内置（按需启用） | v3 | 顶栏实时展示 Colab Pro/Pro+ 算力单元（CU）余量、订阅档位与活跃 GPU/TPU 运行时 |
+| **`git-worktree`** | 内置（按需启用） | v3 | 一键创建/隔离/清理 Git Worktree 分支工作区 |
+| **`agent-collab`** | 内置（按需启用） | v3 | 跨会话 Agent 协作、状态检索与消息路由 |
+| **`aliyun-dlc`** | 内置（按需启用） | v1 | 阿里云 DLC 集群 GPU 任务监控 |
+| **`feishu-gateway`**（`examples/plugins/feishu-gateway`） | 配套生态插件 | v3 | 飞书 WebSocket 机器人 + 实时会议音频采集（`client/meeting_capture.py`）+ SSE 顶栏面板 + 原子化最大并发 Session 上限控制 |
+| **`mail-gateway`**（`examples/plugins/mail-gateway`） | 配套生态插件 | v2 | 自托管 Cloudflare Email Routing + Worker + HMAC 签名本地守护进程（`xmaild`），支持收件箱只读查看与受信任发件人 Agent 邮件任务派发 |
+| **`hello-scope`**（`examples/plugins/hello`） | 入门示例 | v1 | 最小插件模板，用于快速体验 `scope plugin inspect / add / list / remove` |
 
 ---
 
@@ -168,8 +194,9 @@ npm run scope
 ## 完整文档导航
 
 - **[手机端与远程部署教程（Tailscale Serve / 自定义 Cloudflare 域名）](https://github.com/securityCFS/SCOPE/blob/main/docs/remote-access.zh-CN.md)** — 零遥测隐私边界、2 分钟 Tailscale Serve、3 分钟 Cloudflare Tunnel + Zero Trust Access 双重认证、`systemd --user` 常驻与 `/scope-port/<port>/` 端口代理
+- **[单向 Peer Federation 联邦指南](https://github.com/securityCFS/SCOPE/blob/main/docs/peer-federation.zh-CN.md)** — 零 SSH 密钥跨 SCOPE 实例单向接管主机与联邦 Web 终端（`scope peer`）、目录白名单与出站防泄漏守卫
 - **[完备部署指南](https://github.com/securityCFS/SCOPE/blob/main/docs/deployment.zh-CN.md)** — 本机模式、Linux `systemd --user` 常驻部署、Tailscale / Cloudflare / 局域网 HTTPS 私有网关、代理与环境配置、并发池、多 Agent 额度、运维排障与安全清单
-- **[插件接入与开发指南 (v1)](https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.zh-CN.md)** — 从零编写、校验、安装、调用与卸载 SCOPE 插件的完整手册（含协议字段、生命周期、HTTP API、扩展新 Agent 说明）
+- **[插件接入与开发指南 (Protocol v1 / v2 / v3)](https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.zh-CN.md)** — 从零编写、校验、安装、调用与卸载 SCOPE 插件的完整手册（含加密密钥、SSE 实时顶栏面板与飞书/邮件配套插件）
 - [快速上手速查](https://github.com/securityCFS/SCOPE/blob/main/docs/getting-started.zh-CN.md) — 精简版启动与 SSH 配置说明
 - [多 Agent 会话、审批与账号管理](https://github.com/securityCFS/SCOPE/blob/main/docs/agents-and-sessions.zh-CN.md) — Codex 多账号故障切换、Claude/AGY 实时交互、附件上传与可逆归档
 - [邮件通知与远端一键初始化](https://github.com/securityCFS/SCOPE/blob/main/docs/notifications-and-remote.zh-CN.md) — Web SMTP 预设、本地 `0600` 凭据与非 root 的 `scope-notify` 部署
@@ -180,12 +207,12 @@ npm run scope
 
 ## 路线图（Roadmap）
 
-目前 SCOPE 仅初步完成了多 Agent 统一监控框架、原生会话接管、富媒体渲染与本机优先 SSH 工作台的基础能力，后续重点 TODO 包括：
-
-- [x] **自建远程访问与手机端多端控制**：已内置私有网关（`scope start --gateway`）、一键 Tailscale Serve（`scope expose tailscale`）、自定义 Cloudflare 域名隧道 + Zero Trust Access 双重防护（`scope expose cloudflare`）、移动端自适应界面与认证 `/scope-port/<port>/` 服务代理。
-- [ ] **主界面与工作台高度自定义**：支持自定义首页布局、主题风格、快捷看板、置顶模块与插件自定义视图，按团队或个人科研/研发习惯灵活编排界面。
+- [x] **自建远程访问与手机端多端控制**：已内置私有网关（`scope start --gateway`）、一键 Tailscale Serve（`scope expose tailscale`）、自定义 Cloudflare 域名隧道 + Zero Trust Access 双重防护（`scope expose cloudflare`）、移动端视口与滚动体验重构、以及认证 `/scope-port/<port>/` 服务代理。
+- [x] **跨模型子代理编排与单向 Peer Federation**：内置 `scope-subagent` MCP（Codex / Claude Code / Antigravity 互调子代理、模型与推理强度选择、仓外 Worktree 与委派审批）以及零 SSH 密钥的 `scope peer` 联邦与出站防泄漏守卫。
+- [x] **可定制工作台布局与科研富媒体体验**：支持自定义模块比例与桌面/移动端拖拽分栏、Mermaid 流程图渲染、全场景代码块一键复制、以及内置 Web 文件预览/目录浏览/下载抽屉。
+- [x] **Protocol v3 插件与配套生态**：内置 `google-colab`、`git-worktree`、`agent-collab`、`aliyun-dlc`，并开源 `feishu-gateway`（飞书长连接会议与任务网关）和 `mail-gateway`（Cloudflare 邮件网关）配套插件。
 - [ ] **更多 IDE 与编辑器深度联动**：在现有 VS Code Remote SSH 跳转之外，扩展支持 Cursor、Windsurf、JetBrains Gateway、Zed、Neovim 等主流 IDE/编辑器的双向联动。
-- [ ] **更多 Agent 后端与集群插件生态**：持续接入更多编程 Agent、Slurm / Kubernetes / Ray 等集群调度器插件，以及 Webhook、飞书、钉钉、Slack、Telegram 等多渠道推送。
+- [ ] **更多集群调度器与消息渠道**：持续扩展 Slurm / Kubernetes / Ray 集群插件，以及 Slack、Discord、Telegram、钉钉等机器人接入。
 
 ---
 

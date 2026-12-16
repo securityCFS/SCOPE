@@ -1,0 +1,9 @@
+# generated from ~/.config/scope-mail/config.toml; contains personal addresses
+worker/wrangler.toml
+worker/.wrangler/
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.env
+*.eml

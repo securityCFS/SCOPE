@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>Local-hosted, multi-device Agent collaboration platform.</strong><br/>
-  Open-source self-hosted, 13 MB ultra-lightweight footprint, zero sensitive data access.<br/>
+  Open-source self-hosted, ~8 MB ultra-lightweight package (only 2 runtime deps), zero sensitive data access.<br/>
   Unify <b>Codex</b>, <b>CC (Claude Code)</b>, and <b>Antigravity (<code>agy</code>)</b> across every remote host reachable from your deploy machine, with seamless multi-device collaboration.
 </p>
 
@@ -60,18 +60,27 @@
 
 ---
 
+## What's New in v0.3.0
+
+- **Cross-Model Subagent Orchestration (`scope-subagent` MCP)**: Let **Codex / GPT**, **Claude Code**, and **Antigravity (`agy`)** spawn and supervise each other as subagents with live model/effort discovery (`subagent_models`), off-repo git worktree isolation (`Worktree Diff` drawer + apply/cleanup), delegated parent-agent approvals (`subagent_approve`), and native inline progress bars.
+- **Outbound-Only Peer Federation (`scope peer`)**: Drive another SCOPE instance's remote hosts and web terminals (`peer:<id>/<alias>`, `scope peer exec|shell`) over its Private Gateway with zero SSH key exchange, strict host/path allowlists, and keystroke/payload egress leak guards.
+- **Plugin Protocol v3 & Companion Plugin Ecosystem**: Built-in opt-in plugins (**Google Colab CU & GPU**, **Git Worktree**, **Agent Collab**, **Aliyun DLC**) plus sanitized full-stack companion packages in `examples/plugins/`: **Feishu / Lark Meeting & Task Gateway** (`feishu-gateway`, Protocol v3 live SSE topbar panel) and **Cloudflare Email Agent Gateway** (`mail-gateway`, Protocol v2).
+- **Mermaid Diagrams, Universal Copy, Customizable Layout Proportions & Mobile UX Overhaul**: Lazy-loaded Mermaid SVG rendering, one-click copy on every code/tool/diff/subagent block, draggable desktop/mobile splitters & layout presets, `visualViewport`-aware mobile scroll physics, built-in Web File Preview & Download drawer, Same-Task Session Handoff, Global Multi-Agent Search, and POSIX `@local` Codex Device Auth.
+
+---
+
 ## Why SCOPE?
 
-- **Zero telemetry, zero cloud relay, zero Claude credential reads**: 100% self-hosted on your own machine (`127.0.0.1` loopback by default, 13 MB install, only 2 runtime dependencies `ws` and `nodemailer`). Session transcripts stay strictly on your own hosts; Claude Code quotas are read exclusively via the unmodified official `claude -p /usage` CLI (never reads `~/.claude/.credentials.json` or macOS Keychain).
+- **Zero telemetry, zero cloud relay, zero Claude credential reads**: 100% self-hosted on your own machine (`127.0.0.1` loopback by default, ~8 MB package, only 2 runtime dependencies `ws` and `nodemailer`). Session transcripts stay strictly on your own hosts; Claude Code quotas are read exclusively via the unmodified official `claude -p /usage` CLI (never reads `~/.claude/.credentials.json` or macOS Keychain).
+- **Cross-model subagent orchestration (`scope-subagent` MCP)**: Empower Codex, Claude Code, and Antigravity to delegate specialized subtasks across different models and providers in isolated off-repo git worktrees, inspect unified step-by-step workflows and diffs in the slide-over drawer, and delegate approvals directly to the parent agent.
+- **Outbound-only Peer Federation (`scope peer`)**: Link multiple SCOPE nodes over HTTPS Private Gateways without sharing SSH keys, complete with `allowedHosts`/`allowedCwdPrefixes` enforcement, federated Peer Terminals, and real-time egress scanning for secrets and local identifiers.
 - **3-minute phone & remote access (Tailscale Serve or Cloudflare Custom Domain)**: Built-in `scope start --gateway`, `scope expose tailscale`, `scope expose cloudflare --domain scope.yourdomain.com`, `scope devices`, and one-click scripts (`scripts/setup-remote-tailscale.sh`, `scripts/setup-remote-cloudflare.sh`, `scripts/enable-private-access.ps1`, `scripts/setup-remote-cloudflare.ps1`) deliver mobile-ready PWA control, single-use `?scope_login=` links, 90-day revocable Trusted Devices, and authenticated `/scope-port/<port>/` proxying with zero open inbound ports.
-- **One monitor for all agent sessions**: Automatically discovers native sessions you already started in VS Code, terminals, or `tmux` (`~/.codex/sessions`, `~/.claude/projects`, `~/.gemini/antigravity-cli`) and resumes them by native session ID—zero lock-in, zero broken CLI history.
-- **Live streaming, approvals & background subagents**: Approve file edits and shell commands, answer interactive forms (`requestUserInput`, `AskUserQuestion`, ACP forms), queue follow-up messages, switch models/reasoning effort, interrupt turns safely, and watch live **background subagents** (`Claude Code` & `Antigravity`) working in real time.
-- **Multi-agent account hub & live `/usage` quotas**: Inspect login state and live remaining subscription quotas across **Codex** (`app-server` rate limits + multi-profile failover), **Claude Code** (official `claude -p /usage --output-format json --no-session-persistence --strict-mcp-config`, zero credentials read), and **Antigravity** (grouped 5h / weekly quota via `agy -p /usage --output-format json`), plus one-click built-in Web SSH Terminal login.
+- **One monitor for all agent sessions + Same-Task Handoff**: Automatically discovers native sessions started in VS Code, terminals, or `tmux` (`~/.codex/sessions`, `~/.claude/projects`, `~/.gemini/antigravity-cli`), resumes them by native session ID, preserves drafts/attachments across switches, and hands off full task context seamlessly between Codex, Claude Code, and Antigravity (`Task Handoff`).
+- **Live streaming, approvals, global search & background subagents**: Approve file edits and shell commands, answer interactive forms (`requestUserInput`, `AskUserQuestion`, ACP forms), search across all sessions & chat logs globally, queue follow-up messages, switch models/reasoning effort, interrupt turns safely without killing background bash jobs, and watch live **background & cross-model subagents** in real time.
+- **Multi-agent account hub & live `/usage` quotas**: Inspect login state and live remaining subscription quotas across **Codex** (`app-server` rate limits, multi-profile failover, and POSIX `@local` Device Auth), **Claude Code** (official `claude -p /usage --output-format json --no-session-persistence --strict-mcp-config`, zero credentials read), and **Antigravity** (grouped 5h / weekly quota via `agy -p /usage --output-format json` + isolated `~/.agy-profiles/*` switching), plus one-click built-in Web SSH Terminal login.
 - **GPU ownership & session concurrency pool**: Live `nvidia-smi` telemetry and training/evaluation process trees are matched to the sessions owning each GPU. Manage long-running Codex sessions with per-host resident pools and explicit session pinning (**Reserve**).
-- **Cross-project Coordinator**: A read-only coordinator chat with access to your cross-host session and GPU snapshot so you can compare runs, locate stuck jobs, or draft tasks in one place.
-- **Rich media, LaTeX, tables & 3-agent protocol sync**: Renders KaTeX math, GFM tables, inline remote images, range-streamed HTML5 videos, and clickable `file://` line links across Codex, Claude Code, and Antigravity. One-click **Sync SCOPE Protocol** injects formatting rules cleanly into `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/config/GEMINI.md`.
-- **Independent CLI update proxy**: Configure separate shell pre-commands per host for agent API traffic (`preLaunchCommand`) vs. CLI version checks and updates (`updatePreCommand`, e.g. `source ~/.pkg_proxy.sh`), with safe hot-upgrade for Codex sessions.
-- **Local-first & zero baked-in secrets**: Every SSH host, outbound proxy (`preLaunchCommand` / `updatePreCommand`), SMTP credential, gateway token, and local leak denylist stays in your git-ignored `.scope/` directory.
+- **Rich media, Mermaid, Web File Preview & customizable workspace**: Renders **Mermaid** diagrams, KaTeX math, GFM tables, universal one-click code/tool copy, inline remote images, range-streamed HTML5 videos, built-in **Web File Preview & Download Drawer**, and customizable panel proportions & draggable splitters on both desktop and mobile. One-click **Sync SCOPE Protocol** injects formatting & subagent rules cleanly into `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/config/GEMINI.md`.
+- **Independent CLI update proxy & local-first privacy**: Configure separate shell pre-commands per host for agent API traffic (`preLaunchCommand`) vs. CLI version checks and updates (`updatePreCommand`). Every SSH host, secret (`0600`), gateway token, and local leak denylist stays strictly inside your git-ignored `.scope/` directory.
 
 ```mermaid
 flowchart LR
@@ -92,10 +101,27 @@ flowchart LR
 | Interactive approvals & question forms | Yes | Yes | Yes | — |
 | Model & reasoning effort switching | Yes | Yes | Yes | Profile-based |
 | Live subscription remaining quota (`/usage`) | Yes (5h / 7d + multi-profile) | Yes (official `claude -p /usage` CLI, zero tokens) | Yes (grouped 5h / weekly) | — |
-| Background subagents live status | Rollout subagent tree | Yes (live + `subagents/`) | Yes (ACP + child transcripts) | — |
-| Slash commands & project skills | Yes (`skills/list` + `/compact`) | Yes (live CLI commands) | Yes (ACP session commands) | — |
-| External terminal / VS Code observation | Yes (read-only watch) | History scan | History scan | — |
-| Remote CLI check / install / upgrade | Yes (safe hot-switch) | Yes | Version check | Yes |
+| Background & cross-model subagents | Rollout tree + `scope-subagent` MCP | Native `subagents/` + `scope-subagent` MCP | ACP children + `scope-subagent` MCP | — |
+| Same-task session handoff | Yes | Yes | Yes (with profile selection) | — |
+| Slash commands & project skills | Yes (`skills/list` + `/compact`) | Yes (live CLI commands + `/context`) | Yes (ACP session commands) | — |
+| External terminal / VS Code observation | Yes (read-only watch) | TTY lock + history scan | TTY lock + history scan | — |
+| Remote CLI check / install / upgrade | Yes (safe hot-switch + `@local` Device Auth) | Yes | Version check + profile switch | Yes |
+
+---
+
+## Built-In & Companion Plugins (Protocol v3)
+
+Extend SCOPE without modifying core code via declarative `scope-plugin.json` manifests (Protocol v1 / v2 / v3 with SHA-256 receipts, encrypted secrets, SSE live topbar panels, and capability-gated host services):
+
+| Plugin | Type | Protocol | Highlights |
+| --- | --- | --- | --- |
+| **`google-colab`** | Built-in (opt-in) | v3 | Live Colab Pro/Pro+ compute unit (CU) balances, subscription tier, and active GPU/TPU runtime status in the topbar |
+| **`git-worktree`** | Built-in (opt-in) | v3 | One-click Git worktree creation, branch isolation, status inspection, and safe cleanup |
+| **`agent-collab`** | Built-in (opt-in) | v3 | Cross-agent task collaboration, session discovery, and direct message routing |
+| **`aliyun-dlc`** | Built-in (opt-in) | v1 | Aliyun DLC GPU job monitoring and status inspection |
+| **`feishu-gateway`** (`examples/plugins/feishu-gateway`) | Companion | v3 | Feishu / Lark WebSocket bot + meeting audio capture (`client/meeting_capture.py`) + live SSE topbar panel + atomic concurrent session quota |
+| **`mail-gateway`** (`examples/plugins/mail-gateway`) | Companion | v2 | Self-hosted Cloudflare Email Routing + Worker + HMAC-signed loopback daemon (`xmaild`) for inbox viewing and trusted owner-only agent email dispatch |
+| **`hello-scope`** (`examples/plugins/hello`) | Starter | v1 | Minimal reference plugin for testing `scope plugin inspect / add / list / remove` |
 
 ---
 
@@ -162,8 +188,9 @@ All runtime state—host pre-launch commands, SMTP secrets (`0600`), remote tunn
 ## Documentation
 
 - **[Remote & Mobile Access Guide (Tailscale Serve & Cloudflare Custom Domain)](https://github.com/securityCFS/SCOPE/blob/main/docs/remote-access.md)** — Zero-telemetry privacy model, 2-minute Tailscale Serve, 3-minute Cloudflare Tunnel + Zero Trust Access double auth, `systemd --user` persistence, and `/scope-port/<port>/` proxying
+- **[Outbound-Only Peer Federation Guide](https://github.com/securityCFS/SCOPE/blob/main/docs/peer-federation.md)** — Connect multiple SCOPE bridges (`peer:<id>/<alias>`) with zero SSH key sharing, allowlists, egress leak guard, and federated Peer Terminals (`scope peer`)
 - **[Complete Deployment Guide](https://github.com/securityCFS/SCOPE/blob/main/docs/deployment.md)** — Workstation mode, persistent Linux `systemd --user` server deployment, Tailscale / Cloudflare / LAN HTTPS gateways, SSH/proxy setup, concurrency pools, multi-agent quotas, operations, and troubleshooting
-- **[Plugin Integration & Development Guide (v1)](https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.md)** — End-to-end guide to authoring, inspecting, installing, calling, and securing SCOPE plugins (plus extending built-in views & new agent providers)
+- **[Plugin Integration & Development Guide (Protocol v1 / v2 / v3)](https://github.com/securityCFS/SCOPE/blob/main/docs/plugin-protocol.md)** — End-to-end guide to authoring, inspecting, installing, calling, and securing SCOPE plugins (including encrypted secrets, SSE topbar panels, and companion gateways)
 - [Quickstart & SSH Setup](https://github.com/securityCFS/SCOPE/blob/main/docs/getting-started.md) — Short setup reference
 - [Agents, Sessions & Approvals](https://github.com/securityCFS/SCOPE/blob/main/docs/agents-and-sessions.md) — Codex multi-account failover, Claude/AGY streaming, attachments, and reversible archiving
 - [Email Notifications & Remote Bootstrap](https://github.com/securityCFS/SCOPE/blob/main/docs/notifications-and-remote.md) — Web SMTP presets and non-root `scope-notify` MCP deployment
@@ -174,12 +201,12 @@ All runtime state—host pre-launch commands, SMTP secrets (`0600`), remote tunn
 
 ## Roadmap
 
-SCOPE is currently at an early milestone—we have completed the core multi-agent framework, native session discovery/resume, rich-media rendering, and local-first SSH workbench foundation. Planned next steps include:
-
-- [x] **Self-hosted Remote Access & Mobile Control**: Built-in Private Gateway (`scope start --gateway`), one-command Tailscale Serve (`scope expose tailscale`), Cloudflare Custom Domain Tunnel + Zero Trust Access (`scope expose cloudflare`), responsive iPhone/mobile UI, and authenticated `/scope-port/<port>/` dev-server proxy.
-- [ ] **Customizable Home & Workspace UI**: Configurable dashboard layouts, custom themes/panels, pinned widgets, and plugin-contributed UI views tailored to your workflow.
+- [x] **Self-hosted Remote Access & Mobile Control**: Built-in Private Gateway (`scope start --gateway`), one-command Tailscale Serve (`scope expose tailscale`), Cloudflare Custom Domain Tunnel + Zero Trust Access (`scope expose cloudflare`), responsive mobile viewport/scroll physics, and authenticated `/scope-port/<port>/` dev-server proxy.
+- [x] **Cross-Model Subagent Orchestration & Peer Federation**: `scope-subagent` MCP (Codex ↔ Claude Code ↔ Antigravity with selectable models/effort, off-repo worktrees, delegated parent approvals) and outbound-only `scope peer` federation with keystroke egress guards.
+- [x] **Customizable Workspace & Rich Reading Craft**: Customizable layout proportions modal + draggable desktop/mobile splitters, Mermaid diagram visualization, universal one-click code copy, and built-in Web File Preview & Download drawer.
+- [x] **Plugin Protocol v3 & Companion Gateways**: Built-in `google-colab`, `git-worktree`, `agent-collab`, `aliyun-dlc`, plus open-source `feishu-gateway` (Lark/Feishu WebSocket + meeting copilot) and `mail-gateway` (Cloudflare Email Routing) companion plugins.
 - [ ] **Broader IDE & Editor Integrations**: Native jump-to-line and session handoff beyond VS Code Remote SSH—including Cursor, Windsurf, JetBrains Gateway, Zed, and Neovim.
-- [ ] **Expanded Agent & Cluster Ecosystem**: Additional coding-agent backends, Slurm / Kubernetes / Ray cluster plugins, and richer push notification channels (Webhook, Telegram, Lark/Feishu, Slack, Discord).
+- [ ] **More Cluster Schedulers & Messaging Channels**: Slurm / Kubernetes / Ray cluster plugins and additional bot connectors (Slack, Discord, Telegram, DingTalk).
 
 ---
 

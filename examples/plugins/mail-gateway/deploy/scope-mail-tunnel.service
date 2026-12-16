@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel for scope-mail inbound hook (mail-hook.example.com)
+After=network-online.target scope-maild.service
+Wants=scope-maild.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate --config %h/.cloudflared/scope-mail.yml run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

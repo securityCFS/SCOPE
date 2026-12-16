@@ -1,0 +1,18 @@
+[Unit]
+Description=scope-mail daemon (inbound hook 127.0.0.1:8025, local API 127.0.0.1:8026)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/scope-mail/daemon
+ExecStart=%h/projects/scope-mail/daemon/.venv/bin/python -m xmail serve
+Restart=on-failure
+RestartSec=5
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=yes
+Nice=5
+
+[Install]
+WantedBy=default.target

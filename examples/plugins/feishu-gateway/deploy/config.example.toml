@@ -1,0 +1,47 @@
+# scope-feishu daemon configuration example
+# Installed copy lives at ~/.config/scope-feishu/config.toml (mode 0600).
+# Secrets (FEISHU_APP_SECRET) live in ~/.config/scope-feishu/secrets.env, never here.
+
+data_dir = "~/.local/share/scope-feishu"
+
+[listen]
+api = "127.0.0.1:8028"
+
+[feishu]
+app_id = "cli_your_app_id"
+domain = "feishu"
+ws_enabled = true
+# Enable after granting task:task:write + task:task:read in v1.0.1
+create_feishu_task = false
+auto_reply_in_meeting = true
+
+[trust]
+# Fail-closed by default. Put your Feishu open_id(s) here (or set allow_all_tenant_users = true).
+allowed_open_ids = []
+allowed_chat_ids = []
+allow_all_tenant_users = false
+require_approval_for_tasks = false
+require_approval_for_advisory = false
+
+[sessions]
+# Hard cap on concurrent active SCOPE sessions spawned by scope-feishu
+max_active_sessions = 3
+max_queued_tasks = 30
+idle_release_minutes = 60
+default_host = "@local"
+default_provider = "codex"
+default_cwd = "~/projects/SCOPE"
+default_model = ""
+default_effort = "medium"
+task_timeout_minutes = 60
+max_prompt_chars = 20000
+
+[sessions.repos.scope]
+host = "@local"
+cwd = "~/projects/SCOPE"
+provider = "codex"
+
+[sessions.repos.feishu]
+host = "@local"
+cwd = "~/projects/scope-feishu"
+provider = "codex"
