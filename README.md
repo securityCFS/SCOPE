@@ -127,7 +127,7 @@ Extend SCOPE without modifying core code via declarative `scope-plugin.json` man
 
 Click any thumbnail below to play the HD real-UI walkthrough in the **[Plugin Video Gallery](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en)** (all recorded from `npx @godchaser/scope preview` with 100% synthetic data—zero real accounts, third-party tenant IDs, or secrets):
 
-| Google Colab (`google-colab`, v3) | Feishu Meeting & Task Gateway (`feishu-gateway`, v3) |
+| Google Colab (`google-colab`, v3) | Feishu Gateway — Feishu ⇄ SCOPE Sync (`feishu-gateway`, v3) |
 | :---: | :---: |
 | [![Watch Google Colab plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-colab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#colab)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#colab) · [Direct MP4](https://securitycfs.github.io/SCOPE/assets/plugin-colab-demo.mp4)</sub> | [![Watch Feishu Gateway plugin demo](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-feishu-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#feishu)<br/><sub>[▶ Watch Video](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=en#feishu) · [Direct MP4](https://securitycfs.github.io/SCOPE/assets/plugin-feishu-demo.mp4)</sub> |
 

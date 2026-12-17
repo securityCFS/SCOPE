@@ -291,23 +291,23 @@
         <article class="card" id="feishu">
           <div class="card-head">
             <div>
-              <h2 class="card-title" data-i18n="c2Title">2. 飞书会议与开发任务网关（feishu-gateway）</h2>
-              <p class="card-desc" data-i18n="c2Desc">零公网 Webhook 的飞书 WebSocket 长连接网关：顶栏 SSE 实时面板展示会议音频伴侣转写、一键导出结构化纪要、从会议讨论转为开发任务，并原子化强制执行最大并发 Session 上限。</p>
+              <h2 class="card-title" data-i18n="c2Title">2. 飞书会议与开发任务网关（feishu-gateway · 飞书侧 ⇄ SCOPE 双栏联动）</h2>
+              <p class="card-desc" data-i18n="c2Desc">双栏同步展示飞书客户端侧与真实 SCOPE 顶栏面板联动：飞书群发 /join 入会、/task 弹出互动审批卡片、点击「批准并派发到 SCOPE」触发实时 SSE 认领、完成后自动回传 Agent 结论卡片、/send 复用原 Session 追问（不占新配额），以及 SCOPE 一键导出云文档纪要同步推送至飞书。</p>
             </div>
             <div class="tags">
               <span class="tag is-green" data-i18n="companion">配套开源插件</span>
-              <span class="tag">Protocol v3 · Live SSE</span>
+              <span class="tag">Protocol v3 · Feishu ⇄ SCOPE</span>
             </div>
           </div>
           <div class="video-shell">
-            <video controls playsinline preload="metadata" poster="./assets/plugin-feishu-thumb.png">
-              <source src="./assets/plugin-feishu-demo.mp4" type="video/mp4" />
+            <video controls playsinline preload="metadata" poster="./assets/plugin-feishu-thumb.png?v=2">
+              <source src="./assets/plugin-feishu-demo.mp4?v=2" type="video/mp4" />
             </video>
           </div>
           <div class="card-foot">
             <code>scope plugin add ./examples/plugins/feishu-gateway/scope-plugin</code>
             <div class="foot-links">
-              <a href="./assets/plugin-feishu-demo.mp4" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
+              <a href="./assets/plugin-feishu-demo.mp4?v=2" target="_blank" rel="noreferrer" data-i18n="directMp4">直链 MP4 ↗</a>
               <a href="https://github.com/securityCFS/SCOPE/tree/main/examples/plugins/feishu-gateway" target="_blank" rel="noreferrer" data-i18n="source">源码与部署文档 ↗</a>
             </div>
           </div>
@@ -408,9 +408,9 @@
             c1Title: "1. Google Colab 算力与额度（google-colab）",
             c1Desc:
               "顶栏实时展示 Colab Pro/Pro+ Compute Units 余额与活跃 GPU/TPU 实例数，一键展开实时刷新额度、查看消耗速率或安全释放运行实例。",
-            c2Title: "2. 飞书会议与开发任务网关（feishu-gateway）",
+            c2Title: "2. 飞书会议与开发任务网关（feishu-gateway · 飞书侧 ⇄ SCOPE 双栏联动）",
             c2Desc:
-              "零公网 Webhook 的飞书 WebSocket 长连接网关：顶栏 SSE 实时面板展示会议音频伴侣转写、一键导出结构化纪要、从会议讨论转为开发任务，并原子化强制执行最大并发 Session 上限。",
+              "双栏同步展示飞书客户端侧与真实 SCOPE 顶栏面板联动：飞书群发 /join 入会、/task 弹出互动审批卡片、点击「批准并派发到 SCOPE」触发实时 SSE 认领、完成后自动回传 Agent 结论卡片、/send 复用原 Session 追问（不占新配额），以及 SCOPE 一键导出云文档纪要同步推送至飞书。",
             c3Title: "3. Git Worktree 隔离与按需 Diff（git-worktree）",
             c3Desc:
               "在会话顶栏一键查看仓库所有隔离 Worktree 分支与变更统计、按需展开统一 Git Diff（带一键复制），并支持直接表单创建新隔离工作树，让多个 Agent 并发修改互不干扰。",
@@ -436,9 +436,9 @@
             c1Title: "1. Google Colab Credits & GPU Runtimes (google-colab)",
             c1Desc:
               "Live topbar pill showing Colab Pro/Pro+ Compute Units and active GPU/TPU runtimes, with one-click balance refresh, burn-rate monitoring, and safe runtime release.",
-            c2Title: "2. Feishu / Lark Meeting & Task Gateway (feishu-gateway)",
+            c2Title: "2. Feishu / Lark Meeting & Task Gateway (feishu-gateway · Feishu ⇄ SCOPE Dual-Pane)",
             c2Desc:
-              "Outbound-only Feishu WebSocket gateway with zero public webhook: live SSE topbar panel displaying meeting audio copilot transcripts, one-click minutes export, meeting-to-dev-task dispatch, and atomic concurrent session caps.",
+              "Side-by-side Feishu client & real SCOPE live SSE sync: /join meeting capture, /task interactive approval card, one-click card callback dispatch into SCOPE, automatic Agent reply write-back, zero-quota /send follow-up, and one-click Feishu Doc minutes export.",
             c3Title: "3. Git Worktree Isolation & On-Demand Diff (git-worktree)",
             c3Desc:
               "Conversation drawer listing all isolated repository worktrees and change stats, expandable unified Git diffs with one-click copy, and declarative worktree creation so parallel agents never clash.",

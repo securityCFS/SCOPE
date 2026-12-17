@@ -296,14 +296,102 @@ export function registerPreviewPlugins(registry, { isEn = false } = {}) {
         return { text: `${activeCount}/${feishuMaxSessions}`, tone: "accent" };
       },
       invoke: async (action, input) => {
+        const pushLive = (panel) => {
+          const activeCount = feishuTasks.filter((t) => t.tone === "accent").length;
+          try {
+            registry.eventHub?.publish("scope-feishu", "panel", panel);
+            registry.eventHub?.publish("scope-feishu", "badge", {
+              text: `${activeCount}/${feishuMaxSessions}`,
+              tone: activeCount >= feishuMaxSessions ? "warning" : "accent",
+            });
+          } catch {
+            /* ignore if hub has no listeners */
+          }
+          return panel;
+        };
         if (action === "export-minutes") {
           feishuMinutesExported = true;
-          return feishuPanel({
-            tone: "success",
-            text: isEn
-              ? "Meeting minutes exported to Feishu Doc (https://docs.example.com/minutes/demo-01)."
-              : "已生成结构化会议纪要并写入飞书云文档（https://docs.example.com/minutes/demo-01）。",
-          });
+          return pushLive(
+            feishuPanel({
+              tone: "success",
+              text: isEn
+                ? "Meeting minutes exported to Feishu Doc (https://docs.example.com/minutes/demo-01)."
+                : "已生成结构化会议纪要并写入飞书云文档（https://docs.example.com/minutes/demo-01）。",
+            }),
+          );
+        }
+        if (action === "approve-task") {
+          const tid = String(input?.task_id || "");
+          const existing = feishuTasks.find((t) => t.id === tid);
+          if (existing) {
+            const activeCount = feishuTasks.filter((t) => t.tone === "accent").length;
+            existing.status = isEn ? "Running" : "执行中";
+            existing.tone = "accent";
+            existing.meta = `Session #${Math.min(feishuMaxSessions, activeCount + 1)}/${feishuMaxSessions} · ${existing.meta}`;
+          } else if (tid) {
+            const activeCount = feishuTasks.filter((t) => t.tone === "accent").length;
+            feishuTasks = [
+              {
+                id: tid,
+                title: String(input?.title || (isEn ? "Verify v2 reward ablation across 5 seeds" : "复核 v2 奖励函数 5 种子消融指标")),
+                provider: String(input?.provider || "antigravity · lab-gpu"),
+                status: isEn ? "Running" : "执行中",
+                tone: "accent",
+                meta: `Session #${Math.min(feishuMaxSessions, activeCount + 1)}/${feishuMaxSessions} · ${String(input?.cwd || "/workspace/vision")}`,
+              },
+              ...feishuTasks,
+            ];
+          }
+          return pushLive(
+            feishuPanel({
+              tone: "success",
+              text: isEn
+                ? `Approved ${tid || "task"} via Feishu card callback and claimed an active SCOPE session.`
+                : `收到飞书互动卡片批准回调（card.action.trigger），${tid || "任务"} 已认领并启动 SCOPE 会话。`,
+            }),
+          );
+        }
+        if (action === "dispatch-now") {
+          const tid = String(input?.task_id || "");
+          const target = tid ? feishuTasks.find((t) => t.id === tid) : feishuTasks.find((t) => t.tone === "accent");
+          if (target) {
+            target.status = isEn ? "Completed" : "已完成";
+            target.tone = "success";
+          }
+          const panel = pushLive(
+            feishuPanel({
+              tone: "success",
+              text: isEn
+                ? `Task ${target?.id || tid} finished; structured Agent reply synced back to the Feishu card.`
+                : `任务 ${target?.id || tid} 已执行完成，结构化 Agent 结论已实时回传至飞书卡片。`,
+            }),
+          );
+          return { ok: true, completed: target?.id || null, panel };
+        }
+        if (action === "meeting-decide") {
+          const tid = String(input?.task_id || "T-207");
+          return pushLive(
+            feishuPanel({
+              tone: "info",
+              text: isEn
+                ? `Received Feishu /send ${tid} follow-up — reused existing session (0 extra quota consumed).`
+                : `收到飞书 /send ${tid} 追问：复用原 SCOPE Session 继续执行，不占用新配额。`,
+            }),
+          );
+        }
+        if (action === "close-session") {
+          const tid = String(input?.task_id || "");
+          const target = feishuTasks.find((t) => t.id === tid);
+          if (target) {
+            target.status = isEn ? "Closed" : "已释放";
+            target.tone = "neutral";
+          }
+          return pushLive(
+            feishuPanel({
+              tone: "info",
+              text: isEn ? `Released session slot for ${tid}.` : `已释放 ${tid} 占用的并发 Session 配额。`,
+            }),
+          );
         }
         if (action === "meeting-create-task") {
           feishuTasks = [
@@ -317,20 +405,24 @@ export function registerPreviewPlugins(registry, { isEn = false } = {}) {
             },
             ...feishuTasks,
           ];
-          return feishuPanel({
-            tone: "success",
-            text: isEn
-              ? "Created dev task from live meeting context and claimed an active SCOPE session slot."
-              : "已从当前会议讨论一键创建开发任务并自动拉起 SCOPE 会话。",
-          });
+          return pushLive(
+            feishuPanel({
+              tone: "success",
+              text: isEn
+                ? "Created dev task from live meeting context and claimed an active SCOPE session slot."
+                : "已从当前会议讨论一键创建开发任务并自动拉起 SCOPE 会话。",
+            }),
+          );
         }
         if (action === "set-limit") {
           const next = Math.max(1, Math.min(50, Number(input?.maxActiveSessions || feishuMaxSessions) || 3));
           feishuMaxSessions = next;
-          return feishuPanel({
-            tone: "success",
-            text: isEn ? `Updated concurrent session cap to ${next}.` : `最大并发 Session 上限已更新为 ${next}。`,
-          });
+          return pushLive(
+            feishuPanel({
+              tone: "success",
+              text: isEn ? `Updated concurrent session cap to ${next}.` : `最大并发 Session 上限已更新为 ${next}。`,
+            }),
+          );
         }
         if (action === "health") {
           return { ok: true, ws: { connected: true }, active_sessions: 2, max_active_sessions: feishuMaxSessions };
