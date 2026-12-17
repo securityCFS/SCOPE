@@ -4,7 +4,14 @@ set +e
 printf 'META\t'
 hostname
 
+self_mnt_ns=$(readlink /proc/self/ns/mnt 2>/dev/null || true)
 ps -eo pid=,etimes=,stat=,tty=,comm= 2>/dev/null | awk '$5 ~ /^(codex|node)$/ {print}' | while read pid etimes stat tty comm; do
+  if [ -n "$self_mnt_ns" ]; then
+    proc_mnt_ns=$(readlink "/proc/$pid/ns/mnt" 2>/dev/null || true)
+    if [ -n "$proc_mnt_ns" ] && [ "$proc_mnt_ns" != "$self_mnt_ns" ]; then
+      continue
+    fi
+  fi
   if [ "$comm" = "node" ]; then
     cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
     case "$cmdline" in
@@ -176,14 +183,36 @@ def command_values(value):
 all_paths = glob.glob(
     os.path.join(os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex")), "sessions", "**", "*.jsonl"), recursive=True
 )
-all_paths = list(dict.fromkeys(os.path.realpath(filename) for filename in all_paths))
-all_paths.sort(key=lambda item: os.path.getmtime(item), reverse=True)
+def _safe_mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+all_paths = [
+    filename
+    for filename in dict.fromkeys(os.path.realpath(filename) for filename in all_paths)
+    if _safe_mtime(filename) is not None
+]
+all_paths.sort(key=lambda item: _safe_mtime(item) or 0.0, reverse=True)
+
+try:
+    self_mnt_ns = os.readlink("/proc/self/ns/mnt")
+except Exception:
+    self_mnt_ns = ""
 
 active_paths = set()
 for proc_name in os.listdir("/proc"):
     if not proc_name.isdigit():
         continue
     proc_root = os.path.join("/proc", proc_name)
+    if self_mnt_ns:
+        try:
+            proc_mnt_ns = os.readlink(os.path.join(proc_root, "ns", "mnt"))
+            if proc_mnt_ns and proc_mnt_ns != self_mnt_ns:
+                continue
+        except Exception:
+            pass
     try:
         with open(os.path.join(proc_root, "comm"), "r") as handle:
             command = handle.read().strip()
@@ -205,10 +234,17 @@ for proc_name in os.listdir("/proc"):
                 target = os.readlink(os.path.join(proc_root, "fd", fd))
             except Exception:
                 continue
+            if target.endswith(" (deleted)"):
+                continue
             # /proc exposes the real path, which need not contain '.codex':
             # CODEX_HOME, symlinked homes and account profiles all relocate it.
             target = os.path.realpath(target)
-            if "/sessions/" in target and os.path.basename(target).startswith("rollout-") and target.endswith(".jsonl"):
+            if (
+                "/sessions/" in target
+                and os.path.basename(target).startswith("rollout-")
+                and target.endswith(".jsonl")
+                and _safe_mtime(target) is not None
+            ):
                 session_paths.append(target)
                 active_paths.add(target)
     except Exception:
@@ -365,8 +401,12 @@ for group_id, members in workload_groups.items():
     ).decode("ascii")
     print("WORKLOAD\t" + encoded_workload)
 
-paths = list(dict.fromkeys(all_paths[:10] + list(active_paths)))
-paths.sort(key=lambda item: os.path.getmtime(item), reverse=True)
+paths = [
+    item
+    for item in dict.fromkeys(all_paths[:10] + list(active_paths))
+    if _safe_mtime(item) is not None
+]
+paths.sort(key=lambda item: _safe_mtime(item) or 0.0, reverse=True)
 
 try:
     panes = subprocess.check_output(

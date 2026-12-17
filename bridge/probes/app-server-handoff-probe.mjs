@@ -24,8 +24,20 @@ def process_alive(target_pid):
         return False
 
 def rollout_owners():
+    try:
+        self_mnt_ns = os.readlink("/proc/self/ns/mnt")
+    except Exception:
+        self_mnt_ns = ""
     owners = []
     for fd_path in glob.glob("/proc/[0-9]*/fd/*"):
+        if self_mnt_ns:
+            try:
+                proc_pid = fd_path.split("/")[2]
+                proc_mnt_ns = os.readlink(f"/proc/{proc_pid}/ns/mnt")
+                if proc_mnt_ns and proc_mnt_ns != self_mnt_ns:
+                    continue
+            except Exception:
+                pass
         try:
             target = os.path.realpath(os.readlink(fd_path))
         except Exception:
