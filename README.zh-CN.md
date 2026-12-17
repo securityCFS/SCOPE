@@ -133,7 +133,7 @@ flowchart LR
 
 点击下方任意封面即可在 **[插件演示视频合集页](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh)** 播放高清实机操作（全部基于 `npx @godchaser/scope preview` 隔离脱敏数据录制，零真实账号、零第三方组织信息与密钥）：
 
-| Google Colab 算力与额度（`google-colab`，v3） | 飞书会议与开发任务网关（`feishu-gateway`，v3） |
+| Google Colab 算力与额度（`google-colab`，v3） | 飞书会议与任务网关 · 飞书侧 ⇄ SCOPE 双栏联动（`feishu-gateway`，v3） |
 | :---: | :---: |
 | [![观看 Google Colab 插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-colab-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#colab)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#colab) · [直链 MP4](https://securitycfs.github.io/SCOPE/assets/plugin-colab-demo.mp4)</sub> | [![观看飞书会议与任务网关插件演示](https://raw.githubusercontent.com/securityCFS/SCOPE/main/docs/assets/plugin-feishu-thumb.png)](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#feishu)<br/><sub>[▶ 播放演示视频](https://securitycfs.github.io/SCOPE/video-plugins.html?lang=zh#feishu) · [直链 MP4](https://securitycfs.github.io/SCOPE/assets/plugin-feishu-demo.mp4)</sub> |
 
