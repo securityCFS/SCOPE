@@ -16,11 +16,18 @@ window_days = max(0, min(3650, int(sys.argv[2]) if len(sys.argv) > 2 else 1))
 summary_mode = len(sys.argv) > 3 and sys.argv[3] == "summary"
 all_paths = glob.glob(os.path.expanduser("~/.codex/sessions/**/*.jsonl"), recursive=True)
 cutoff = time.time() - window_days * 86400 if window_days else 0
-paths = [
-    item for item in all_paths
-    if not cutoff or os.path.getmtime(item) >= cutoff
-]
-paths.sort(key=lambda item: os.path.getmtime(item), reverse=True)
+def _safe_mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+paths = []
+for item in all_paths:
+    mtime = _safe_mtime(item)
+    if mtime is not None and (not cutoff or mtime >= cutoff):
+        paths.append(item)
+paths.sort(key=lambda item: _safe_mtime(item) or 0.0, reverse=True)
 submit_pattern = re.compile(
     r"SUBMITTED\s+job=(?P<name>[^\s]+)\s+job_id=(?P<job>[A-Za-z0-9._:-]+)"
 )
