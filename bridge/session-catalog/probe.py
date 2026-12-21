@@ -68,6 +68,32 @@ def records(filename, full=False, max_bytes=2_000_000):
         except (ValueError, UnicodeError):
             pass
 
+CLAUDE_MODEL_RE = re.compile(rb'"model"\s*:\s*"([^"\\]{2,120})"')
+
+
+def extract_claude_model_fallback(filename, window_bytes=524_288):
+    try:
+        with open(filename, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            chunks = []
+            if size <= window_bytes:
+                chunks.append(handle.read())
+            else:
+                handle.seek(max(0, size - window_bytes))
+                chunks.append(handle.read(window_bytes))
+                handle.seek(0)
+                chunks.append(handle.read(window_bytes))
+    except OSError:
+        return ""
+    for chunk in chunks:
+        matches = CLAUDE_MODEL_RE.findall(chunk)
+        for raw in reversed(matches):
+            candidate = raw.decode("utf-8", errors="ignore").strip()
+            if candidate and candidate != "<synthetic>":
+                return candidate
+    return ""
+
+
 def metadata(provider, filename):
     item = {"provider": provider, "sessionId": Path(filename).stem, "path": filename,
             "cwd": "", "title": "", "model": "", "updatedAt": int(os.path.getmtime(filename) * 1000)}
@@ -86,13 +112,17 @@ def metadata(provider, filename):
             item["cwd"] = item["cwd"] or row.get("cwd") or ""
             item["sessionId"] = row.get("sessionId") or item["sessionId"]
             message = row.get("message") if isinstance(row.get("message"), dict) else {}
-            item["model"] = message.get("model") or item["model"]
+            row_model = message.get("model")
+            if isinstance(row_model, str) and row_model and row_model != "<synthetic>":
+                item["model"] = row_model
             if row.get("type") == "user" and not row.get("isMeta"):
                 value = text(message.get("content"))
                 if value and not value.lstrip().startswith("<"):
                     item["title"] = item["title"] or value[:160]
             if row.get("type") == "summary":
                 item["title"] = (row.get("summary") or item["title"])[:160]
+    if provider == "claude" and not item["model"]:
+        item["model"] = extract_claude_model_fallback(filename)
     item["title"] = item["title"] or f"{provider} · {item['sessionId'][:8]}"
     return item
 
@@ -735,7 +765,7 @@ def claude_subagents(filename, now_ts, limit=60):
                     msg = row.get("message") if isinstance(row.get("message"), dict) else {}
                     if "stop_reason" in msg:
                         stop_reason = msg.get("stop_reason")
-                    if not model and isinstance(msg.get("model"), str):
+                    if not model and isinstance(msg.get("model"), str) and msg.get("model") != "<synthetic>":
                         model = msg["model"][:80]
                     if isinstance(msg.get("content"), list):
                         for blk in msg["content"]:
@@ -845,7 +875,7 @@ def claude_subagent_workflow(parent_filename, subagent_id, known_version=None):
                 continue
             ts = row.get("timestamp")
             msg = row.get("message") if isinstance(row.get("message"), dict) else {}
-            if not model and isinstance(msg.get("model"), str):
+            if not model and isinstance(msg.get("model"), str) and msg.get("model") != "<synthetic>":
                 model = msg["model"][:80]
             if "stop_reason" in msg:
                 stop_reason = msg.get("stop_reason")

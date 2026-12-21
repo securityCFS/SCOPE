@@ -102,7 +102,20 @@ export function NativeModelControl({
     };
   }, [host, provider, agyProfile, canRead, revision, scopeKey, requestKey]);
   const { tr } = useLocale();
-  const selected = models.find(m => m.id === (value || "default") || m.resolvedModel === value);
+  const selected = value
+    ? models.find((m) => m.id === value) ||
+      models.find((m) => m.id !== "default" && m.resolvedModel === value) ||
+      models.find((m) => m.resolvedModel === value)
+    : models.find((m) => m.id === "default");
+  const menuValue =
+    value && selected && selected.id !== "default" ? selected.id : value;
+  const formatOptionLabel = (model: NativeModelItem) =>
+    provider === "claude" &&
+    model.resolvedModel &&
+    model.resolvedModel !== model.id &&
+    !model.label.includes(model.resolvedModel)
+      ? `${model.label} (${model.resolvedModel})`
+      : model.label;
   const autoSupport = provider === "antigravity" ? models[0]?.supportsAutoMode : selected?.supportsAutoMode;
   useEffect(() => { onAutoSupportChange?.(autoSupport ?? null); }, [autoSupport, onAutoSupportChange]);
   const efforts = selected?.efforts || [];
@@ -119,16 +132,16 @@ export function NativeModelControl({
         <ChoiceMenu
           label={tr("下一轮模型", "Next turn model")}
           fieldLabel={tr("模型", "Model")}
-          value={value}
+          value={menuValue}
           onChange={(next) => { onChange(next); onEffortChange?.(""); }}
           disabled={disabled || (loading && !hasLoadedModels)}
           searchable
           options={[
             { value: "", label: loading && !hasLoadedModels ? tr("读取模型…", "Loading models…") : tr("主机默认", "Host default") },
-            ...(value && !models.some((model) => model.id === value)
+            ...(value && !selected
               ? [{ value, label: tr(`${value}（待核验）`, `${value} (unverified)`) }]
               : []),
-            ...models.filter(model => model.id !== "default").map((model) => ({ value: model.id, label: model.label })),
+            ...models.filter(model => model.id !== "default").map((model) => ({ value: model.id, label: formatOptionLabel(model) })),
           ]}
         />
       ) : (
