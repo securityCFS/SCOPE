@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { WebSocket, WebSocketServer } from "ws";
-import { isPeerHost } from "../lib/execution-host.js";
+import { isPeerHost, LOCAL_HOST, workingDirectory } from "../lib/execution-host.js";
 import { normalizeTmuxSessionName } from "./tmux-session-control.mjs";
 import { normalizeRemoteAbsolutePath } from "./vscode-opener.mjs";
 import {
   buildRemoteTerminalCommand,
+  posixPtyRunnerArguments,
   sshTerminalArguments,
   terminalDimension,
 } from "./web-terminal.mjs";
@@ -66,7 +67,9 @@ export function attachTerminalGateway({
     try {
       const requestedCwd = (requestUrl.searchParams.get("cwd") || "").trim();
       cwd = requestedCwd
-        ? normalizeRemoteAbsolutePath(requestedCwd, "远端工作目录")
+        ? targetHost === LOCAL_HOST
+          ? workingDirectory(LOCAL_HOST, requestedCwd)
+          : normalizeRemoteAbsolutePath(requestedCwd, "远端工作目录")
         : "";
       if (requestUrl.searchParams.get("mode") === "tmux") {
         tmuxSession = normalizeTmuxSessionName(
@@ -121,25 +124,8 @@ export function attachTerminalGateway({
   });
 
   terminalWebSocketServer.on("connection", (webSocket, _request, target) => {
-    const command = buildRemoteTerminalCommand({
-      cwd: target.cwd,
-      tmuxSession: target.tmuxSession ? `=${target.tmuxSession}` : "",
-      cols: target.cols,
-      rows: target.rows,
-    });
-    const child = spawn(
-      (typeof process !== "undefined" && process.platform === "win32" ? "ssh.exe" : "ssh"),
-      sshTerminalArguments({
-        host: target.host,
-        command,
-        timeoutSeconds: Math.ceil(sshTimeoutMs / 1_000),
-      }),
-      {
-        windowsHide: true,
-        env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
-      },
-    );
-    let closed = false;
+    const isWindows = typeof process !== "undefined" && process.platform === "win32";
+    const isLocal = target.host === LOCAL_HOST;
     const send = (message) => {
       if (webSocket.readyState !== WebSocket.OPEN) return false;
       if (webSocket.bufferedAmount > 2 * 1024 * 1024) {
@@ -149,16 +135,99 @@ export function attachTerminalGateway({
       webSocket.send(JSON.stringify(message));
       return true;
     };
-    const stopLocalSsh = () => {
+    if (isLocal && isWindows) {
+      send({
+        type: "error",
+        message: "本机 Windows 暂不支持网页 PTY 终端，请在本地终端打开或切换到 Linux 远端主机。",
+      });
+      webSocket.close(1000, "local Windows PTY unsupported");
+      return;
+    }
+
+    const command = buildRemoteTerminalCommand({
+      cwd: target.cwd,
+      tmuxSession: target.tmuxSession ? `=${target.tmuxSession}` : "",
+      cols: target.cols,
+      rows: target.rows,
+    });
+    const terminalEnv = {
+      ...process.env,
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+    };
+    let child;
+    let resizePipe = null;
+    if (!isWindows) {
+      const innerCommand = isLocal
+        ? ["/bin/sh", "-c", command]
+        : [
+            "ssh",
+            ...sshTerminalArguments({
+              host: target.host,
+              command,
+              timeoutSeconds: Math.ceil(sshTimeoutMs / 1_000),
+            }),
+          ];
+      child = spawn(
+        "python3",
+        posixPtyRunnerArguments({
+          rows: target.rows,
+          cols: target.cols,
+          cwd: isLocal ? target.cwd : "",
+          controlFd: 3,
+          resolveLoginShell: isLocal,
+          commandArgs: innerCommand,
+        }),
+        {
+          windowsHide: true,
+          env: terminalEnv,
+          stdio: ["pipe", "pipe", "pipe", "pipe"],
+        },
+      );
+      resizePipe = child.stdio[3] || null;
+      resizePipe?.on?.("error", () => {});
+    } else {
+      child = spawn(
+        "ssh.exe",
+        sshTerminalArguments({
+          host: target.host,
+          command,
+          timeoutSeconds: Math.ceil(sshTimeoutMs / 1_000),
+        }),
+        {
+          windowsHide: true,
+          env: terminalEnv,
+        },
+      );
+    }
+    let closed = false;
+    const stopLocalProcess = () => {
       if (closed) return;
       closed = true;
-      if (!child.killed) child.kill();
+      try {
+        if (resizePipe && !resizePipe.destroyed) resizePipe.end();
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (!child.stdin.destroyed) child.stdin.end();
+      } catch {
+        /* ignore */
+      }
+      if (!child.killed) {
+        try {
+          child.kill(isWindows ? undefined : "SIGHUP");
+        } catch {
+          /* ignore */
+        }
+      }
     };
 
     auditLifecycle("web-terminal-opened", {
       host: target.host,
       cwd: target.cwd,
       mode: target.tmuxSession ? "tmux" : "shell",
+      transport: isLocal ? "local-pty" : isWindows ? "ssh-pipe" : "ssh-pty",
       tmuxSession: target.tmuxSession || null,
       remoteSessionSignalSent: false,
     });
@@ -167,12 +236,17 @@ export function attachTerminalGateway({
     child.stderr.on("data", (chunk) => send({ type: "output", data: chunk.toString("utf8") }));
     child.stdin.on("error", () => {});
     child.on("error", (error) => {
-      send({ type: "error", message: `本机 SSH 启动失败：${error.message}` });
+      send({
+        type: "error",
+        message: isLocal
+          ? `本机终端启动失败：${error.message}`
+          : `本机 SSH 启动失败：${error.message}`,
+      });
     });
     child.on("close", (code) => {
       send({ type: "exit", code: code ?? 1 });
       if (webSocket.readyState === WebSocket.OPEN) {
-        webSocket.close(1000, "ssh process exited");
+        webSocket.close(1000, isLocal ? "local shell exited" : "ssh process exited");
       }
       closed = true;
       auditLifecycle("web-terminal-closed", {
@@ -186,6 +260,14 @@ export function attachTerminalGateway({
       if (binary || child.stdin.destroyed) return;
       try {
         const message = JSON.parse(payload.toString("utf8"));
+        if (message?.type === "resize") {
+          const nextCols = terminalDimension(message.cols, target.cols, 400);
+          const nextRows = terminalDimension(message.rows, target.rows, 200);
+          if (resizePipe && !resizePipe.destroyed && resizePipe.writable) {
+            resizePipe.write(`${nextRows} ${nextCols}\n`);
+          }
+          return;
+        }
         if (message?.type !== "input" || typeof message.data !== "string") return;
         if (Buffer.byteLength(message.data, "utf8") > 64 * 1024) {
           send({ type: "error", message: "单次终端输入超过 64 KiB，已拒绝" });
@@ -196,8 +278,8 @@ export function attachTerminalGateway({
         send({ type: "error", message: "终端输入协议无效" });
       }
     });
-    webSocket.on("close", stopLocalSsh);
-    webSocket.on("error", stopLocalSsh);
+    webSocket.on("close", stopLocalProcess);
+    webSocket.on("error", stopLocalProcess);
   });
 
   process.once("exit", () => {

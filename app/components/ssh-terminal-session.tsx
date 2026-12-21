@@ -7,6 +7,7 @@ import type { Terminal as XtermTerminal } from "@xterm/xterm";
 
 import type { SshTerminalTarget } from "./ssh-terminal";
 import type { FitAddon } from "@xterm/addon-fit";
+import { hostLabel } from "@/lib/execution-host";
 
 function terminalTheme(theme: "dark" | "light") {
   return theme === "light"
@@ -75,7 +76,12 @@ export function SshTerminalSession({
     if (!active) return;
     const frame = requestAnimationFrame(() => {
       fitRef.current?.fit();
-      terminalRef.current?.focus();
+      const term = terminalRef.current;
+      const sock = socketRef.current;
+      if (term && sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      }
+      term?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [active]);
@@ -113,8 +119,28 @@ export function SshTerminalSession({
       if (activeRef.current) { fit.fit(); terminal.focus(); }
       terminalRef.current = terminal;
       terminal.writeln(
-        `\x1b[38;5;110mSCOPE\x1b[0m connecting to ${targetHost}…`,
+        `\x1b[38;5;110mSCOPE\x1b[0m connecting to ${hostLabel(targetHost)}…`,
       );
+
+      let lastSentCols = terminal.cols;
+      let lastSentRows = terminal.rows;
+      const sendResize = () => {
+        if (
+          socket.readyState !== WebSocket.OPEN ||
+          (terminal.cols === lastSentCols && terminal.rows === lastSentRows)
+        ) {
+          return;
+        }
+        lastSentCols = terminal.cols;
+        lastSentRows = terminal.rows;
+        socket.send(
+          JSON.stringify({
+            type: "resize",
+            cols: terminal.cols,
+            rows: terminal.rows,
+          }),
+        );
+      };
 
       const socket = new WebSocket(
         terminalSocketUrl(
@@ -132,6 +158,8 @@ export function SshTerminalSession({
       socket.addEventListener("open", () => {
         if (disposed) return;
         setStatus("connected");
+        sendResize();
+        if (activeRef.current) terminal.focus();
         inputDisposable = terminal.onData((data) => {
           if (socket.readyState === WebSocket.OPEN) {
             socket.send(JSON.stringify({ type: "input", data }));
@@ -175,6 +203,7 @@ export function SshTerminalSession({
           if (disposed || !activeRef.current || !container?.clientWidth || !container?.clientHeight) return;
           try {
             fit.fit();
+            sendResize();
           } catch {
             // The panel can briefly have zero dimensions while closing.
           }
@@ -219,7 +248,7 @@ export function SshTerminalSession({
       <header>
         <div className="ssh-terminal-title">
           <SquareTerminal size={15} />
-          <strong>{target.host}</strong>
+          <strong>{hostLabel(target.host)}</strong>
           <span title={target.cwd}>{target.cwd || "~"}</span>
           <i className={`terminal-status is-${status}`}>
             {status === "connecting"
