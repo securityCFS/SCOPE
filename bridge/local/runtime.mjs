@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
-import { mkdir, readFile, writeFile, open, unlink } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile, open, unlink } from "node:fs/promises";
 import { randomBytes, createHash } from "node:crypto";
 import { createServer } from "node:net";
 import os from "node:os";
@@ -181,6 +181,33 @@ export class LocalCodexRuntime {
   connect({ profile = "" } = {}) {
     const validatedProfile = profile ? validateProfileSlug(profile) : "";
     return new LocalJsonlChild(() => this.endpoint({ profile: validatedProfile }));
+  }
+  async activePids() {
+    const pids = new Set();
+    const readRuntimePid = async (file) => {
+      try {
+        const parsed = JSON.parse(await readFile(file, "utf8"));
+        const pid = Number(parsed?.pid) || 0;
+        if (pid > 0 && alive(pid)) pids.add(pid);
+      } catch {
+        // Runtime file absent or unreadable.
+      }
+    };
+    await readRuntimePid(path.join(this.directory, "runtime.json"));
+    try {
+      const entries = await readdir(path.join(this.directory, "profiles"), {
+        withFileTypes: true,
+      });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        await readRuntimePid(
+          path.join(this.directory, "profiles", entry.name, "runtime.json"),
+        );
+      }
+    } catch {
+      // No isolated local profiles yet.
+    }
+    return Array.from(pids);
   }
   async endpoint({ profile = "" } = {}) {
     if (!this.executable) throw new Error(this.host().error);

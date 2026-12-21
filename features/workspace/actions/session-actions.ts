@@ -655,6 +655,8 @@ export async function connectAppServer(
     recoveryYoloDrafts,
     snapshot,
     refresh,
+    setSelectedAgentId,
+    setViewMode,
   }: {
     setBusyAction: Dispatch<SetStateAction<string>>;
     setActionNotice: Dispatch<
@@ -668,6 +670,8 @@ export async function connectAppServer(
     recoveryYoloDrafts: Record<string, boolean>;
     snapshot: Snapshot;
     refresh: () => Promise<void>;
+    setSelectedAgentId: Dispatch<SetStateAction<string | null>>;
+    setViewMode: Dispatch<SetStateAction<"agents" | "history" | "experiments">>;
   },
   agent: Agent,
 ) {
@@ -690,6 +694,10 @@ export async function connectAppServer(
         recoveryYoloDrafts[managementKey(agent)] ??
         rolloutUsesYolo(agent, snapshot.management),
     });
+    if (agent.historical) {
+      setViewMode("agents");
+      setSelectedAgentId(`app-server:${agent.host}:${agent.rollout.id}`);
+    }
     setActionNotice({
       kind: "success",
       text: result.alreadyConnected

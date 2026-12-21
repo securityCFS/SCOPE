@@ -9,6 +9,11 @@ import sys
 pid = int(sys.argv[1])
 expected_rollout = os.path.realpath(sys.argv[2])
 expected_cwd = os.path.realpath(sys.argv[3])
+allowed_local_pids = {
+    int(value)
+    for value in (sys.argv[4].split(",") if len(sys.argv) > 4 and sys.argv[4] else [])
+    if value.strip().isdigit()
+}
 
 def fail(message, code=1):
     print(message, file=sys.stderr)
@@ -74,8 +79,19 @@ def scope_app_server_owner(target_pid):
     expected_prefix = "unix://" + control_dir + "/scope-"
     isolated_prefix = "unix://" + os.path.realpath(os.path.expanduser("~/.codex/scope-auth-profiles")) + "/"
     isolated_suffix = endpoint[len(isolated_prefix):] if endpoint.startswith(isolated_prefix) else ""
-    return (endpoint.startswith(expected_prefix) and endpoint.endswith(".sock")) or bool(
-        re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]{0,47})/home/app-server-control/scope-account-\1\.sock", isolated_suffix)
+    return (
+        (endpoint.startswith(expected_prefix) and endpoint.endswith(".sock"))
+        or bool(
+            re.fullmatch(
+                r"([A-Za-z0-9][A-Za-z0-9._-]{0,47})/home/app-server-control/scope-account-\1\.sock",
+                isolated_suffix,
+            )
+        )
+        or (
+            target_pid in allowed_local_pids
+            and endpoint.startswith("ws://127.0.0.1:")
+            and "--ws-auth" in args
+        )
     )
 
 if not os.path.isdir(expected_cwd):

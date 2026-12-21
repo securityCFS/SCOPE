@@ -30,7 +30,9 @@ export function sessionLifecycleRoutes(context) {
       hostConfigRestarts,
       hostRuntimeConfig,
       jsonResponse,
+      localCodex,
       localDirectory,
+      localNativeCliSupported,
       newSessionConnectionKey,
       notifyClients,
       persistAppServerSessions,
@@ -44,10 +46,12 @@ export function sessionLifecycleRoutes(context) {
       recoveryAgent,
       rememberTmuxAgent,
       removeEventClient,
+      resolveCatalogCodex,
       resolveUploadedAttachments,
       resumeAgentInTmux,
       resumeManagedAppServerSession,
       revealUnarchivedSession,
+      runHostCommand,
       runSshCommand,
       saveHostRuntimeConfig,
       scanAll,
@@ -424,13 +428,19 @@ export function sessionLifecycleRoutes(context) {
       try {
         const body = await readJsonBody(request);
         const activeAgent = findLiveAgent(body.host, body.sessionId);
-        const historicalAgentRecord = historicalSessions.get(
-          sessionKey(body.host, body.sessionId),
-        );
+        const historicalAgentRecord =
+          historicalSessions.get(sessionKey(body.host, body.sessionId)) ||
+          resolveCatalogCodex?.(body.host, body.sessionId);
         const agent = activeAgent || historicalAgentRecord;
         if (!agent?.rollout?.id || !agent.rollout.path) {
           jsonResponse(response, 404, {
             error: "未找到可接管的活动或历史 Session",
+          });
+          return true;
+        }
+        if (agent.host === LOCAL_HOST) {
+          jsonResponse(response, 400, {
+            error: "本机 Codex 使用原生 App Server，不支持远端 tmux 恢复",
           });
           return true;
         }
@@ -656,9 +666,9 @@ export function sessionLifecycleRoutes(context) {
         const managementState = getManagementState();
         const body = await readJsonBody(request);
         const activeAgent = findLiveAgent(body.host, body.sessionId);
-        const historicalAgentRecord = historicalSessions.get(
-          sessionKey(body.host, body.sessionId),
-        );
+        const historicalAgentRecord =
+          historicalSessions.get(sessionKey(body.host, body.sessionId)) ||
+          resolveCatalogCodex?.(body.host, body.sessionId);
         const closedRecord = managementState.sessions[sessionKey(body.host, body.sessionId)]?.closedSession;
         const agent = activeAgent || historicalAgentRecord || (closedRecord && {
           host: closedRecord.host, cwd: closedRecord.cwd, executable: closedRecord.executable,
@@ -739,27 +749,47 @@ export function sessionLifecycleRoutes(context) {
 
         let handoff = { killedPid: null, forced: false };
         if (!agent.appServerManaged && !originalWriter) {
-          const pid = 0;
-          const command = [
-            "python3 -",
-            shellQuote(String(pid)),
-            shellQuote(resumedAgent.rollout.path),
-            shellQuote(resumedAgent.cwd || "."),
-          ].join(" ");
-          const result = await runSshCommand(
-            agent.host,
-            command,
-            APP_SERVER_HANDOFF_PROBE,
-            TAKEOVER_TIMEOUT_MS,
-            1_000_000,
-          );
-          if (result.code !== 0) {
-            throw new Error(cleanSshError(result.stderr || result.stdout));
-          }
-          try {
-            handoff = JSON.parse(result.stdout.trim());
-          } catch {
-            throw new Error("远端 app-server 接管校验结果无法解析");
+          if (agent.host === LOCAL_HOST && !localNativeCliSupported) {
+            handoff = {
+              killedPid: null,
+              forced: false,
+              cwd: resumedAgent.cwd,
+            };
+          } else {
+            const pid = 0;
+            const localPids =
+              agent.host === LOCAL_HOST
+                ? (await localCodex?.activePids?.()) || []
+                : [];
+            const commandParts = [
+              "python3 -",
+              shellQuote(String(pid)),
+              shellQuote(resumedAgent.rollout.path),
+              shellQuote(resumedAgent.cwd || "."),
+            ];
+            if (localPids.length) {
+              commandParts.push(shellQuote(localPids.join(",")));
+            }
+            const command = commandParts.join(" ");
+            const runProbe =
+              agent.host === LOCAL_HOST && runHostCommand
+                ? runHostCommand
+                : runSshCommand;
+            const result = await runProbe(
+              agent.host,
+              command,
+              APP_SERVER_HANDOFF_PROBE,
+              TAKEOVER_TIMEOUT_MS,
+              1_000_000,
+            );
+            if (result.code !== 0) {
+              throw new Error(cleanSshError(result.stderr || result.stdout));
+            }
+            try {
+              handoff = JSON.parse(result.stdout.trim());
+            } catch {
+              throw new Error("远端 app-server 接管校验结果无法解析");
+            }
           }
         }
 

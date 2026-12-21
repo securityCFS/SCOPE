@@ -454,7 +454,17 @@ export function recoveryCwdOptions(agent: Agent, hosts: Host[]) {
   if (!temporaryRemoteCwd(agent.cwd)) {
     relevant.unshift({ cwd: agent.cwd, score: Number.POSITIVE_INFINITY });
   }
-  return Array.from(new Set(relevant.map((candidate) => candidate.cwd)));
+  return Array.from(
+    new Set(
+      relevant.map((candidate) =>
+        agent.host === LOCAL_HOST
+          ? candidate.cwd
+              .replace(/^\\\\\?\\([A-Za-z]:[\\/])/, "$1")
+              .replace(/^\/\/\?\/([A-Za-z]:\/)/, "$1")
+          : candidate.cwd,
+      ),
+    ),
+  );
 }
 
 export function compactText(value: string, fallback: string) {
