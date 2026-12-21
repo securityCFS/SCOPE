@@ -215,6 +215,14 @@ export function relayPeerTerminal(clientSocket, upstreamSocket, guardOptions) {
       notify({ type: "error", message: "终端输入协议无效" });
       return;
     }
+    if (message?.type === "resize") {
+      const cols = Math.floor(Number(message.cols));
+      const rows = Math.floor(Number(message.rows));
+      if (Number.isFinite(cols) && Number.isFinite(rows) && upstreamSocket.readyState === WebSocket.OPEN) {
+        upstreamSocket.send(JSON.stringify({ type: "resize", cols, rows }));
+      }
+      return;
+    }
     if (message?.type !== "input" || typeof message.data !== "string") return;
     const reasons = scanOutbound(recent + message.data, guardOptions);
     if (reasons.length) {
