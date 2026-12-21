@@ -1608,7 +1608,7 @@ else:
                 sub_dir = Path(filename).with_suffix("") / "subagents" if provider == "claude" else None
                 sub_mtime = os.stat(sub_dir).st_mtime if sub_dir and sub_dir.is_dir() else 0
                 recent = (now_ts - max(stat.st_mtime, sub_mtime)) < 600
-                stamp = [2, stat.st_mtime_ns, stat.st_size]
+                stamp = [3, stat.st_mtime_ns, stat.st_size]
                 saved = cache.get(filename)
                 item = dict(saved["item"]) if saved and saved.get("stamp") == stamp else metadata(provider, filename)
                 next_cache[filename] = {"stamp": stamp, "item": item}
