@@ -88,8 +88,27 @@ export function useSessionFiltering({
         return (b.activityAt || 0) - (a.activityAt || 0);
       });
   }, [allExperiments, gpuActivityEpisodes, gpuFilter, hostFilter, query]);
-  const selectedAgent =
-    filteredAgents.find((agent) => agent.id === selectedAgentId) || null;
+  const selectedAgent = useMemo(() => {
+    if (!selectedAgentId) return null;
+    const direct = filteredAgents.find((agent) => agent.id === selectedAgentId);
+    if (direct) return direct;
+    // Preserve selection across id transitions (e.g. `history:<host>:<sid>` ->
+    // `app-server:<host>:<sid>`) when resuming a historical Codex session.
+    for (const prefix of ["history:", "app-server:", "remote-app-server:"]) {
+      if (!selectedAgentId.startsWith(prefix)) continue;
+      const rest = selectedAgentId.slice(prefix.length);
+      const splitAt = rest.lastIndexOf(":");
+      if (splitAt > 0) {
+        const host = rest.slice(0, splitAt);
+        const sessionId = rest.slice(splitAt + 1);
+        const matched = filteredAgents.find(
+          (agent) => agent.host === host && agent.rollout?.id === sessionId,
+        );
+        if (matched) return matched;
+      }
+    }
+    return null;
+  }, [filteredAgents, selectedAgentId]);
   const selectedAgentIsExternalTerminal = Boolean(
     selectedAgent &&
     !selectedAgent.historical &&

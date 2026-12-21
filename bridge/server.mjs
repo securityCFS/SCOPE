@@ -58,7 +58,7 @@ import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
 import { PortForwardManager } from "./port-forwards/manager.mjs";
 import { portForwardRoutes } from "./port-forwards/routes.mjs";
-import { PROFILE_LIST_PROBE, PROFILE_WRITE_PROBE, PROFILE_CANCEL_PROBE, PROFILE_DELETE_PROBE, REMOTE_PROBE, DIALOGUE_PROBE, RAW_CONTEXT_PROBE, TAKEOVER_PROBE, APP_SERVER_WRITER_PROBE } from './probes/index.mjs';
+import { PROFILE_LIST_PROBE, PROFILE_WRITE_PROBE, PROFILE_CANCEL_PROBE, PROFILE_DELETE_PROBE, REMOTE_PROBE, DIALOGUE_PROBE, RAW_CONTEXT_PROBE, TAKEOVER_PROBE, APP_SERVER_WRITER_PROBE, NEW_SESSION_PREFLIGHT } from './probes/index.mjs';
 import { REMOTE_DIRECTORY_PROBE } from "./workbench/directory-probe.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -730,6 +730,24 @@ async function recoveryAgent(agent, activeAgent, requestedCwd) {
     );
     error.statusCode = 400;
     throw error;
+  }
+  if (agent.host === LOCAL_HOST) {
+    let resolvedCwd;
+    try {
+      resolvedCwd = await localDirectory(cwd);
+    } catch (cause) {
+      const error = new Error(`恢复工作目录不可用：${cause.message}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (temporaryRemoteCwd(resolvedCwd)) {
+      const error = new Error(
+        `拒绝恢复到临时目录 ${resolvedCwd}；请选择持久项目目录或 recovery worktree`,
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+    return { ...agent, cwd: resolvedCwd };
   }
   const preflight = await runSshCommand(
     agent.host,
@@ -3193,7 +3211,7 @@ const maintenance = await new AgentMaintenance({ directory: STATE_DIR, run: runS
 }).load();
 const sessionCatalog = new SessionCatalog({ hosts: () => snapshot.hosts, run: runSshCommand });
 catalogRef = sessionCatalog;
-const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody, resolveCodex: (entry) => {
+function resolveCatalogCodexEntry(entry) {
   const host = snapshot.hosts.find((item) => item.alias === entry.host);
   if (!host) throw new Error("设备不在当前配置中");
   const existing =
@@ -3218,7 +3236,18 @@ const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody
   );
   historicalSessions.set(sessionKey(entry.host, entry.sessionId), agent);
   return agent;
-} });
+}
+function resolveCatalogCodex(host, sessionId) {
+  if (!host || !sessionId) return null;
+  const entry = sessionCatalog.get(JSON.stringify([host, "codex", sessionId]));
+  if (!entry || entry.provider !== "codex") return null;
+  try {
+    return resolveCatalogCodexEntry(entry);
+  } catch {
+    return null;
+  }
+}
+const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody, resolveCodex: resolveCatalogCodexEntry });
 const nativeModels = new NativeModels({
   hosts: () => snapshot.hosts,
   run: runHostCommand,
@@ -3519,7 +3548,9 @@ const handleSessionLifecycle = sessionLifecycleRoutes(() => ({
   hostConfigRestarts,
   hostRuntimeConfig,
   jsonResponse,
+  localCodex,
   localDirectory,
+  localNativeCliSupported: LOCAL_NATIVE_CLI_SUPPORTED,
   newSessionConnectionKey,
   notifyClients,
   persistAppServerSessions,
@@ -3533,10 +3564,12 @@ const handleSessionLifecycle = sessionLifecycleRoutes(() => ({
   recoveryAgent,
   rememberTmuxAgent,
   removeEventClient,
+  resolveCatalogCodex,
   resolveUploadedAttachments,
   resumeAgentInTmux,
   resumeManagedAppServerSession,
   revealUnarchivedSession,
+  runHostCommand,
   runSshCommand,
   saveHostRuntimeConfig,
   scanAll,

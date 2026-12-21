@@ -4,8 +4,8 @@ import { LOCAL_HOST, workingDirectory } from "../../lib/execution-host.js";
 import { validateDirectoryTarget } from "../workbench/directory-routes.mjs";
 
 export async function localDirectory(value) {
-  workingDirectory(LOCAL_HOST, value);
-  const cwd = await realpath(value);
+  const normalized = workingDirectory(LOCAL_HOST, value);
+  const cwd = await realpath(normalized);
   if (!(await stat(cwd)).isDirectory()) throw new Error("工作目录不是文件夹");
   return cwd;
 }

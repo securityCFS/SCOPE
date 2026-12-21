@@ -33,6 +33,7 @@ import {
   type DeliveryMode,
 } from "@/features/conversation/LiveMessageQueue";
 import { useLocale } from "@/lib/i18n";
+import { LOCAL_HOST } from "@/lib/execution-host";
 import { useLayoutPrefs } from "@/lib/layout-prefs";
 
 function ComposerFrame({
@@ -460,28 +461,30 @@ export function SessionComposer({
               )}
               恢复到 App Server
             </button>
-            <button
-              type="button"
-              className="secondary-action"
-              disabled={
-                !selectedAgent.rollout ||
-                Boolean(selectedAgent.remoteAppServer) ||
-                (!selectedAgent.historical &&
-                  !selectedAgent.appServerManaged) ||
-                (selectedAgent.historical && !selectedRecoveryCwd.trim()) ||
-                Boolean(selectedAgent.rollout?.archived) ||
-                busyAction === `app-server:${managementKey(selectedAgent)}` ||
-                busyAction === `takeover:${managementKey(selectedAgent)}`
-              }
-              onClick={() => takeoverSession(selectedAgent)}
-            >
-              {busyAction === `takeover:${managementKey(selectedAgent)}` ? (
-                <LoaderCircle size={15} className="is-spinning" />
-              ) : (
-                <SquareTerminal size={15} />
-              )}
-              恢复到 tmux
-            </button>
+            {selectedAgent.host !== LOCAL_HOST && (
+              <button
+                type="button"
+                className="secondary-action"
+                disabled={
+                  !selectedAgent.rollout ||
+                  Boolean(selectedAgent.remoteAppServer) ||
+                  (!selectedAgent.historical &&
+                    !selectedAgent.appServerManaged) ||
+                  (selectedAgent.historical && !selectedRecoveryCwd.trim()) ||
+                  Boolean(selectedAgent.rollout?.archived) ||
+                  busyAction === `app-server:${managementKey(selectedAgent)}` ||
+                  busyAction === `takeover:${managementKey(selectedAgent)}`
+                }
+                onClick={() => takeoverSession(selectedAgent)}
+              >
+                {busyAction === `takeover:${managementKey(selectedAgent)}` ? (
+                  <LoaderCircle size={15} className="is-spinning" />
+                ) : (
+                  <SquareTerminal size={15} />
+                )}
+                恢复到 tmux
+              </button>
+            )}
           </div>
         </div>
       )}
