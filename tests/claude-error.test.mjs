@@ -588,3 +588,44 @@ print(json.dumps({
   assert.equal(dlg.messages.filter((m) => m.role === "error").length, 0, "recovered retry & non-error <synthetic> must produce 0 error cards");
   assert.equal(dlg.messages.some((m) => m.role === "assistant" && m.text.includes("Recovered answer!")), true);
 });
+
+test("session-catalog probe recovers claude-opus-5-5 across large attachments and ignores <synthetic> model", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-claude-model-meta-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const projDir = path.join(home, ".claude", "projects", "demo");
+  await mkdir(projDir, { recursive: true });
+
+  // Case 1: assistant model sits in the middle beyond head 24KB and tail 24KB due to large attachment blobs
+  const midPath = path.join(projDir, "sess-mid-opus.jsonl");
+  const bigAttach = (tag) => ({ type: "attachment", sessionId: "sess-mid-opus", payload: tag + "x".repeat(45_000) });
+  const midRows = [
+    { type: "user", sessionId: "sess-mid-opus", cwd: "/workspace/demo", message: { role: "user", content: "Check Opus" } },
+    bigAttach("head1-"),
+    bigAttach("head2-"),
+    bigAttach("head3-"),
+    { type: "assistant", sessionId: "sess-mid-opus", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Done." }] } },
+    bigAttach("tail1-"),
+  ];
+  await writeFile(midPath, midRows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+
+  // Case 2: trailing <synthetic> row must never overwrite real claude-opus-5-5 model
+  const synPath = path.join(projDir, "sess-syn-tail.jsonl");
+  const synRows = [
+    { type: "user", sessionId: "sess-syn-tail", cwd: "/workspace/demo", message: { role: "user", content: "Hi" } },
+    { type: "assistant", sessionId: "sess-syn-tail", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "OK" }] } },
+    { type: "assistant", sessionId: "sess-syn-tail", message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "Auth error" }] } },
+  ];
+  await writeFile(synPath, synRows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+
+  const probeScript = await readFile(new URL("../bridge/session-catalog/probe.py", import.meta.url), "utf8");
+  const res = spawnSync(
+    pythonExecutable(),
+    ["-", Buffer.from(JSON.stringify({ operation: "list", limit: 20 })).toString("base64url")],
+    { input: probeScript, env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), PYTHONIOENCODING: "utf-8" }, encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const listed = JSON.parse(res.stdout);
+  const byId = new Map((listed.entries || []).map((e) => [e.sessionId, e]));
+  assert.equal(byId.get("sess-mid-opus")?.model, "claude-opus-5-5");
+  assert.equal(byId.get("sess-syn-tail")?.model, "claude-opus-5-5");
+});
