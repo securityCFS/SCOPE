@@ -17,7 +17,44 @@ controls = root / "controls"
 controls.mkdir(mode=0o700, exist_ok=True)
 mutex = (root / "control.lock").open("a")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
-         "permissions": [], "controlResults": [], "queue": [], "steering": None, "text": "", "interactive": True}
+         "permissions": [], "controlResults": [], "queue": [], "steering": None, "text": "", "interactive": True,
+         "activity": {
+             "startedAt": int(time.time() * 1000),
+             "initializedAt": None,
+             "firstApiEventAt": None,
+             "lastEventAt": None,
+             "lastProgressAt": None,
+             "phase": "initializing",
+             "frameCount": 0,
+             "thinkingTokens": 0,
+             "thinkingChars": 0,
+             "textChars": 0,
+             "toolCalls": 0,
+             "activeToolCount": 0,
+             "apiRetryCount": 0,
+             "lastApiRetryError": "",
+             "fatalApiError": None,
+             "safetyBlocks": [],
+         }}
+open_tool_ids = set()
+FATAL_API_CODES = {
+    "claude_account_restricted",
+    "claude_risk_control",
+    "claude_policy_refusal",
+    "claude_auth_error",
+    "claude_billing_error",
+}
+SAFETY_BLOCK_RE = re.compile(
+    r"denied\s+by\s+(?:a\s+)?built-in\s+claude\s+code\s+safety\s+check"
+    r"|blocked\s+by\s+(?:auto[\s_-]*mode\s+)?(?:safety\s+|risk\s+)?classifier"
+    r"|judged\s+this\s+action\s+dangerous"
+    r"|violat(?:e|es|ing)\s+our\s+usage\s+policy"
+    r"|output\s+blocked\s+by\s+content\s+filtering"
+    r"|content\s+filtering\s+policy"
+    r"|unable\s+to\s+respond\s+to\s+this\s+request"
+    r"|pretooluse(?::\w+)?\s+hook\s+error[^\n]*blocked",
+    re.I,
+)
 pending = {}
 queue = []
 steering_item = None
@@ -133,11 +170,11 @@ def classify_claude_error(text="", api_error="", stop_reason="", stop_details=No
 
     if re.search(r"your\s+account\s+(?:has\s+been\s+)?(?:disabled|suspended|banned|restricted|locked|terminated)|organization\s+(?:has\s+been\s+)?(?:disabled|suspended|banned)|account_on_hold|oauth_org_not_allowed|can'?t\s+receive\s+replies\s+from\s+claude|violated\s+our\s+(?:terms|acceptable\s+use)|verify\s+your\s+identity|identity\s+verification\s+required|account\s+is\s+(?:disabled|suspended|under\s+review)", combined, re.I):
         code, summary = "claude_account_restricted", "Claude 账号或组织已被风控限制，请停止自动重试并前往 claude.ai 查看账号状态。"
-    elif stop == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal") or re.search(r"violat(?:e|es|ing)\s+our\s+usage\s+policy|output\s+blocked\s+by\s+content\s+filtering|content\s+filtering\s+policy|unable\s+to\s+respond\s+to\s+this\s+request|usage_policy|stop_reason[\"':=\s]+refusal", combined, re.I):
+    elif stop == "refusal" or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal") or re.search(r"violat(?:e|es|ing)\s+our\s+usage\s+policy|output\s+blocked\s+by\s+content\s+filtering|content\s+filtering\s+policy|unable\s+to\s+respond\s+to\s+this\s+request|usage_policy|stop_reason[\"':=\s]+refusal|blocked\s+by\s+(?:anthropic'?s?\s+)?(?:safety|safeguard|content\s+filter)|safety\s+filter\s+(?:blocked|triggered)", combined, re.I):
         suffix = f"（分类：{stop_cat}）" if stop_cat else ""
         code, summary = "claude_policy_refusal", f"触发 Claude 使用政策或安全分类器拒答{suffix}，请调整提示词或新建会话重试。"
-    elif (denial_blob and re.search(r"classifier|auto[\s_-]*mode|judged\s+this\s+action\s+dangerous|safety\s+classifier|risk\s+classifier", denial_blob, re.I)) or re.search(r"blocked\s+by\s+(?:auto[\s_-]*mode\s+)?classifier|auto[\s_-]*mode\s+classifier|judged\s+this\s+action\s+dangerous", combined, re.I):
-        code, summary = "claude_classifier_blocked", "Claude Auto 模式安全分类器拦截了部分操作，可切换为「默认审批」或「工作区编辑」后继续。"
+    elif (denial_blob and re.search(r"classifier|auto[\s_-]*mode|judged\s+this\s+action\s+dangerous|safety\s+classifier|risk\s+classifier|built-in\s+claude\s+code\s+safety\s+check|safety\s+check", denial_blob, re.I)) or re.search(r"blocked\s+by\s+(?:auto[\s_-]*mode\s+)?(?:safety\s+|risk\s+)?classifier|auto[\s_-]*mode\s+classifier|judged\s+this\s+action\s+dangerous|denied\s+by\s+(?:a\s+)?built-in\s+claude\s+code\s+safety\s+check|pretooluse(?::\w+)?\s+hook\s+error[^\n]*blocked", combined, re.I):
+        code, summary = "claude_classifier_blocked", "Claude 安全分类器或内置安全检查拦截了操作，请检查提示词/命令范围或切换权限模式后继续。"
     elif api_err == "billing_error" or http_status == 402 or re.search(r"credit\s+balance\s+is\s+too\s+low|insufficient[_\s]+(?:quota|credits|balance)|billing[_\s]+error|active\s+(?:claude\s+)?(?:pro|max)\s+subscription\s+required|does\s+not\s+have\s+an\s+active\s+subscription|spend\s+limit\s+(?:reached|exceeded)|purchase\s+credits", combined, re.I):
         code, summary = "claude_billing_error", "Claude 订阅权限不足或余额耗尽，请检查订阅计划与账单状态。"
     elif api_err == "authentication_failed" or http_status == 401 or re.search(r"authentication_failed|authentication_error|invalid\s+bearer\s+token|oauth\s+token\s+(?:has\s+)?expired|invalid\s+x-api-key|not\s+logged\s+in|please\s+run\s+(?:`?/login`?|`?claude\s+auth\s+login`?)|token\s+expired|unauthorized|failed\s+to\s+refresh\s+(?:oauth\s+)?token", combined, re.I):
@@ -252,6 +289,43 @@ def send(value):
     child.stdin.write((json.dumps(value) + "\n").encode())
     child.stdin.flush()
 
+def _touch_activity(now_ms=None, phase=None, progress=False, api_event=False, force_ts=False):
+    act = state["activity"]
+    ts = int(time.time() * 1000) if now_ms is None else now_ms
+    prev_phase = act.get("phase")
+    act["frameCount"] = int(act.get("frameCount") or 0) + 1
+    if api_event and not act.get("firstApiEventAt"):
+        act["firstApiEventAt"] = ts
+    if phase and phase != prev_phase:
+        act["phase"] = phase
+        force_ts = True
+    prev_ev = act.get("lastEventAt") or 0
+    if force_ts or ts - prev_ev >= 1000:
+        act["lastEventAt"] = ts
+    if progress:
+        prev_prog = act.get("lastProgressAt") or 0
+        if force_ts or ts - prev_prog >= 1000:
+            act["lastProgressAt"] = ts
+
+def _record_safety_block(code, message, tool="", detail="", now_ms=None, fatal=False):
+    act = state["activity"]
+    ts = int(time.time() * 1000) if now_ms is None else now_ms
+    msg = _stringify(message)[:240]
+    det = _stringify(detail)[:400]
+    blocks = act.setdefault("safetyBlocks", [])
+    if not (blocks and blocks[-1].get("code") == code and blocks[-1].get("message") == msg and ts - (blocks[-1].get("at") or 0) < 2000):
+        blocks.append({"at": ts, "code": code, "tool": str(tool or "")[:80], "message": msg, "detail": det})
+        if len(blocks) > 5:
+            del blocks[:-5]
+    if fatal:
+        act["fatalApiError"] = {"code": code, "summary": msg, "detail": det, "at": ts}
+        act["phase"] = "safety_blocked"
+        act["lastEventAt"] = ts
+        if not state.get("errorCode"):
+            state["errorCode"] = code
+            state["error"] = msg
+            state["errorDetail"] = det
+
 def user(prompt):
     global last_assistant_error, last_stream_error, last_rate_limit_rejection, last_system_error, turn_failed, emitted_compact_boundary
     last_assistant_error = None
@@ -260,6 +334,10 @@ def user(prompt):
     last_system_error = ""
     turn_failed = False
     emitted_compact_boundary = False
+    open_tool_ids.clear()
+    state["activity"]["activeToolCount"] = 0
+    state["activity"]["fatalApiError"] = None
+    _touch_activity(phase="waiting_api", force_ts=True)
     send({"type": "user", "message": {"role": "user", "content": prompt},
           "parent_tool_use_id": None, "session_id": state.get("sessionId") or ""})
 
@@ -345,6 +423,7 @@ def frame(value):
     if kind == "system":
         subtype = value.get("subtype")
         if subtype == "init":
+            _touch_activity(now_ms, force_ts=True)
             existing_by_name = {
                 c["name"]: c for c in state.get("commands", [])
                 if isinstance(c, dict) and isinstance(c.get("name"), str)
@@ -360,6 +439,13 @@ def frame(value):
                     seen_names.add(cname)
                     merged.append(existing_by_name.get(cname) or (item if isinstance(item, dict) else {"name": cname}))
                 state["commands"] = merged
+        elif subtype == "thinking_tokens":
+            raw_toks = value.get("tokens") or value.get("thinking_tokens") or value.get("count") or value.get("output_tokens")
+            if isinstance(raw_toks, (int, float)) and raw_toks > 0:
+                state["activity"]["thinkingTokens"] = max(int(state["activity"].get("thinkingTokens") or 0), int(raw_toks))
+            else:
+                state["activity"]["thinkingTokens"] = int(state["activity"].get("thinkingTokens") or 0) + 1
+            _touch_activity(now_ms, phase="thinking", progress=True, api_event=True)
         task_id = value.get("task_id")
         if subtype == "session_state_changed":
             session_state = value.get("state")
@@ -395,6 +481,16 @@ def frame(value):
             prefix = " · ".join(parts)
             notice_text = f"Claude 接口异常自动重试（{prefix}）：{err_txt[:220]}" if prefix else f"Claude 接口异常：{err_txt[:260]}"
             upsert_notice("api_retry", notice_text, detail=err_txt[:1000])
+            act = state["activity"]
+            act["apiRetryCount"] = max(int(act.get("apiRetryCount") or 0) + 1, int(attempt) if isinstance(attempt, (int, float)) else 0)
+            act["lastApiRetryError"] = err_txt[:300]
+            r_code, r_summary, r_detail = classify_claude_error(
+                text=f"HTTP {status_code} {err_txt}" if status_code and str(status_code) not in err_txt else err_txt,
+            )
+            if r_code in FATAL_API_CODES:
+                _record_safety_block(r_code, r_summary, detail=r_detail, now_ms=now_ms, fatal=True)
+            else:
+                _touch_activity(now_ms, phase="retrying", api_event=True, force_ts=True)
         elif subtype == "task_started":
             task_type = str(value.get("task_type") or "")
             is_ambient = value.get("ambient") is True
@@ -557,6 +653,7 @@ def frame(value):
         if value["response"].get("subtype") == "error":
             raise RuntimeError(value["response"].get("error", "Claude initialization failed"))
         initialized = True
+        state["activity"]["initializedAt"] = now_ms
         state["commands"] = value["response"].get("response", {}).get("commands", [])
         user(config["prompt"])
     elif kind == "control_request":
@@ -571,11 +668,14 @@ def frame(value):
                             "input": request.get("input", {}), "description": request.get("description", ""),
                             "reason": request.get("decision_reason", ""), "path": request.get("blocked_path", "")}
             state["status"] = "waiting_permission"
+            _touch_activity(now_ms, phase="waiting_permission", progress=True, force_ts=True)
         else:
             respond(rid, {"behavior": "deny", "message": "SCOPE cannot handle this request or is stopping"})
     elif kind == "control_cancel_request":
         pending.pop(value.get("request_id"), None)
-        if not pending and not stopping: state["status"] = "running"
+        if not pending and not stopping:
+            state["status"] = "running"
+            _touch_activity(now_ms, phase="waiting_api", force_ts=True)
     elif kind == "stream_event":
         parent_id = value.get("parent_tool_use_id")
         data = value.get("event", {})
@@ -589,17 +689,48 @@ def frame(value):
         etype = data.get("type")
         if etype == "message_start":
             last_system_error = ""
-        elif etype == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta":
-            partial += data["delta"].get("text", "")
+            _touch_activity(now_ms, api_event=True, force_ts=True)
+        elif etype == "content_block_start":
+            cb = data.get("content_block") if isinstance(data.get("content_block"), dict) else {}
+            cb_type = cb.get("type")
+            if cb_type == "thinking":
+                _touch_activity(now_ms, phase="thinking", progress=True, api_event=True, force_ts=True)
+            elif cb_type == "tool_use":
+                _touch_activity(now_ms, phase="tool_use", progress=True, api_event=True, force_ts=True)
+            elif cb_type == "text":
+                _touch_activity(now_ms, phase="streaming", progress=True, api_event=True, force_ts=True)
+        elif etype == "content_block_delta":
+            delta = data.get("delta") if isinstance(data.get("delta"), dict) else {}
+            dtype = delta.get("type")
+            if dtype == "text_delta":
+                chunk_txt = delta.get("text", "")
+                partial += chunk_txt
+                state["activity"]["textChars"] = int(state["activity"].get("textChars") or 0) + len(chunk_txt)
+                _touch_activity(now_ms, phase="streaming", progress=True, api_event=True)
+            elif dtype == "thinking_delta":
+                t_chunk = delta.get("thinking") or delta.get("text") or ""
+                state["activity"]["thinkingChars"] = int(state["activity"].get("thinkingChars") or 0) + len(t_chunk)
+                _touch_activity(now_ms, phase="thinking", progress=True, api_event=True)
+            elif dtype == "signature_delta":
+                _touch_activity(now_ms, phase="thinking", progress=True, api_event=True)
+            elif dtype == "input_json_delta":
+                _touch_activity(now_ms, phase="tool_use", progress=True, api_event=True)
         elif etype == "error":
             err_txt = _stringify(data.get("error") or data)
             last_stream_error = {"text": err_txt}
             upsert_notice("stream_error", f"Claude 流式接口返回错误：{err_txt[:240]}", detail=err_txt[:1000])
+            s_code, s_summary, s_detail = classify_claude_error(text=err_txt)
+            if s_code in FATAL_API_CODES:
+                _record_safety_block(s_code, s_summary, detail=s_detail, now_ms=now_ms, fatal=True)
+            else:
+                _touch_activity(now_ms, phase="retrying", api_event=True, force_ts=True)
         elif etype == "message_delta":
             delta = data.get("delta") if isinstance(data.get("delta"), dict) else {}
             sd = delta.get("stop_details")
             if delta.get("stop_reason") == "refusal" or (isinstance(sd, dict) and sd.get("type") == "refusal"):
                 last_stream_error = {"stop_reason": delta.get("stop_reason"), "stop_details": sd}
+                r_code, r_summary, r_detail = classify_claude_error(stop_reason=delta.get("stop_reason") or "refusal", stop_details=sd)
+                _record_safety_block(r_code, r_summary, detail=r_detail, now_ms=now_ms, fatal=True)
     elif kind == "assistant":
         parent_id = value.get("parent_tool_use_id")
         msg = value.get("message") if isinstance(value.get("message"), dict) else {}
@@ -678,6 +809,15 @@ def frame(value):
                 "stop_details": stop_details,
                 "text": joined_text,
             }
+            a_code, a_summary, a_detail = classify_claude_error(
+                text=joined_text,
+                api_error=api_err or "",
+                stop_reason=stop_reason or "",
+                stop_details=stop_details,
+                rate_limit_info=last_rate_limit_rejection,
+            )
+            if a_code in FATAL_API_CODES or a_code == "claude_classifier_blocked":
+                _record_safety_block(a_code, a_summary, detail=a_detail, now_ms=now_ms, fatal=True)
             if api_err or is_api_err:
                 # Synthetic API error frames are surfaced via structured turn error instead of normal assistant prose.
                 for block in content_blocks:
@@ -709,15 +849,28 @@ def frame(value):
             last_assistant_error = None
             last_stream_error = None
             last_system_error = ""
+            state["activity"]["fatalApiError"] = None
             clear_transient_notices({"api_retry", "stream_error"})
         for block in content_blocks:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "text":
+            if block.get("type") == "thinking":
+                t_val = str(block.get("thinking") or "").strip()
+                if t_val:
+                    state["activity"]["thinkingChars"] = max(int(state["activity"].get("thinkingChars") or 0), len(t_val))
+                _touch_activity(now_ms, phase="thinking", progress=True, api_event=True)
+            elif block.get("type") == "text":
                 event("assistant", text=block.get("text", "")[-60000:])
+                _touch_activity(now_ms, phase="streaming", progress=True, api_event=True, force_ts=True)
             elif block.get("type") == "tool_use":
                 tool_name = block.get("name")
                 tool_input = block.get("input", {})
+                tid_use = str(block.get("id") or "")
+                state["activity"]["toolCalls"] = int(state["activity"].get("toolCalls") or 0) + 1
+                if tid_use:
+                    open_tool_ids.add(tid_use)
+                state["activity"]["activeToolCount"] = len(open_tool_ids)
+                _touch_activity(now_ms, phase="tool_use", progress=True, api_event=True, force_ts=True)
                 if tool_name in ("Agent", "Task") and isinstance(tool_input, dict):
                     tid = str(block.get("id") or f"sub-{len(subagents) + len(pending_subagents) + 1}")
                     prompt_val = str(tool_input.get("prompt") or "").strip()
@@ -793,6 +946,14 @@ def frame(value):
                             if bg_id not in agent_task_ids and bg_id not in background_tasks:
                                 background_tasks[bg_id] = {"id": bg_id, "type": "local_bash", "description": "后台脚本"}
                                 sync_background_task_notice()
+                if tid:
+                    open_tool_ids.discard(str(tid))
+                state["activity"]["activeToolCount"] = len(open_tool_ids)
+                _touch_activity(now_ms, phase="tool_use" if open_tool_ids else "waiting_api", progress=True, force_ts=True)
+                if isinstance(text_val, str) and SAFETY_BLOCK_RE.search(text_val):
+                    sb_code, sb_summary, sb_detail = classify_claude_error(text=text_val)
+                    _record_safety_block(sb_code, sb_summary, tool=str(tid or "tool"), detail=sb_detail, now_ms=now_ms, fatal=False)
+                    upsert_notice("safety_block", sb_summary, code=sb_code, detail=text_val[:1000])
                 event("tool_result", id=tid, text=text_val[-12000:], isError=is_err)
     elif kind == "user" and not value.get("parent_tool_use_id") and isinstance(value.get("message", {}).get("content"), str):
         raw_user_text = value["message"]["content"]
@@ -836,12 +997,23 @@ def frame(value):
         stop_details = result_stop_details or aerr.get("stop_details") or serr.get("stop_details")
         api_error = _stringify(aerr.get("api_error"))
         # The `result` frame is authoritative: transient mid-turn retries/rate_limit_events never fail a succeeded turn.
+        # Note: use merged stop_reason/stop_details (from stream_event/assistant fallback too) so HTTP 200 refusals are never missed.
+        denial_code = ""
+        if denials:
+            denial_code, _, _ = classify_claude_error(denials=denials)
+        unrecovered_classifier_block = bool(
+            denial_code == "claude_classifier_blocked"
+            and (not res_text or len(res_text) < 40 or SAFETY_BLOCK_RE.search(res_text))
+        )
         is_result_failure = bool(
             value.get("is_error")
             or subtype.startswith("error_")
-            or result_stop_reason.lower() == "refusal"
-            or (isinstance(result_stop_details, dict) and result_stop_details.get("type") == "refusal")
+            or stop_reason.lower() == "refusal"
+            or (isinstance(stop_details, dict) and stop_details.get("type") == "refusal")
+            or unrecovered_classifier_block
         )
+        open_tool_ids.clear()
+        state["activity"]["activeToolCount"] = 0
         if is_result_failure:
             # Only feed `res_text` to error regex classification when `is_error` is true and no structured errors exist,
             # so normal answer prose on `error_max_turns` never false-matches auth/risk/rate-limit patterns.
@@ -865,6 +1037,10 @@ def frame(value):
             state["errorCode"] = code
             state["error"] = summary
             state["errorDetail"] = detail
+            if code in FATAL_API_CODES or code == "claude_classifier_blocked":
+                _record_safety_block(code, summary, detail=detail, now_ms=now_ms, fatal=True)
+            else:
+                _touch_activity(now_ms, phase="failed", progress=True, force_ts=True)
             if code in ("permission_required", "claude_classifier_blocked", "claude_policy_refusal", "claude_execution_error") and res_text and not re.match(r"^(?:API\s+Error:|\[ede_diagnostic\])", res_text, re.I):
                 state["text"] = res_text[-120000:]
             else:
@@ -876,12 +1052,16 @@ def frame(value):
             state["error"] = None
             state["errorCode"] = None
             state["errorDetail"] = None
+            state["activity"]["fatalApiError"] = None
+            _touch_activity(now_ms, phase="completed", progress=True, force_ts=True)
             turn_failed = False
             local_cmd = _stringify(value.get("local_command"))
             if local_cmd and not res_text and not _turn_has_visible_output():
                 event("permission", text=f"原生命令已完成：/{local_cmd}")
             if denials:
                 code, summary, detail = classify_claude_error(denials=denials)
+                if code == "claude_classifier_blocked":
+                    _record_safety_block(code, summary, detail=detail, now_ms=now_ms, fatal=False)
                 upsert_notice("permission_denial", summary, code=code, detail=detail[:1000])
         finished = True
         last_task_completed_at = 0.0

@@ -581,6 +581,10 @@ export class CliConversations {
         session.queue = Array.isArray(result.queue) ? result.queue : [];
         session.steering = result.steering || null;
         turn.queue = session.queue;
+        if (result.activity && typeof result.activity === "object") {
+          session.activity = result.activity;
+          turn.activity = result.activity;
+        }
         if (Array.isArray(result.commands) && result.commands.length > 0) session.commands = result.commands;
         if (Array.isArray(result.subagents)) {
           session.subagents = result.subagents;
@@ -620,7 +624,12 @@ export class CliConversations {
         turn.error = result.error || null;
         turn.errorCode = result.errorCode || null;
         turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
-        if (result.rateLimit) turn.rateLimit = result.rateLimit;
+        session.errorCode = turn.errorCode;
+        session.errorDetail = turn.errorDetail;
+        if (result.rateLimit) {
+          turn.rateLimit = result.rateLimit;
+          session.rateLimit = result.rateLimit;
+        }
         if (["stopped", "failed"].includes(result.status) && Array.isArray(session.subagents)) {
           session.subagents = session.subagents.map((item) =>
             item?.status === "working" ? { ...item, status: result.status } : item,
@@ -642,7 +651,12 @@ export class CliConversations {
         turn.error = result.error || null;
         turn.errorCode = result.errorCode || null;
         turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
-        if (result.rateLimit) turn.rateLimit = result.rateLimit;
+        session.errorCode = turn.errorCode;
+        session.errorDetail = turn.errorDetail;
+        if (result.rateLimit) {
+          turn.rateLimit = result.rateLimit;
+          session.rateLimit = result.rateLimit;
+        }
         compactSessionTurns(session);
       }
     } catch (error) { session.turns.at(-1).error = `读取进度失败：${error.message}`; }

@@ -49,7 +49,8 @@ export const MCP_TOOLS = [
     name: "subagent_spawn",
     description:
       "Spawn an isolated cross-model subagent (Codex/GPT, Claude Code, or Antigravity/Gemini) managed by SCOPE. " +
-      "Returns immediately with subagentId (non-blocking) so you can launch multiple specialists in parallel and call subagent_wait. " +
+      "For Claude subagents, SCOPE performs a brief startup liveness & safety-block verification (default 10s, returning immediately once initialized and streaming or if blocked by Claude safety/risk control) so blocked launches fail fast instead of stalling. " +
+      "Returns with subagentId, startupVerified, health, safetyBlocked, errorCode, and recommendedAction so you can launch multiple specialists in parallel and call subagent_wait. " +
       "Use isolation='readonly' for audits/research (zero disk clutter) or isolation='worktree' for code edits (creates an off-repo git worktree under ~/.local/state/scope/subagent-worktrees/, never polluting the main repo directory). " +
       "Subagents are automatically hidden from the main sidebar and nested inside the parent session's Subagent Drawer.",
     inputSchema: {
@@ -97,13 +98,22 @@ export const MCP_TOOLS = [
           type: "string",
           description: "Target project directory (defaults to current parent session cwd).",
         },
+        verifyStartupSec: {
+          type: "integer",
+          minimum: 0,
+          maximum: 25,
+          description:
+            "Optional startup liveness check window in seconds (defaults to 10s for Claude, 0s for others). Returns immediately once execution starts or fails/blocks.",
+        },
       },
     },
   },
   {
     name: "subagent_wait",
     description:
-      "Wait for one or more cross-model subagents to complete (or pause in status='waiting_permission' with full waitingPermissions details so you can review and approve/deny via subagent_approve) and return concise summaries plus diff stats.",
+      "Wait for one or more cross-model subagents to complete, pause in status='waiting_permission', or fail fast on safety blocks / silent stalls. " +
+      "Returns structured health, startupVerified, safetyBlocked, errorCode, live activity telemetry (phase, thinkingTokens, toolCalls, activeToolCount, silentSec), recommendedAction, summaries, and diff stats. " +
+      "Defaults to timeoutSec=90 (max 120s per MCP call to prevent client tool-call deadline errors); if timedOut=true and health is 'thinking'/'running_tool'/'streaming', call subagent_wait again. If health is 'safety_blocked' or 'stalled', STOP waiting and follow recommendedAction.",
     inputSchema: {
       type: "object",
       required: ["subagentIds"],
@@ -118,14 +128,25 @@ export const MCP_TOOLS = [
           type: "string",
           enum: ["all", "any"],
           default: "all",
-          description: "'all' waits until every subagent settles; 'any' returns as soon as the first one finishes or needs approval.",
+          description: "'all' waits until every subagent settles; 'any' returns as soon as the first one finishes, needs approval, or hits a block/stall.",
         },
         timeoutSec: {
           type: "integer",
-          default: 180,
+          default: 90,
           minimum: 5,
-          maximum: 600,
-          description: "Maximum seconds to wait before returning current progress.",
+          maximum: 120,
+          description: "Maximum seconds to wait in this MCP call (default 90, capped at 120 so MCP clients never hit a 3-minute transport timeout).",
+        },
+        stallTimeoutSec: {
+          type: "integer",
+          minimum: 30,
+          maximum: 300,
+          description: "Optional silent API stall threshold in seconds (defaults to 90s before first API frame / 150s mid-turn with no active tool).",
+        },
+        autoCancelStalled: {
+          type: "boolean",
+          default: true,
+          description: "Automatically stop wedged/safety-blocked subagents on detection so resources and concurrency slots are freed immediately.",
         },
       },
     },
@@ -349,14 +370,21 @@ export function createMcpHandler({
         model: args.model || "",
         effort: args.effort || "",
         agyProfile: args.agyProfile || "",
+        ...(args.verifyStartupSec !== undefined ? { verifyStartupSec: args.verifyStartupSec } : {}),
       });
       return data.subagent || data;
     }
     if (name === "subagent_wait") {
+      const requestedTimeout = Number(args.timeoutSec ?? 90);
+      const safeTimeoutSec = Number.isFinite(requestedTimeout)
+        ? Math.max(5, Math.min(120, Math.round(requestedTimeout)))
+        : 90;
       return bridgeApi("POST", "/api/subagents/wait", {
         subagentIds: args.subagentIds,
         waitMode: args.waitMode || "all",
-        timeoutSec: args.timeoutSec ?? 180,
+        timeoutSec: safeTimeoutSec,
+        ...(args.stallTimeoutSec !== undefined ? { stallTimeoutSec: args.stallTimeoutSec } : {}),
+        ...(args.autoCancelStalled !== undefined ? { autoCancelStalled: Boolean(args.autoCancelStalled) } : {}),
       });
     }
     if (name === "subagent_status") {
