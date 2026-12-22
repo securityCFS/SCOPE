@@ -84,6 +84,18 @@ test("classifyClaudeError distinguishes risk control, account restrictions, poli
   });
   assert.equal(classifier.code, CLAUDE_ERROR_CODES.CLASSIFIER_BLOCKED);
 
+  const builtInSafety = classifyClaudeError({
+    message:
+      "Permission for this command was denied by a built-in Claude Code safety check, not by the user.",
+  });
+  assert.equal(builtInSafety.code, CLAUDE_ERROR_CODES.CLASSIFIER_BLOCKED);
+
+  const hookBlocked = classifyClaudeError({
+    message:
+      "PreToolUse:Bash hook error: [python3 guard.py]: BLOCKED by guard-sensitive-egress",
+  });
+  assert.equal(hookBlocked.code, CLAUDE_ERROR_CODES.CLASSIFIER_BLOCKED);
+
   const normalPerm = classifyClaudeError({
     permissionDenials: [{ tool_name: "Write", reason: "User approval required" }],
   });
@@ -628,4 +640,84 @@ test("session-catalog probe recovers claude-opus-5-5 across large attachments an
   const byId = new Map((listed.entries || []).map((e) => [e.sessionId, e]));
   assert.equal(byId.get("sess-mid-opus")?.model, "claude-opus-5-5");
   assert.equal(byId.get("sess-syn-tail")?.model, "claude-opus-5-5");
+});
+
+test("claude-interactive frame() tracks thinking_tokens telemetry, catches merged stream refusal, fatal api_retry 403, and built-in safety tool blocks", () => {
+  const scriptPath = path.resolve(
+    path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
+    "../bridge/providers/claude-interactive.py",
+  );
+  const harness = `
+import json, pathlib, sys, types
+sys.modules.setdefault("fcntl", types.SimpleNamespace(flock=lambda *a, **k: None, LOCK_EX=2, LOCK_UN=8))
+src = pathlib.Path(${JSON.stringify(scriptPath)}).read_text(encoding="utf-8")
+prefix = src.split('\\nargs = [config["executable"]')[0]
+head = prefix.split('root = Path.home()')[0]
+marker = 'state = {"status": "running"'
+tail = marker + prefix.split(marker, 1)[1]
+
+def make_ns():
+    ns = {"config": {"resumeSessionId": None, "prompt": "audit"}, "sys": sys}
+    exec(head + "\\n" + tail, ns)
+    ns["send"] = lambda v: None
+    return ns
+
+# Case 1: thinking_tokens + thinking_delta advance live activity telemetry without waiting for text
+ns1 = make_ns()
+ns1["frame"]({"type": "control_response", "response": {"request_id": "scope-init", "subtype": "success", "response": {"commands": []}}})
+ns1["frame"]({"type": "stream_event", "event": {"type": "message_start"}})
+ns1["frame"]({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}})
+ns1["frame"]({"type": "system", "subtype": "thinking_tokens", "tokens": 420})
+ns1["frame"]({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "checking invariants"}}})
+
+# Case 2: stream_event refusal followed by result WITHOUT stop_reason still fails turn with claude_policy_refusal
+ns2 = make_ns()
+ns2["frame"]({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}}}})
+ns2["frame"]({"type": "result", "subtype": "success", "is_error": False, "result": ""})
+
+# Case 3: mid-turn api_retry HTTP 403 immediately records fatalApiError + safety_blocked phase
+ns3 = make_ns()
+ns3["frame"]({"type": "system", "subtype": "api_retry", "retryAttempt": 1, "maxRetries": 5, "error_status": 403, "error": "Request not allowed"})
+
+# Case 4: built-in Claude Code safety check in tool_result is recorded in activity.safetyBlocks + unrecovered classifier denial fails result
+ns4 = make_ns()
+ns4["frame"]({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-s1", "name": "Bash", "input": {"command": "rm -rf /tmp/x"}}]}})
+ns4["frame"]({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu-s1", "is_error": True, "content": "Permission for this command was denied by a built-in Claude Code safety check, not by the user."}]}})
+ns4["frame"]({"type": "result", "subtype": "success", "is_error": False, "result": "", "permission_denials": [{"tool_name": "Bash", "reason": "Blocked by auto mode classifier"}]})
+
+print(json.dumps({
+    "c1_phase": ns1["state"]["activity"]["phase"],
+    "c1_init": bool(ns1["state"]["activity"]["initializedAt"]),
+    "c1_first": bool(ns1["state"]["activity"]["firstApiEventAt"]),
+    "c1_toks": ns1["state"]["activity"]["thinkingTokens"],
+    "c1_chars": ns1["state"]["activity"]["thinkingChars"],
+    "c2_failed": ns2["turn_failed"],
+    "c2_code": ns2["state"].get("errorCode"),
+    "c3_phase": ns3["state"]["activity"]["phase"],
+    "c3_fatal": ns3["state"]["activity"]["fatalApiError"]["code"],
+    "c4_blocks": len(ns4["state"]["activity"]["safetyBlocks"]),
+    "c4_failed": ns4["turn_failed"],
+    "c4_code": ns4["state"].get("errorCode"),
+    "c4_open": ns4["state"]["activity"]["activeToolCount"],
+}))
+`;
+  const res = spawnSync(pythonExecutable(), ["-c", harness], {
+    env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout.trim());
+  assert.equal(out.c1_phase, "thinking");
+  assert.equal(out.c1_init, true);
+  assert.equal(out.c1_first, true);
+  assert.equal(out.c1_toks, 420);
+  assert.equal(out.c1_chars, "checking invariants".length);
+  assert.equal(out.c2_failed, true);
+  assert.equal(out.c2_code, CLAUDE_ERROR_CODES.POLICY_REFUSAL);
+  assert.equal(out.c3_phase, "safety_blocked");
+  assert.equal(out.c3_fatal, CLAUDE_ERROR_CODES.RISK_CONTROL);
+  assert.equal(out.c4_blocks >= 1, true);
+  assert.equal(out.c4_failed, true);
+  assert.equal(out.c4_code, CLAUDE_ERROR_CODES.CLASSIFIER_BLOCKED);
+  assert.equal(out.c4_open, 0);
 });

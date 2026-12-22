@@ -28,9 +28,15 @@ export type CrossModelSubagentRecord = {
   childKey?: string;
   childSessionId?: string;
   status: string;
+  health?: string;
+  startupVerified?: boolean;
   lastAction?: string;
   resultSummary?: string;
   error?: string;
+  errorCode?: string;
+  errorDetail?: string;
+  safetyBlocked?: boolean;
+  recommendedAction?: string;
   waitingPermissions?: Array<{
     id: string;
     tool?: string;

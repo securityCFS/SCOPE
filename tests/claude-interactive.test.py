@@ -50,6 +50,17 @@ for line in sys.stdin:
             emit({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Blocked by policy"}}}})
             emit({"type": "assistant", "message": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Blocked by policy"}, "content": [{"type": "text", "text": "Cannot assist"}]}})
             emit({"type": "result", "session_id": "native-refusal", "is_error": False, "stop_reason": "refusal", "result": "Cannot assist"})
+        elif prompt == "refusal-stream-only-test":
+            emit({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "safety", "explanation": "Refused mid-stream"}}}})
+            emit({"type": "result", "session_id": "native-refusal-2", "is_error": False, "result": ""})
+        elif prompt == "thinking-telemetry-test":
+            emit({"type": "stream_event", "event": {"type": "message_start"}})
+            emit({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}})
+            emit({"type": "system", "subtype": "thinking_tokens", "tokens": 312})
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "verifying math"}}})
+            time.sleep(0.15)
+            text("done after thinking")
+            emit({"type": "result", "session_id": "native-think", "is_error": False, "result": "done after thinking"})
         elif prompt == "rate-limit-retry-test":
             emit({"type": "system", "subtype": "api_retry", "retryAttempt": 1, "maxRetries": 3, "retryInMs": 1000, "error": "429 Too Many Requests"})
             emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1796000000}})
@@ -397,5 +408,24 @@ class InteractiveTest(unittest.TestCase):
         self.worker.wait(timeout=5)
         # Detached background script sharing child's PGID MUST still be alive!
         os.kill(bg_pid, 0)
+
+    def test_stream_only_refusal_fails_turn_and_sets_safety_blocked_activity(self):
+        self.start("refusal-stream-only-test")
+        done = self.wait(lambda v: v["status"] == "failed")
+        self.assertEqual(done["errorCode"], "claude_policy_refusal")
+        self.assertEqual(done["activity"]["phase"], "safety_blocked")
+        self.assertTrue(len(done["activity"]["safetyBlocks"]) >= 1)
+        self.worker.wait(timeout=3)
+
+    def test_thinking_tokens_and_deltas_populate_live_activity_telemetry(self):
+        self.start("thinking-telemetry-test")
+        done = self.wait(lambda v: v["status"] == "completed")
+        act = done["activity"]
+        self.assertIsNotNone(act["initializedAt"])
+        self.assertIsNotNone(act["firstApiEventAt"])
+        self.assertEqual(act["thinkingTokens"], 312)
+        self.assertGreaterEqual(act["thinkingChars"], len("verifying math"))
+        self.assertEqual(act["phase"], "completed")
+        self.worker.wait(timeout=3)
 
 if __name__ == "__main__": unittest.main()

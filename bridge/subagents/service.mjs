@@ -30,6 +30,24 @@ const ACTIVE_STATUSES = new Set([
 ]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "stopped"]);
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const SAFETY_BLOCK_CODES = new Set([
+  "claude_policy_refusal",
+  "claude_risk_control",
+  "claude_account_restricted",
+  "claude_classifier_blocked",
+  "claude_auth_error",
+  "claude_billing_error",
+]);
+const FAIL_FAST_ERROR_CODES = new Set([
+  ...SAFETY_BLOCK_CODES,
+  "claude_rate_limit",
+]);
+const DEFAULT_CLAUDE_VERIFY_STARTUP_SEC = 10;
+const DEFAULT_STARTUP_VERIFY_POLL_MS = 800;
+const DEFAULT_INIT_TIMEOUT_MS = 45_000;
+const DEFAULT_FIRST_FRAME_TIMEOUT_MS = 90_000;
+const DEFAULT_API_STALL_TIMEOUT_MS = 150_000;
+const DEFAULT_WAIT_POLL_MS = 1_500;
 
 export function isSubagentWorktreePath(cwd = "") {
   const norm = String(cwd || "").replace(/\\/g, "/");
@@ -272,14 +290,60 @@ export function normalizeDialogueMessagesToSteps(messages, fallbackPrompt = "") 
   return steps;
 }
 
-function normalizeStatus(raw) {
+function normalizeStatus(raw, { allowTransientUnknown = false } = {}) {
   const s = String(raw || "").trim().toLowerCase();
   if (["launching", "running", "working", "stopping", "finishing"].includes(s)) return "working";
   if (s === "waiting_permission" || s === "needs_permission" || s === "attention") return "waiting_permission";
   if (s === "completed" || s === "idle") return "completed";
   if (s === "stopped" || s === "offline") return "stopped";
-  if (s === "failed" || s === "error") return "failed";
+  if (s === "failed" || s === "error" || s === "not_found") return "failed";
+  if (s === "unknown") return allowTransientUnknown ? "working" : "failed";
   return "working";
+}
+
+function recommendedActionFor(rec) {
+  if (!rec) return "none";
+  if (rec.status === "completed") return "none";
+  if (rec.status === "waiting_permission") return "approve_permission";
+  if (rec.safetyBlocked || rec.health === "safety_blocked") {
+    if (rec.errorCode === "claude_auth_error") return "check_claude_auth_or_switch_provider";
+    if (rec.errorCode === "claude_risk_control" || rec.errorCode === "claude_account_restricted") {
+      return "do_not_retry_claude_switch_provider";
+    }
+    return "rephrase_or_switch_provider";
+  }
+  if (rec.health === "stalled") return "retry_narrower_or_switch_provider";
+  if (rec.status === "failed") return "inspect_error_and_fallback";
+  if (rec.status === "stopped") return "none";
+  return "wait_more";
+}
+
+function summarizeActivity(rec, now = Date.now()) {
+  const act = rec.activity && typeof rec.activity === "object" ? rec.activity : null;
+  const elapsedSec = rec.createdAt ? Math.max(0, Math.round((now - rec.createdAt) / 1000)) : 0;
+  const lastBeat = Math.max(
+    Number(act?.lastProgressAt) || 0,
+    Number(act?.lastEventAt) || 0,
+    Number(rec.lastProgressAt) || 0,
+  );
+  const silentSec = lastBeat > 0
+    ? Math.max(0, Math.round((now - lastBeat) / 1000))
+    : elapsedSec;
+  return {
+    phase: String(act?.phase || rec.health || rec.status || "working"),
+    initialized: Boolean(act?.initializedAt),
+    frameCount: Number(act?.frameCount) || 0,
+    thinkingTokens: Number(act?.thinkingTokens) || 0,
+    thinkingChars: Number(act?.thinkingChars) || 0,
+    textChars: Number(act?.textChars) || 0,
+    toolCalls: Number(act?.toolCalls) || 0,
+    activeToolCount: Number(act?.activeToolCount) || 0,
+    apiRetryCount: Number(act?.apiRetryCount) || 0,
+    safetyBlockCount: Array.isArray(act?.safetyBlocks) ? act.safetyBlocks.length : (rec.safetyBlocks?.length || 0),
+    elapsedSec,
+    silentSec,
+    lastProgressAt: lastBeat || null,
+  };
 }
 
 function buildSubagentPrompt({ prompt, role, isolation, parentProvider, parentCwd, worktreePath, branch }) {
@@ -315,6 +379,12 @@ export class CrossModelSubagentService {
     maxDepth = MAX_SUBAGENT_DEPTH,
     maxConcurrentPerParent = MAX_CONCURRENT_PER_PARENT,
     hostStateRoot = path.join(os.homedir(), ".local", "state", "scope"),
+    claudeVerifyStartupSec = DEFAULT_CLAUDE_VERIFY_STARTUP_SEC,
+    startupVerifyPollMs = DEFAULT_STARTUP_VERIFY_POLL_MS,
+    initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
+    firstFrameTimeoutMs = DEFAULT_FIRST_FRAME_TIMEOUT_MS,
+    apiStallTimeoutMs = DEFAULT_API_STALL_TIMEOUT_MS,
+    waitPollMs = DEFAULT_WAIT_POLL_MS,
   }) {
     this.stateDirectory = stateDirectory;
     this.hostStateRoot = hostStateRoot;
@@ -335,6 +405,12 @@ export class CrossModelSubagentService {
     this.notifyClients = notifyClients;
     this.maxDepth = maxDepth;
     this.maxConcurrentPerParent = maxConcurrentPerParent;
+    this.claudeVerifyStartupSec = claudeVerifyStartupSec;
+    this.startupVerifyPollMs = startupVerifyPollMs;
+    this.initTimeoutMs = initTimeoutMs;
+    this.firstFrameTimeoutMs = firstFrameTimeoutMs;
+    this.apiStallTimeoutMs = apiStallTimeoutMs;
+    this.waitPollMs = waitPollMs;
     this.records = new Map();
     this.writes = Promise.resolve();
     this.authToken = "";
@@ -731,9 +807,18 @@ export class CrossModelSubagentService {
       childKey: "",
       childSessionId: "",
       status: "working",
+      health: "starting",
+      startupVerified: false,
       lastAction: "正在启动子代理…",
       resultSummary: "",
       error: "",
+      errorCode: "",
+      errorDetail: "",
+      safetyBlocked: false,
+      safetyBlocks: [],
+      activity: null,
+      lastProgressAt: null,
+      cancelledAt: null,
       waitingPermissions: [],
       depth: nextDepth,
       createdAt,
@@ -755,7 +840,7 @@ export class CrossModelSubagentService {
       });
       record.childKey = spawned.key || "";
       record.childSessionId = spawned.sessionId || "";
-      record.status = normalizeStatus(spawned.status || "running");
+      record.status = normalizeStatus(spawned.status || "running", { allowTransientUnknown: true });
       record.updatedAt = Date.now();
     } catch (error) {
       if (worktreeInfo) {
@@ -769,16 +854,100 @@ export class CrossModelSubagentService {
     if (record.childSessionId) {
       await this.#writeHostMarker(record);
     }
+
+    // Active startup verification (especially for Claude safety-block / 403 / refusal / init-crash fail-fast):
+    // Exits immediately (0ms) if the session already produced progress/events or settled;
+    // otherwise polls briefly up to verifyStartupSec to prove Claude actually began executing.
+    const requestedVerifySec =
+      input.verifyStartupSec !== undefined
+        ? Number(input.verifyStartupSec)
+        : provider === "claude"
+          ? this.claudeVerifyStartupSec
+          : 0;
+    const verifySec = Number.isFinite(requestedVerifySec)
+      ? Math.max(0, Math.min(30, requestedVerifySec))
+      : 0;
+    if (
+      verifySec > 0 &&
+      (provider === "claude" || provider === "antigravity") &&
+      typeof this.cliConversations?.read === "function" &&
+      ACTIVE_STATUSES.has(record.status)
+    ) {
+      await this.#verifyStartupExecution(record, verifySec * 1000);
+    } else if (TERMINAL_STATUSES.has(record.status) || record.status === "waiting_permission") {
+      await this.reconcileRecord(record).catch(() => {});
+    }
+
     this.notifyClients?.();
     return this.#publicView(record);
   }
 
-  async reconcileRecord(rec) {
+  async #stopHungChild(rec, { errorCode, error, errorDetail = "", health = "stalled", safetyBlocked = false } = {}) {
+    if (rec.provider === "claude" || rec.provider === "antigravity") {
+      try {
+        await this.cliConversations?.control?.({ key: rec.childKey, action: "stop" });
+      } catch {
+        /* child may already have exited */
+      }
+    } else if (rec.provider === "codex" && rec.childSessionId) {
+      try {
+        await this.appServerManager?.interruptTurn?.(rec.host, rec.childSessionId);
+      } catch {
+        /* already stopped */
+      }
+    }
+    const now = Date.now();
+    rec.status = "failed";
+    rec.health = health;
+    rec.safetyBlocked = Boolean(safetyBlocked);
+    rec.errorCode = errorCode || rec.errorCode || "subagent_silent_stall";
+    rec.error = clip(error || "子代理执行受阻，已自动中止以防父会话无限等待", 2000);
+    if (errorDetail) rec.errorDetail = clip(errorDetail, 4000);
+    rec.lastAction = safetyBlocked ? "触发安全/风控拦截（已中止）" : "执行卡死（已自动中止）";
+    rec.cancelledAt = now;
+    rec.completedAt = rec.completedAt || now;
+    rec.updatedAt = now;
+    await this.save();
+    this.notifyClients?.();
+  }
+
+  async #verifyStartupExecution(rec, maxWaitMs) {
+    const deadline = Date.now() + maxWaitMs;
+    while (true) {
+      await this.reconcileRecord(rec).catch(() => {});
+      if (
+        rec.startupVerified ||
+        rec.safetyBlocked ||
+        rec.health === "safety_blocked" ||
+        rec.health === "stalled" ||
+        TERMINAL_STATUSES.has(rec.status) ||
+        rec.status === "waiting_permission"
+      ) {
+        if ((rec.safetyBlocked || rec.health === "safety_blocked") && ACTIVE_STATUSES.has(rec.status)) {
+          await this.#stopHungChild(rec, {
+            errorCode: rec.errorCode || "claude_policy_refusal",
+            error: rec.error || "Claude 启动阶段触发安全/风控拦截，已自动中止",
+            errorDetail: rec.errorDetail || "",
+            health: "safety_blocked",
+            safetyBlocked: true,
+          });
+        }
+        return;
+      }
+      if (Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(this.startupVerifyPollMs, Math.max(50, deadline - Date.now()))));
+    }
+  }
+
+  async reconcileRecord(rec, { stallTimeoutMs = null, autoCancelBlocked = false } = {}) {
     if (!rec) return null;
     const prevStatus = rec.status;
     const prevSid = rec.childSessionId;
     const prevAction = rec.lastAction;
     const prevSummary = rec.resultSummary;
+    const prevHealth = rec.health;
+    const prevErrorCode = rec.errorCode;
+    const now = Date.now();
 
     if (rec.provider === "claude" || rec.provider === "antigravity") {
       let cli = rec.childKey ? this.cliConversations?.sessions?.get(rec.childKey) : null;
@@ -795,7 +964,11 @@ export class CrossModelSubagentService {
         }
       }
       if (cli) {
-        if (ACTIVE_STATUSES.has(cli.status) && typeof this.cliConversations?.read === "function") {
+        if (
+          (ACTIVE_STATUSES.has(cli.status) || cli.status === "unknown") &&
+          !rec.cancelledAt &&
+          typeof this.cliConversations?.read === "function"
+        ) {
           try {
             await this.cliConversations.read(cli.key);
           } catch {
@@ -805,36 +978,213 @@ export class CrossModelSubagentService {
         if (cli.sessionId && !rec.childSessionId) {
           rec.childSessionId = cli.sessionId;
         }
-        rec.status = normalizeStatus(cli.status);
+        const lastTurn = Array.isArray(cli.turns) ? cli.turns.at(-1) : null;
+        const events = Array.isArray(lastTurn?.events) ? lastTurn.events : [];
+        const act = (cli.activity && typeof cli.activity === "object")
+          ? cli.activity
+          : (lastTurn?.activity && typeof lastTurn.activity === "object" ? lastTurn.activity : null);
+        if (act) rec.activity = act;
+
+        const rawError = String(lastTurn?.error || cli.error || "").trim();
+        const rawErrorCode = String(lastTurn?.errorCode || cli.errorCode || "").trim();
+        const rawErrorDetail = String(lastTurn?.errorDetail || cli.errorDetail || "").trim();
+        const transientBootUnknown =
+          cli.status === "unknown" &&
+          now - (rec.createdAt || now) < 15_000 &&
+          /等待启动回执/.test(rawError);
+
+        // Preserve user/watchdog stop state even while remote CLI is still draining ("stopping")
+        if (rec.cancelledAt) {
+          if (rec.status !== "failed") rec.status = "stopped";
+          if (!rec.health || ACTIVE_STATUSES.has(rec.health)) rec.health = rec.status === "failed" ? (rec.safetyBlocked ? "safety_blocked" : "stalled") : "stopped";
+        } else {
+          rec.status = normalizeStatus(cli.status, { allowTransientUnknown: transientBootUnknown });
+        }
+
         rec.waitingPermissions = Array.isArray(cli.permissions) ? cli.permissions : [];
         if (rec.waitingPermissions.length > 0 && rec.status === "working") {
           rec.status = "waiting_permission";
         }
-        const lastTurn = Array.isArray(cli.turns) ? cli.turns.at(-1) : null;
-        if (lastTurn) {
-          const lastEv = Array.isArray(lastTurn.events) ? lastTurn.events.at(-1) : null;
-          if (rec.status === "working") {
+
+        if (rawErrorCode) rec.errorCode = rawErrorCode;
+        if (rawErrorDetail) rec.errorDetail = clip(rawErrorDetail, 4000);
+        if (rawError) rec.error = clip(rawError, 2000);
+        if (Array.isArray(act?.safetyBlocks) && act.safetyBlocks.length > 0) {
+          rec.safetyBlocks = act.safetyBlocks.slice(-5);
+        }
+
+        // Track meaningful progress signals for startup verification & stall detection
+        const lastEv = events.at(-1) || null;
+        const lastEvAt = Number(lastEv?.at) || 0;
+        const hasVisibleContent = Boolean(
+          events.some((ev) => ev && !["user", "system_notice"].includes(ev.kind)) ||
+          lastTurn?.partial ||
+          lastTurn?.text ||
+          act?.firstApiEventAt ||
+          act?.lastProgressAt ||
+          (Number(act?.thinkingTokens) || 0) > 0 ||
+          (Number(act?.thinkingChars) || 0) > 0 ||
+          (Number(act?.toolCalls) || 0) > 0,
+        );
+        if (
+          (hasVisibleContent && !act?.fatalApiError) ||
+          rec.status === "completed" ||
+          rec.status === "waiting_permission"
+        ) {
+          rec.startupVerified = true;
+        }
+        const latestProgressTs = Math.max(
+          Number(act?.lastProgressAt) || 0,
+          Number(act?.lastEventAt) || 0,
+          lastEvAt,
+          Number(rec.lastProgressAt) || 0,
+        );
+        if (latestProgressTs > 0) {
+          rec.lastProgressAt = latestProgressTs;
+        }
+
+        // Check mid-turn fatal API / safety blocks (e.g., 403/401/refusal/account_restricted in api_retry or stream_event)
+        const fatalApi = act?.fatalApiError && typeof act.fatalApiError === "object" ? act.fatalApiError : null;
+        const safetyNotice = [...events]
+          .reverse()
+          .find((ev) => ev?.kind === "system_notice" && ["safety_block", "rate_limit", "api_retry", "stream_error"].includes(ev.subtype));
+        const effectiveErrorCode = String(fatalApi?.code || rec.errorCode || "").trim();
+        const isSafetyBlocked = Boolean(
+          SAFETY_BLOCK_CODES.has(effectiveErrorCode) ||
+          (fatalApi && FAIL_FAST_ERROR_CODES.has(fatalApi.code)) ||
+          (act?.phase === "safety_blocked"),
+        );
+        if (isSafetyBlocked) {
+          rec.safetyBlocked = true;
+          if (effectiveErrorCode) rec.errorCode = effectiveErrorCode;
+          if (fatalApi?.summary && !rec.error) rec.error = clip(fatalApi.summary, 2000);
+          if (fatalApi?.detail && !rec.errorDetail) rec.errorDetail = clip(fatalApi.detail, 4000);
+        }
+
+        // Determine live health & lastAction
+        if (rec.status === "failed" && cli.status === "unknown" && !rec.errorCode) {
+          rec.errorCode = "subagent_process_lost";
+          rec.error = rawError || "远端 Claude 子代理进程已退出或失联，未返回结果";
+          rec.health = "stalled";
+          rec.lastAction = "进程失联";
+          rec.completedAt = rec.completedAt || now;
+        } else if (rec.status === "working") {
+          const phase = String(act?.phase || "").trim();
+          const activeToolCount = Number(act?.activeToolCount) || 0;
+          const runningOpenTool = activeToolCount > 0 || phase === "tool_use" || (lastEv?.kind === "tool" && !act);
+          const hasBgTask = events.some((ev) => ev?.kind === "system_notice" && ev.subtype === "bg_task");
+
+          if (fatalApi && FAIL_FAST_ERROR_CODES.has(fatalApi.code)) {
+            rec.health = "safety_blocked";
+            rec.safetyBlocked = true;
+            rec.errorCode = fatalApi.code;
+            rec.error = clip(fatalApi.summary || "Claude 触发安全或风控拦截", 2000);
+            rec.errorDetail = clip(fatalApi.detail || rec.errorDetail || "", 4000);
+            rec.lastAction = `触发拦截：${rec.error.slice(0, 90)}`;
+          } else if (phase === "retrying" || safetyNotice?.subtype === "api_retry") {
+            const retries = Number(act?.apiRetryCount) || 1;
+            rec.health = "retrying";
+            rec.lastAction = clip(
+              `接口重试中 (${retries}) · ${act?.lastApiRetryError || safetyNotice?.text || ""}`,
+              110,
+            );
+          } else if (phase === "thinking") {
+            rec.health = "thinking";
+            const tTok = Number(act?.thinkingTokens) || 0;
+            rec.lastAction = tTok > 0 ? `深度思考中 (${tTok} tokens)…` : "深度思考中…";
+          } else if (runningOpenTool || hasBgTask) {
+            rec.health = "running_tool";
             if (lastEv?.kind === "tool") {
               rec.lastAction = `${lastEv.name || "tool"} · ${summarizeInput(lastEv.input) || "执行中"}`.slice(0, 120);
-            } else if (lastEv?.kind === "thinking") {
-              rec.lastAction = "思考中…";
-            } else if (lastTurn.partial) {
-              rec.lastAction = clip(lastTurn.partial.split(/\r?\n/).at(-1) || "输出中…", 100);
+            } else {
+              rec.lastAction = hasBgTask ? "后台任务执行中…" : "工具执行中…";
             }
-          } else if (rec.status === "waiting_permission") {
-            rec.lastAction = `等待审批 (${rec.waitingPermissions.length})`;
-          } else if (rec.status === "completed") {
-            rec.lastAction = "已完成";
-            rec.completedAt = rec.completedAt || lastTurn.completedAt || Date.now();
-          } else if (rec.status === "failed" || rec.status === "stopped") {
-            rec.lastAction = rec.status === "stopped" ? "已停止" : "执行失败";
-            rec.completedAt = rec.completedAt || lastTurn.completedAt || Date.now();
+          } else if (lastTurn?.partial || phase === "streaming") {
+            rec.health = "streaming";
+            rec.lastAction = clip((lastTurn?.partial || "").split(/\r?\n/).at(-1) || "输出中…", 100);
+          } else if (lastEv?.kind === "thinking") {
+            rec.health = "thinking";
+            rec.lastAction = "思考中…";
+          } else if (act && !act.initializedAt) {
+            rec.health = "starting";
+            rec.lastAction = "正在初始化 CLI…";
+          } else if (act?.initializedAt && !act?.firstApiEventAt) {
+            rec.health = "starting";
+            rec.lastAction = "已初始化，等待首帧模型响应…";
+          } else {
+            rec.health = rec.startupVerified ? "healthy" : "starting";
+            if (act?.phase === "waiting_api") {
+              rec.lastAction = "等待模型下一轮响应…";
+            }
           }
-          if (lastTurn.text) rec.resultSummary = clip(lastTurn.text, MAX_SUMMARY_CHARS);
-          else if (lastTurn.partial) rec.resultSummary = clip(lastTurn.partial, MAX_SUMMARY_CHARS);
-          if (lastTurn.error) rec.error = clip(lastTurn.error, 2000);
+
+          // Active stall watchdog (NEVER aborts while running an open tool or background bash task!)
+          if (!runningOpenTool && !hasBgTask && rec.health !== "safety_blocked") {
+            const elapsedMs = now - (rec.createdAt || now);
+            const effectiveFirstFrameMs = stallTimeoutMs ? Math.min(this.firstFrameTimeoutMs, stallTimeoutMs) : this.firstFrameTimeoutMs;
+            const effectiveApiStallMs = stallTimeoutMs || this.apiStallTimeoutMs;
+            const lastBeatMs = Math.max(
+              Number(act?.lastProgressAt) || 0,
+              Number(act?.lastEventAt) || 0,
+              lastEvAt,
+              Number(rec.lastProgressAt) || 0,
+            );
+            const silentMs = lastBeatMs > 0 ? now - lastBeatMs : elapsedMs;
+
+            if (
+              ((act && !act.initializedAt) || (!act && !rec.startupVerified && (rec.provider === "claude" || cli.status === "launching"))) &&
+              elapsedMs >= this.initTimeoutMs
+            ) {
+              rec.health = "stalled";
+              rec.errorCode = "subagent_init_timeout";
+              rec.error = `子代理启动超时（${Math.round(elapsedMs / 1000)}s 仍未完成 CLI 初始化），可能被拦截或环境异常`;
+              rec.lastAction = `启动超时 (${Math.round(elapsedMs / 1000)}s)`;
+            } else if (!rec.startupVerified && elapsedMs >= effectiveFirstFrameMs && silentMs >= effectiveFirstFrameMs) {
+              rec.health = "stalled";
+              rec.errorCode = "subagent_silent_stall";
+              rec.error = `子代理在 ${Math.round(elapsedMs / 1000)}s 内未收到任何模型响应帧（可能遭遇静默拦截或接口挂起）`;
+              rec.lastAction = `无响应卡死 (${Math.round(silentMs / 1000)}s)`;
+            } else if (act && rec.startupVerified && silentMs >= effectiveApiStallMs) {
+              rec.health = "stalled";
+              rec.errorCode = "subagent_silent_stall";
+              rec.error = `子代理已连续 ${Math.round(silentMs / 1000)}s 无任何流式事件或工具输出（静默挂起）`;
+              rec.lastAction = `静默挂起 (${Math.round(silentMs / 1000)}s)`;
+            }
+          }
+        } else if (rec.status === "waiting_permission") {
+          rec.health = "waiting_permission";
+          rec.lastAction = `等待审批 (${rec.waitingPermissions.length})`;
+        } else if (rec.status === "completed") {
+          rec.health = "completed";
+          rec.lastAction = "已完成";
+          rec.completedAt = rec.completedAt || lastTurn?.completedAt || now;
+        } else if (rec.status === "failed" || rec.status === "stopped") {
+          rec.health = rec.status === "stopped"
+            ? "stopped"
+            : rec.safetyBlocked
+              ? "safety_blocked"
+              : "failed";
+          rec.lastAction = rec.status === "stopped"
+            ? "已停止"
+            : rec.safetyBlocked
+              ? "触发安全/风控拦截"
+              : "执行失败";
+          rec.completedAt = rec.completedAt || lastTurn?.completedAt || now;
         }
-        rec.updatedAt = Math.max(rec.updatedAt || 0, cli.updatedAt || Date.now());
+
+        if (lastTurn?.text) rec.resultSummary = clip(lastTurn.text, MAX_SUMMARY_CHARS);
+        else if (lastTurn?.partial) rec.resultSummary = clip(lastTurn.partial, MAX_SUMMARY_CHARS);
+        rec.updatedAt = Math.max(rec.updatedAt || 0, cli.updatedAt || now);
+
+        if (autoCancelBlocked && ACTIVE_STATUSES.has(rec.status) && (rec.health === "safety_blocked" || rec.health === "stalled")) {
+          await this.#stopHungChild(rec, {
+            errorCode: rec.errorCode,
+            error: rec.error,
+            errorDetail: rec.errorDetail,
+            health: rec.health,
+            safetyBlocked: rec.health === "safety_blocked",
+          });
+        }
       } else if (rec.childSessionId && this.readSession) {
         try {
           const read = await this.readSession({
@@ -845,6 +1195,7 @@ export class CrossModelSubagentService {
           });
           if (read) {
             rec.status = normalizeStatus(read.status || "completed");
+            rec.health = rec.status;
             if (read.lastAssistantText || read.summary) {
               rec.resultSummary = clip(read.lastAssistantText || read.summary, MAX_SUMMARY_CHARS);
             }
@@ -883,9 +1234,13 @@ export class CrossModelSubagentService {
       rec.waitingPermissions = pendingReqs;
       if (pendingReqs.length > 0) {
         rec.status = "waiting_permission";
+        rec.health = "waiting_permission";
+        rec.startupVerified = true;
         rec.lastAction = `等待审批 (${pendingReqs.length})`;
       } else if (managed) {
         rec.status = normalizeStatus(managed.status);
+        rec.startupVerified = true;
+        rec.health = rec.status === "working" ? "healthy" : rec.status;
         if (rec.status === "working") {
           rec.lastAction = clip(agent?.suggestedSummary?.progress || "Codex 执行中…", 100);
         } else {
@@ -894,8 +1249,11 @@ export class CrossModelSubagentService {
         }
       } else if (agent) {
         rec.status = normalizeStatus(agent.status);
+        rec.startupVerified = true;
+        rec.health = rec.status === "working" ? "healthy" : rec.status;
       } else if (!TERMINAL_STATUSES.has(rec.status) && Date.now() - rec.createdAt > 15_000) {
         rec.status = "completed";
+        rec.health = "completed";
         rec.completedAt = rec.completedAt || Date.now();
       }
       if (agent?.rollout?.lastAssistant) {
@@ -945,7 +1303,9 @@ export class CrossModelSubagentService {
       rec.status !== prevStatus ||
       rec.childSessionId !== prevSid ||
       rec.lastAction !== prevAction ||
-      rec.resultSummary !== prevSummary
+      rec.resultSummary !== prevSummary ||
+      rec.health !== prevHealth ||
+      rec.errorCode !== prevErrorCode
     ) {
       await this.save();
     }
@@ -965,6 +1325,7 @@ export class CrossModelSubagentService {
   }
 
   #publicView(rec) {
+    const activity = summarizeActivity(rec);
     return {
       id: rec.id,
       host: rec.host,
@@ -986,9 +1347,17 @@ export class CrossModelSubagentService {
       childKey: rec.childKey,
       childSessionId: rec.childSessionId,
       status: rec.status,
+      health: rec.health || rec.status,
+      startupVerified: Boolean(rec.startupVerified),
       lastAction: rec.lastAction,
       resultSummary: rec.resultSummary,
       error: rec.error,
+      errorCode: rec.errorCode || "",
+      errorDetail: rec.errorDetail || "",
+      safetyBlocked: Boolean(rec.safetyBlocked),
+      safetyBlocks: Array.isArray(rec.safetyBlocks) ? rec.safetyBlocks : [],
+      activity,
+      recommendedAction: recommendedActionFor(rec),
       waitingPermissions: rec.waitingPermissions || [],
       depth: rec.depth,
       createdAt: rec.createdAt,
@@ -1178,7 +1547,13 @@ export class CrossModelSubagentService {
     };
   }
 
-  async wait({ subagentIds = [], waitMode = "all", timeoutSec = 180 } = {}) {
+  async wait({
+    subagentIds = [],
+    waitMode = "all",
+    timeoutSec = 90,
+    stallTimeoutSec = null,
+    autoCancelStalled = true,
+  } = {}) {
     const ids = (Array.isArray(subagentIds) ? subagentIds : [subagentIds])
       .map((s) => String(s || "").trim())
       .filter(Boolean);
@@ -1186,14 +1561,25 @@ export class CrossModelSubagentService {
     for (const id of ids) {
       if (!this.records.has(id)) throw Object.assign(new Error(`未找到子代理：${id}`), { statusCode: 404 });
     }
-    const clampedTimeoutMs = Math.max(2_000, Math.min(600_000, (Number(timeoutSec) || 180) * 1000));
+    const clampedTimeoutMs = Math.max(500, Math.min(600_000, (Number(timeoutSec) || 90) * 1000));
+    const stallTimeoutMs =
+      stallTimeoutSec !== null && stallTimeoutSec !== undefined && Number.isFinite(Number(stallTimeoutSec)) && Number(stallTimeoutSec) > 0
+        ? Math.max(1_000, Math.min(600_000, Number(stallTimeoutSec) * 1000))
+        : null;
+    const autoCancelBlocked = autoCancelStalled !== false;
     const deadline = Date.now() + clampedTimeoutMs;
     const isSettled = (rec) =>
-      TERMINAL_STATUSES.has(rec.status) || rec.status === "waiting_permission";
+      TERMINAL_STATUSES.has(rec.status) ||
+      rec.status === "waiting_permission" ||
+      rec.health === "safety_blocked" ||
+      rec.health === "stalled" ||
+      Boolean(rec.safetyBlocked);
 
     while (true) {
       const items = await Promise.all(
-        ids.map((id) => this.reconcileRecord(this.records.get(id))),
+        ids.map((id) =>
+          this.reconcileRecord(this.records.get(id), { stallTimeoutMs, autoCancelBlocked }),
+        ),
       );
       const done =
         waitMode === "any"
@@ -1233,6 +1619,7 @@ export class CrossModelSubagentService {
                 }
               : {}),
           }));
+          const activity = summarizeActivity(rec);
           results.push({
             subagentId: rec.id,
             childSessionId: rec.childSessionId || "",
@@ -1240,12 +1627,23 @@ export class CrossModelSubagentService {
             role: rec.role,
             model: rec.model,
             status: rec.status,
+            health: rec.health || rec.status,
+            startupVerified: Boolean(rec.startupVerified),
             isolation: rec.isolation,
             branch: rec.branch,
+            lastAction: rec.lastAction || "",
             waitingPermissionsCount: (rec.waitingPermissions || []).length,
             ...(pendingSummary.length ? { waitingPermissions: pendingSummary } : {}),
             summary: rec.resultSummary || (rec.error ? `错误：${rec.error}` : rec.lastAction || ""),
             error: rec.error || "",
+            ...(rec.errorCode ? { errorCode: rec.errorCode } : {}),
+            ...(rec.errorDetail ? { errorDetail: clip(rec.errorDetail, 1200) } : {}),
+            safetyBlocked: Boolean(rec.safetyBlocked),
+            ...(Array.isArray(rec.safetyBlocks) && rec.safetyBlocks.length
+              ? { safetyBlocks: rec.safetyBlocks }
+              : {}),
+            activity,
+            recommendedAction: recommendedActionFor(rec),
             ...(diffStat ? { diffStat } : {}),
           });
         }
@@ -1255,7 +1653,7 @@ export class CrossModelSubagentService {
           results,
         };
       }
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(this.waitPollMs, Math.max(50, deadline - Date.now()))));
     }
   }
 
@@ -1277,9 +1675,18 @@ export class CrossModelSubagentService {
       effort: rec.effort,
       agyProfile: rec.agyProfile,
     });
+    const now = Date.now();
     rec.status = "working";
+    rec.health = "healthy";
+    rec.cancelledAt = null;
+    rec.completedAt = null;
+    rec.error = "";
+    rec.errorCode = "";
+    rec.errorDetail = "";
+    rec.safetyBlocked = false;
+    rec.lastProgressAt = now;
     rec.lastAction = deliveryMode === "steer" ? "已发送引导消息…" : "已追加任务…";
-    rec.updatedAt = Date.now();
+    rec.updatedAt = now;
     await this.save();
     this.notifyClients?.();
     return { ok: true, subagentId: rec.id, deliveryMode: res.deliveryMode || deliveryMode, status: rec.status };
@@ -1521,9 +1928,11 @@ export class CrossModelSubagentService {
         }
       }
       rec.status = "stopped";
+      rec.health = "stopped";
       rec.lastAction = "已停止";
-      rec.completedAt = Date.now();
-      rec.updatedAt = rec.completedAt;
+      rec.cancelledAt = Date.now();
+      rec.completedAt = rec.cancelledAt;
+      rec.updatedAt = rec.cancelledAt;
       await this.save();
     }
     const cleaned = cleanupWorktree ? await this.#cleanupWorktree(rec) : { cleaned: false };

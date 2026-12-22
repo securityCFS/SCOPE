@@ -803,3 +803,222 @@ test("syncSubagentInstructions idempotently writes and removes provider-specific
   assert.ok(!claudeCleaned.includes(SCOPE_SUBAGENT_PROMPT_BEGIN));
   assert.ok(!claudeCleaned.includes(SCOPE_SUBAGENT_PROMPT_END));
 });
+
+test("Claude subagent startup verification catches immediate safety blocks, wait() auto-cancels silent stalls without killing active tools/thinking, and MCP wait caps timeout <= 120s", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-claude-guard-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+
+  const cliSessions = new Map();
+  const controls = [];
+  let seq = 0;
+
+  const service = await new CrossModelSubagentService({
+    stateDirectory: stateDir,
+    hostStateRoot: path.join(stateDir, "host-state"),
+    claudeVerifyStartupSec: 2,
+    startupVerifyPollMs: 25,
+    initTimeoutMs: 200,
+    firstFrameTimeoutMs: 250,
+    apiStallTimeoutMs: 300,
+    waitPollMs: 30,
+    runHostCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    runSshCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    getSnapshot: () => ({ hosts: [{ alias: "@local", reachable: true, agents: [] }] }),
+    cliConversations: {
+      sessions: cliSessions,
+      read: async (key) => {
+        const s = cliSessions.get(key);
+        if (s?.onRead) s.onRead(s);
+      },
+      control: async (body) => {
+        controls.push(body);
+        const s = cliSessions.get(body.key);
+        if (s && body.action === "stop") s.status = "stopping";
+      },
+    },
+    sessionCatalog: { dialogue: async () => ({ messages: [] }) },
+    appServerManager: { sessionRecords: () => [] },
+    spawnSession: async (opts) => {
+      seq += 1;
+      const key = `cli:guard-${seq}`;
+      const sid = `sid-guard-${seq}`;
+      const scenario = opts.prompt.includes("SCENARIO_SAFETY_403")
+        ? "safety403"
+        : opts.prompt.includes("SCENARIO_SILENT_STALL")
+          ? "silent_stall"
+          : opts.prompt.includes("SCENARIO_ACTIVE_BASH")
+            ? "active_bash"
+            : "healthy_thinking";
+      const now = Date.now();
+      let polls = 0;
+      const sess = {
+        key,
+        host: opts.host,
+        provider: opts.provider,
+        sessionId: sid,
+        status: "running",
+        permissions: [],
+        activity: {
+          startedAt: now,
+          initializedAt: now,
+          firstApiEventAt: null,
+          lastEventAt: now,
+          lastProgressAt: null,
+          phase: "waiting_api",
+          frameCount: 1,
+          thinkingTokens: 0,
+          thinkingChars: 0,
+          textChars: 0,
+          toolCalls: 0,
+          activeToolCount: 0,
+          apiRetryCount: 0,
+          lastApiRetryError: "",
+          fatalApiError: null,
+          safetyBlocks: [],
+        },
+        turns: [{ id: `t-${seq}`, prompt: opts.prompt, status: "running", events: [], partial: "", text: "", createdAt: now }],
+        updatedAt: now,
+        onRead(self) {
+          polls += 1;
+          const t = Date.now();
+          if (scenario === "safety403" && polls >= 2) {
+            self.activity.phase = "safety_blocked";
+            self.activity.fatalApiError = {
+              code: "claude_risk_control",
+              summary: "触发 Claude 风控或访问拦截 (HTTP 403)",
+              detail: "API Error: 403 Request not allowed",
+              at: t,
+            };
+            self.activity.safetyBlocks = [{ at: t, code: "claude_risk_control", tool: "", message: "HTTP 403 Request not allowed" }];
+          } else if (scenario === "healthy_thinking" && polls >= 2) {
+            self.activity.phase = "thinking";
+            self.activity.firstApiEventAt = self.activity.firstApiEventAt || t;
+            self.activity.lastEventAt = t;
+            self.activity.lastProgressAt = t;
+            self.activity.thinkingTokens += 150;
+          } else if (scenario === "active_bash") {
+            self.activity.phase = "tool_use";
+            self.activity.firstApiEventAt = self.activity.firstApiEventAt || now - 5000;
+            self.activity.lastEventAt = now - 5000;
+            self.activity.lastProgressAt = now - 5000;
+            self.activity.toolCalls = 1;
+            self.activity.activeToolCount = 1;
+            self.turns[0].events = [{ kind: "tool", name: "Bash", input: { command: "pytest -q" }, at: now - 5000 }];
+          }
+        },
+      };
+      cliSessions.set(key, sess);
+      return { key, sessionId: sid, host: opts.host, provider: opts.provider, cwd: opts.cwd, status: "running" };
+    },
+    sendSession: async () => ({ ok: true, deliveryMode: "queue" }),
+    readSession: async () => null,
+  }).load();
+
+  // 1. Immediate Claude safety/403 block is caught during spawn() startup verification and auto-stopped
+  const blocked = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-guard-parent",
+    parentCwd: "/home/dev/repo",
+    provider: "claude",
+    role: "Blocked Auditor",
+    prompt: "SCENARIO_SAFETY_403 audit",
+    isolation: "readonly",
+  });
+  assert.equal(blocked.status, "failed");
+  assert.equal(blocked.health, "safety_blocked");
+  assert.equal(blocked.safetyBlocked, true);
+  assert.equal(blocked.errorCode, "claude_risk_control");
+  assert.equal(blocked.recommendedAction, "do_not_retry_claude_switch_provider");
+  assert.ok(controls.some((c) => c.key === blocked.childKey && c.action === "stop"));
+
+  // Even if reconciled again while CLI is still draining "stopping", cancelled/failed status never regresses to "working"
+  const afterDrain = await service.get(blocked.id);
+  assert.equal(afterDrain.status, "failed");
+  assert.equal(afterDrain.health, "safety_blocked");
+
+  // 2. Healthy Claude thinking verifies startup rapidly with thinkingTokens telemetry
+  const thinking = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-guard-parent",
+    parentCwd: "/home/dev/repo",
+    provider: "claude",
+    role: "Deep Thinker",
+    prompt: "SCENARIO_HEALTHY thinking",
+    isolation: "readonly",
+  });
+  assert.equal(thinking.status, "working");
+  assert.equal(thinking.startupVerified, true);
+  assert.equal(thinking.health, "thinking");
+  assert.match(thinking.lastAction, /深度思考中/);
+  await service.cancel(thinking.id);
+  // Cancel race regression check: trailing "stopping" state never flips cancelled record back to "working"
+  const afterCancel = await service.get(thinking.id);
+  assert.equal(afterCancel.status, "stopped");
+  assert.equal(afterCancel.health, "stopped");
+
+  // 3. Silent API stall (0 progress frames beyond firstFrameTimeoutMs) wakes wait() early and auto-cancels
+  const stalled = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-guard-parent",
+    parentCwd: "/home/dev/repo",
+    provider: "claude",
+    role: "Silent Stall",
+    prompt: "SCENARIO_SILENT_STALL audit",
+    isolation: "readonly",
+    verifyStartupSec: 0,
+  });
+  // Backdate creation/lastEvent to simulate silent stall
+  const stalledRec = service.records.get(stalled.id);
+  stalledRec.createdAt = Date.now() - 1000;
+  cliSessions.get(stalled.childKey).activity.lastEventAt = Date.now() - 1000;
+
+  const waitStalled = await service.wait({ subagentIds: [stalled.id], timeoutSec: 5 });
+  assert.equal(waitStalled.completed, true);
+  assert.equal(waitStalled.timedOut, false);
+  assert.equal(waitStalled.results[0].status, "failed");
+  assert.equal(waitStalled.results[0].health, "stalled");
+  assert.equal(waitStalled.results[0].errorCode, "subagent_silent_stall");
+  assert.equal(waitStalled.results[0].recommendedAction, "retry_narrower_or_switch_provider");
+  assert.ok(controls.some((c) => c.key === stalled.childKey && c.action === "stop"));
+
+  // 4. Long-running active Bash tool (activeToolCount > 0) MUST NOT be falsely aborted as stalled
+  const bashSub = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "agy-guard-parent",
+    parentCwd: "/home/dev/repo",
+    provider: "claude",
+    role: "Pytest Runner",
+    prompt: "SCENARIO_ACTIVE_BASH run tests",
+    isolation: "readonly",
+    verifyStartupSec: 0,
+  });
+  service.records.get(bashSub.id).createdAt = Date.now() - 10_000;
+  const waitBash = await service.wait({ subagentIds: [bashSub.id], timeoutSec: 0.5 });
+  assert.equal(waitBash.timedOut, true);
+  assert.equal(waitBash.results[0].status, "working");
+  assert.equal(waitBash.results[0].health, "running_tool");
+  assert.equal(controls.some((c) => c.key === bashSub.childKey && c.action === "stop"), false);
+  await service.cancel(bashSub.id);
+
+  // 5. MCP subagent_wait clamps timeoutSec <= 120 so MCP clients never hit 3m deadline
+  const seenPayloads = [];
+  const mcp = createMcpHandler({
+    bridgeUrl: "http://127.0.0.1:4815",
+    tokenLoader: () => "test-token",
+    fetchImpl: async (_url, init) => {
+      seenPayloads.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ completed: false, timedOut: true, results: [] }), { status: 200 });
+    },
+  });
+  await mcp({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "tools/call",
+    params: { name: "subagent_wait", arguments: { subagentIds: ["xsub-1"], timeoutSec: 300 } },
+  });
+  assert.equal(seenPayloads[0].timeoutSec, 120);
+});
