@@ -1,5 +1,7 @@
 .quota-meter-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -15,6 +17,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
 }
 .quota-meter-title {
@@ -48,14 +52,20 @@
 }
 .quota-window-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 .quota-group-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 10px;
 }
 .quota-group-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
 }
 .quota-group-block + .quota-group-block {
@@ -67,9 +77,12 @@
   font-weight: 600;
   color: var(--text);
   letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
 }
 .quota-window-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 4px;
 }
 .quota-window-top {
@@ -116,6 +129,8 @@
   color: var(--muted);
   font-size: 11px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .quota-credits-row {
   display: flex;
