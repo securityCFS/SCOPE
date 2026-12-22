@@ -164,6 +164,7 @@
 .task-handoff-field input,
 .task-handoff-field textarea,
 .task-handoff-field select {
+  box-sizing: border-box;
   width: 100%;
   padding: 8px 10px;
   border-radius: 8px;
@@ -218,24 +219,50 @@
   border-color: color-mix(in srgb, var(--success, #2a8f6c) 40%, var(--line));
 }
 
+.task-handoff-capsule {
+  width: 100%;
+}
+
 .task-handoff-capsule details {
+  width: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   background: var(--panel);
-  padding: 8px 12px;
+  padding: 10px 12px;
 }
 
 .task-handoff-capsule summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text);
+  user-select: none;
 }
 
 .task-handoff-capsule textarea {
-  margin-top: 8px;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 220px;
+  max-height: 48dvh;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.task-handoff-capsule textarea:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--blue, #3b82f6) 65%, var(--line));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue, #3b82f6) 15%, transparent);
 }
 
 .task-handoff-footer {
@@ -328,7 +355,8 @@
   gap: 6px;
 }
 
-.task-handoff-msg-row input {
+.task-handoff-msg-row input,
+.task-handoff-msg-row select {
   flex: 1;
   min-width: 0;
   padding: 6px 9px;
