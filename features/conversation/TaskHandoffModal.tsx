@@ -796,7 +796,8 @@ export function TaskHandoffModal({
                       : tr("查看 / 编辑交接上下文胶囊 (Markdown)", "Inspect / Edit Handoff Capsule (Markdown)")}
                   </summary>
                   <textarea
-                    rows={8}
+                    rows={12}
+                    spellCheck={false}
                     value={markdown}
                     onChange={(e) => setMarkdown(e.target.value)}
                   />
