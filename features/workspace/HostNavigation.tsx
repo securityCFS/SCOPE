@@ -114,6 +114,19 @@ export function HostNavigation({
     },
     [layoutPrefs.sidebarArchiveVh, updateLayoutPrefs],
   );
+  const hostPriorityCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const host of snapshot.hosts) {
+      if (host.agents.length > 0) {
+        counts[host.alias] = (counts[host.alias] || 0) + host.agents.length * 10;
+      }
+    }
+    for (const project of projects) {
+      counts[project.host] =
+        (counts[project.host] || 0) + Math.max(1, project.sessions.length);
+    }
+    return counts;
+  }, [projects, snapshot.hosts]);
   const filteredProjects = useMemo(
     () =>
       projects.filter(
@@ -207,6 +220,7 @@ export function HostNavigation({
         projects={filteredProjects}
         hostFilter={projectHost}
         hosts={snapshot.hosts}
+        hostPriorityCounts={hostPriorityCounts}
         onHostChange={chooseHost}
         selectedKey={selectedProjectKey}
         selectedSessionId={selectedAgentId}

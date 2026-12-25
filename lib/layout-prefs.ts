@@ -7,6 +7,7 @@ export type LayoutPrefs = {
   sidebarWidth: number; // desktop px: 200..520
   mobileSidebarVw: number; // mobile vw %: 65..96
   sidebarNavMode: SidebarNavMode; // auto = compact on mobile, expanded on desktop
+  sidebarHostsMaxH: number; // expanded host-pills max-height px: 64..360
   sidebarArchiveVh: number; // desktop max-height vh: 14..50
   conversationMaxWidth: number; // px: 680 | 780 | 960 | 1200 | 0 (full width)
   composerMaxHeight: number; // px: 120..360
@@ -21,6 +22,7 @@ export const DEFAULT_LAYOUT_PREFS: LayoutPrefs = {
   sidebarWidth: 270,
   mobileSidebarVw: 86,
   sidebarNavMode: "auto",
+  sidebarHostsMaxH: 136,
   sidebarArchiveVh: 26,
   conversationMaxWidth: 780,
   composerMaxHeight: 190,
@@ -58,6 +60,9 @@ export function normalizeLayoutPrefs(
       ? clamp(Number(input.mobileSidebarVw), 65, 96)
       : DEFAULT_LAYOUT_PREFS.mobileSidebarVw,
     sidebarNavMode: navMode,
+    sidebarHostsMaxH: Number.isFinite(Number(input.sidebarHostsMaxH))
+      ? clamp(Number(input.sidebarHostsMaxH), 64, 360)
+      : DEFAULT_LAYOUT_PREFS.sidebarHostsMaxH,
     sidebarArchiveVh: Number.isFinite(Number(input.sidebarArchiveVh))
       ? clamp(Number(input.sidebarArchiveVh), 14, 50)
       : DEFAULT_LAYOUT_PREFS.sidebarArchiveVh,
@@ -167,6 +172,7 @@ export function layoutCssVars(prefs: LayoutPrefs): CSSProperties {
   return {
     "--sidebar-width": `${prefs.sidebarWidth}px`,
     "--mobile-sidebar-width": `${prefs.mobileSidebarVw}vw`,
+    "--sidebar-hosts-max-h": `${prefs.sidebarHostsMaxH}px`,
     "--sidebar-archive-max-h": `${prefs.sidebarArchiveVh}vh`,
     "--conversation-max-width":
       prefs.conversationMaxWidth === 0

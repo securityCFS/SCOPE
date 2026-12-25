@@ -169,22 +169,41 @@
     gap: 10px;
   }
 
-  /* Single-row horizontal swipeable host pills so multi-host setups never push sessions off screen */
-  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pills {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-x;
-    scrollbar-width: none;
-    gap: 6px;
+  /* Compact collapsible & resizable host selector on mobile so hosts never block sessions */
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-hosts-wrap {
     margin-bottom: 8px;
-    padding-bottom: 2px;
   }
 
-  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pills::-webkit-scrollbar {
-    display: none;
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-hosts-wrap.is-expanded {
+    padding: 8px 8px 2px;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-hosts-scroll {
+    gap: 6px;
+    padding-bottom: 1px;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pills.is-expanded {
+    flex-wrap: wrap;
+    max-height: min(var(--sidebar-hosts-max-h, 136px), 42dvh);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-hosts-resizer {
+    height: 18px;
+    margin-top: 2px;
+  }
+
+  .monitor-shell[data-ui-theme] .host-sidebar .sidebar-hosts-resizer::after {
+    width: 42px;
+    height: 4px;
+    background: color-mix(in srgb, var(--muted) 42%, transparent);
   }
 
   .monitor-shell[data-ui-theme] .host-sidebar .sidebar-host-pill {

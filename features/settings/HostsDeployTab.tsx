@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { Check, RefreshCw, Rocket, Save, Server, Terminal, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, RefreshCw, Rocket, Save, Server, Terminal, Trash2 } from "lucide-react";
 import { ChoiceMenu } from "@/components/choice-menu";
 import { AgentMaintenance } from "@/features/command-center/AgentMaintenance";
 import { bridgeUrl } from "@/features/workspace/shared";
+import { partitionHostPills } from "@/lib/host-pills";
 import { readJsonResponse } from "@/lib/http-json";
 import type { Host } from "@/features/workspace/types";
 import { LOCAL_HOST, hostLabel } from "@/lib/execution-host";
@@ -60,17 +61,52 @@ type BootstrapState = {
 
 export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
   const { tr } = useLocale();
-  const remoteHosts = hosts.filter((h) => h.alias !== LOCAL_HOST);
-  const onlineRemote = remoteHosts.filter((h) => h.reachable);
-  const offlineRemote = remoteHosts.filter((h) => !h.reachable);
+  const remoteHosts = useMemo(
+    () => hosts.filter((h) => h.alias !== LOCAL_HOST),
+    [hosts],
+  );
+  const onlineRemote = useMemo(
+    () => remoteHosts.filter((h) => h.reachable),
+    [remoteHosts],
+  );
+  const offlineRemote = useMemo(
+    () => remoteHosts.filter((h) => !h.reachable),
+    [remoteHosts],
+  );
   const [selectedHost, setSelectedHost] = useState(
     () => onlineRemote[0]?.alias || remoteHosts[0]?.alias || "",
   );
+  const [showAllOnline, setShowAllOnline] = useState(false);
   const [showOffline, setShowOffline] = useState(false);
   const activeHost = remoteHosts.some((h) => h.alias === selectedHost)
     ? selectedHost
     : onlineRemote[0]?.alias || remoteHosts[0]?.alias || "";
   const hostInfo = hosts.find((h) => h.alias === activeHost);
+  const remotePriorityCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const h of remoteHosts) {
+      if (h.agents.length > 0) counts[h.alias] = h.agents.length * 10;
+    }
+    return counts;
+  }, [remoteHosts]);
+  const {
+    visibleOnline: visibleOnlineRemote,
+    visibleOffline: visibleOfflineRemote,
+    hiddenOnlineCount,
+    hiddenOfflineCount,
+    canCollapseOnline,
+  } = useMemo(
+    () =>
+      partitionHostPills(remoteHosts, {
+        activeHost,
+        showAllOnline,
+        showOffline,
+        collapsedOnlineLimit: 4,
+        collapseThreshold: 5,
+        priorityCounts: remotePriorityCounts,
+      }),
+    [remoteHosts, activeHost, showAllOnline, showOffline, remotePriorityCounts],
+  );
 
   // Per-host runtime proxy/sandbox state
   const [preLaunchCommand, setPreLaunchCommand] = useState("");
@@ -243,11 +279,7 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
 
   const report = bootstrap?.report;
   const tunnel = bootstrap?.tunnel;
-  const visibleOfflineRemote = showOffline
-    ? offlineRemote
-    : offlineRemote.filter((h) => h.alias === activeHost);
-  const hiddenOfflineCount = offlineRemote.length - visibleOfflineRemote.length;
-  const visibleRemote = [...onlineRemote, ...visibleOfflineRemote];
+  const visibleRemote = [...visibleOnlineRemote, ...visibleOfflineRemote];
 
   return (
     <div className="settings-hub-body">
@@ -266,6 +298,26 @@ export function HostsDeployTab({ hosts }: { hosts: Host[] }) {
             {host.gpus.length > 0 && <small>({host.gpus.length} GPU)</small>}
           </button>
         ))}
+        {canCollapseOnline && (showAllOnline || hiddenOnlineCount > 0) && (
+          <button
+            type="button"
+            className="settings-host-pill offline-toggle"
+            aria-expanded={showAllOnline}
+            onClick={() => setShowAllOnline((value) => !value)}
+          >
+            {showAllOnline ? (
+              <>
+                <span>{tr("收起在线主机", "Collapse online")}</span>
+                <ChevronUp size={13} />
+              </>
+            ) : (
+              <>
+                <span>+{hiddenOnlineCount} {tr("台在线", "online")}</span>
+                <ChevronDown size={13} />
+              </>
+            )}
+          </button>
+        )}
         {offlineRemote.length > 0 && (showOffline || hiddenOfflineCount > 0) && (
           <button
             type="button"
