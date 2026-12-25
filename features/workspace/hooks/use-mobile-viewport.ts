@@ -12,7 +12,7 @@ function isInsideHorizontalScroller(target: EventTarget | null): boolean {
   while (node && node !== document.body) {
     if (
       node.matches(
-        "pre, table, .katex-display, .formula-preview, .mermaid-stage, .conversation-header-actions, .sidebar-host-pills, .mobile-sidebar-resizer, .file-preview-code-wrap, .xterm, input, textarea, select",
+        "pre, table, .katex-display, .formula-preview, .mermaid-stage, .conversation-header-actions, .sidebar-host-pills, .sidebar-hosts-scroll, .sidebar-hosts-resizer, .mobile-sidebar-resizer, .file-preview-code-wrap, .xterm, input, textarea, select",
       )
     ) {
       return true;

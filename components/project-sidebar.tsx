@@ -6,6 +6,7 @@ import { SessionStatus } from "./session-status";
 import {
   Archive,
   ChevronDown,
+  ChevronUp,
   Folder,
   Pin,
   PinOff,
@@ -13,10 +14,21 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { activityLabel } from "@/lib/session-activity";
+import { partitionHostPills } from "@/lib/host-pills";
+import { DEFAULT_LAYOUT_PREFS, useLayoutPrefs } from "@/lib/layout-prefs";
 import { filterProjects } from "@/lib/project-view";
 import { ProjectFilterBar, useProjectFilters } from "./project-filters";
+
+const SIDEBAR_HOSTS_EXPANDED_KEY = "scope:sidebar-hosts-expanded";
 
 export type ProjectSession = {
   id: string;
@@ -54,6 +66,7 @@ export const ProjectSidebar = memo(function ProjectSidebar({
   onHistory,
   hostFilter,
   hosts,
+  hostPriorityCounts,
   onHostChange,
   onArchive,
   archiveBusy,
@@ -73,16 +86,75 @@ export const ProjectSidebar = memo(function ProjectSidebar({
   onHistory: (project: ProjectEntry) => void;
   hostFilter: string;
   hosts: { alias: string; reachable: boolean }[];
+  hostPriorityCounts?: Record<string, number>;
   onHostChange: (host: string) => void;
   onRescan?: () => void;
   scanning?: boolean;
 }) {
   const { locale, tr } = useLocale();
+  const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useProjectFilters();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [hostsExpanded, setHostsExpanded] = useState(false);
   const [showOfflineHosts, setShowOfflineHosts] = useState(false);
+  const [hostsResizing, setHostsResizing] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(SIDEBAR_HOSTS_EXPANDED_KEY) === "1") {
+        setHostsExpanded(true);
+      }
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, []);
+
+  const persistHostsExpanded = useCallback((next: boolean) => {
+    setHostsExpanded(next);
+    if (!next) setShowOfflineHosts(false);
+    try {
+      window.localStorage.setItem(SIDEBAR_HOSTS_EXPANDED_KEY, next ? "1" : "0");
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, []);
+
+  const startHostsResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const startY = event.clientY;
+      const startH = layoutPrefs.sidebarHostsMaxH;
+      setHostsResizing(true);
+      let collapsedByDrag = false;
+      const onMove = (moveEvent: PointerEvent) => {
+        const nextH = startH + (moveEvent.clientY - startY);
+        if (nextH < 48) {
+          collapsedByDrag = true;
+          persistHostsExpanded(false);
+          onEnd();
+          return;
+        }
+        updateLayoutPrefs({ sidebarHostsMaxH: nextH });
+      };
+      const onEnd = () => {
+        setHostsResizing(false);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+        if (collapsedByDrag) {
+          updateLayoutPrefs({ sidebarHostsMaxH: startH });
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [layoutPrefs.sidebarHostsMaxH, persistHostsExpanded, updateLayoutPrefs],
+  );
   const needle = query.trim().toLocaleLowerCase();
   const visible = useMemo(
     () => filterProjects(projects, filters, query),
@@ -103,51 +175,179 @@ export const ProjectSidebar = memo(function ProjectSidebar({
     )?.key ||
     visible[0]?.key ||
     null;
-  const onlineHosts = hosts.filter((h) => h.reachable);
-  const offlineHosts = hosts.filter((h) => !h.reachable);
-  const visibleOfflineHosts = showOfflineHosts
-    ? offlineHosts
-    : offlineHosts.filter((h) => h.alias === hostFilter);
-  const hiddenOfflineCount = offlineHosts.length - visibleOfflineHosts.length;
-  const visibleHosts = [...onlineHosts, ...visibleOfflineHosts];
+  const partitioned = useMemo(
+    () =>
+      partitionHostPills(hosts, {
+        activeHost: hostFilter,
+        showAllOnline: hostsExpanded,
+        showOffline: hostsExpanded && showOfflineHosts,
+        collapsedOnlineLimit: 1,
+        collapseThreshold: 2,
+        priorityCounts: hostPriorityCounts,
+      }),
+    [hosts, hostFilter, hostsExpanded, showOfflineHosts, hostPriorityCounts],
+  );
+  const {
+    onlineHosts,
+    offlineHosts,
+    visibleOnline,
+    visibleOffline,
+    hiddenOnlineCount,
+    hiddenOfflineCount,
+    canCollapseOnline,
+  } = partitioned;
+  const visibleHosts = [...visibleOnline, ...visibleOffline];
+  const canExpandHosts =
+    canCollapseOnline || offlineHosts.length > 0;
+  const collapsedExpandLabel =
+    hiddenOnlineCount > 0
+      ? `+${hiddenOnlineCount} ${tr("在线", "online")}`
+      : `+${hiddenOfflineCount} ${tr("离线", "offline")}`;
   return (
     <section className="project-nav" aria-label={tr("项目导航", "Projects")}>
-      <div className="sidebar-host-pills" role="group" aria-label={tr("按主机筛选", "Filter by host")}>
-        <button
-          type="button"
-          className={`sidebar-host-pill ${hostFilter === "all" ? "active" : ""}`}
-          onClick={() => onHostChange("all")}
-        >
-          <span>{tr("全部", "All")}</span>
-          <small>{onlineHosts.length}/{hosts.length}</small>
-        </button>
-        {visibleHosts.map((host) => {
-          const active = hostFilter === host.alias;
-          return (
-            <button
-              key={host.alias}
-              type="button"
-              className={`sidebar-host-pill ${active ? "active" : ""}`}
-              title={`${hostLabel(host.alias, locale)} · ${host.reachable ? tr("在线", "Online") : tr("离线", "Offline")}`}
-              onClick={() => onHostChange(active ? "all" : host.alias)}
-            >
-              <span className={`dot ${host.reachable ? "online" : ""}`} />
-              <span>{hostLabel(host.alias, locale)}</span>
-            </button>
-          );
-        })}
-        {offlineHosts.length > 0 && (showOfflineHosts || hiddenOfflineCount > 0) && (
-          <button
-            type="button"
-            className="sidebar-host-pill offline-toggle"
-            aria-expanded={showOfflineHosts}
-            onClick={() => setShowOfflineHosts((value) => !value)}
-            title={showOfflineHosts ? tr("收起离线主机", "Collapse offline hosts") : tr("展开离线主机", "Show offline hosts")}
+      <div
+        className={`sidebar-hosts-wrap ${hostsExpanded ? "is-expanded" : "is-collapsed"} ${hostsResizing ? "is-resizing" : ""}`}
+      >
+        {!hostsExpanded ? (
+          <div
+            className="sidebar-hosts-bar"
+            role="group"
+            aria-label={tr("按主机筛选", "Filter by host")}
           >
-            {showOfflineHosts
-              ? tr("收起离线", "Hide offline")
-              : `+${hiddenOfflineCount} ${tr("离线", "offline")}`}
-          </button>
+            <div className="sidebar-hosts-scroll">
+              <button
+                type="button"
+                className={`sidebar-host-pill ${hostFilter === "all" ? "active" : ""}`}
+                onClick={() => onHostChange("all")}
+              >
+                <span>{tr("全部", "All")}</span>
+                <small>
+                  {onlineHosts.length}/{hosts.length}
+                </small>
+              </button>
+              {visibleHosts.map((host) => {
+                const active = hostFilter === host.alias;
+                return (
+                  <button
+                    key={host.alias}
+                    type="button"
+                    className={`sidebar-host-pill ${active ? "active" : ""}`}
+                    title={`${hostLabel(host.alias, locale)} · ${host.reachable ? tr("在线", "Online") : tr("离线", "Offline")}`}
+                    onClick={() => onHostChange(active ? "all" : host.alias)}
+                  >
+                    <span className={`dot ${host.reachable ? "online" : ""}`} />
+                    <span>{hostLabel(host.alias, locale)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {canExpandHosts && (hiddenOnlineCount > 0 || hiddenOfflineCount > 0) && (
+              <button
+                type="button"
+                className="sidebar-host-pill offline-toggle sidebar-hosts-toggle"
+                aria-expanded={false}
+                onClick={() => {
+                  persistHostsExpanded(true);
+                  if (hiddenOnlineCount === 0 && hiddenOfflineCount > 0) {
+                    setShowOfflineHosts(true);
+                  }
+                }}
+                title={
+                  hiddenOnlineCount > 0
+                    ? tr(
+                        `展开全部 ${onlineHosts.length} 台在线主机（共 ${hosts.length} 台）`,
+                        `Expand all ${onlineHosts.length} online hosts (${hosts.length} total)`,
+                      )
+                    : tr("展开离线主机", "Show offline hosts")
+                }
+              >
+                <span>{collapsedExpandLabel}</span>
+                <ChevronDown size={12} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="sidebar-hosts-header">
+              <button
+                type="button"
+                className={`sidebar-host-pill ${hostFilter === "all" ? "active" : ""}`}
+                onClick={() => onHostChange("all")}
+              >
+                <span>{tr("全部", "All")}</span>
+                <small>
+                  {onlineHosts.length}/{hosts.length}
+                </small>
+              </button>
+              <button
+                type="button"
+                className="sidebar-host-pill offline-toggle sidebar-hosts-toggle"
+                aria-expanded={true}
+                onClick={() => persistHostsExpanded(false)}
+                title={tr("折叠主机列表，释放更多对话目录空间", "Collapse host list to free vertical space")}
+              >
+                <span>{tr("收起", "Collapse")}</span>
+                <ChevronUp size={12} />
+              </button>
+            </div>
+            <div
+              className="sidebar-host-pills is-expanded"
+              role="group"
+              aria-label={tr("按主机筛选", "Filter by host")}
+            >
+              {visibleHosts.map((host) => {
+                const active = hostFilter === host.alias;
+                return (
+                  <button
+                    key={host.alias}
+                    type="button"
+                    className={`sidebar-host-pill ${active ? "active" : ""}`}
+                    title={`${hostLabel(host.alias, locale)} · ${host.reachable ? tr("在线", "Online") : tr("离线", "Offline")}`}
+                    onClick={() => onHostChange(active ? "all" : host.alias)}
+                  >
+                    <span className={`dot ${host.reachable ? "online" : ""}`} />
+                    <span>{hostLabel(host.alias, locale)}</span>
+                  </button>
+                );
+              })}
+              {offlineHosts.length > 0 && (showOfflineHosts || hiddenOfflineCount > 0) && (
+                <button
+                  type="button"
+                  className="sidebar-host-pill offline-toggle"
+                  aria-expanded={showOfflineHosts}
+                  onClick={() => setShowOfflineHosts((value) => !value)}
+                  title={
+                    showOfflineHosts
+                      ? tr("收起离线主机", "Collapse offline hosts")
+                      : tr("展开离线主机", "Show offline hosts")
+                  }
+                >
+                  {showOfflineHosts
+                    ? tr("收起离线", "Hide offline")
+                    : `+${hiddenOfflineCount} ${tr("离线", "offline")}`}
+                </button>
+              )}
+            </div>
+            <div
+              className="sidebar-hosts-resizer"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label={tr(
+                "上下拖动调整主机区高度（拉至最顶自动折叠，双击重置）",
+                "Drag vertically to resize host list (drag to top to collapse, double-click to reset)",
+              )}
+              title={tr(
+                "上下拖动调整主机列表高度（双击重置）",
+                "Drag vertically to resize host list (double-click to reset)",
+              )}
+              onPointerDown={startHostsResize}
+              onDoubleClick={() =>
+                updateLayoutPrefs({
+                  sidebarHostsMaxH: DEFAULT_LAYOUT_PREFS.sidebarHostsMaxH,
+                })
+              }
+            />
+          </>
         )}
       </div>
       <div className="project-search-row">

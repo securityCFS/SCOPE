@@ -101,6 +101,23 @@ export function LayoutProportionsModal({
 
           <label className="layout-prefs-field">
             <div className="layout-prefs-label">
+              <span>{tr("主机列表展开最大高度", "Expanded host list max height")}</span>
+              <strong>{prefs.sidebarHostsMaxH} px</strong>
+            </div>
+            <input
+              type="range"
+              min={64}
+              max={360}
+              step={8}
+              value={prefs.sidebarHostsMaxH}
+              onChange={(e) =>
+                update({ sidebarHostsMaxH: Number(e.target.value) })
+              }
+            />
+          </label>
+
+          <label className="layout-prefs-field">
+            <div className="layout-prefs-label">
               <span>{tr("手机版左侧抽屉占比", "Mobile left drawer width")}</span>
               <strong>{prefs.mobileSidebarVw}%</strong>
             </div>

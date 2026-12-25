@@ -23,6 +23,21 @@ export default defineConfig(async () => {
   const { cloudflare } = await import("@cloudflare/vite-plugin");
 
   return {
+    css: {
+      lightningcss: {
+        // Keep standard @media (max-width: ...) syntax for older iOS Safari & embedded mobile WebViews.
+        targets: {
+          chrome: 90 << 16,
+          edge: 90 << 16,
+          firefox: 90 << 16,
+          safari: 14 << 16,
+          ios_saf: 14 << 16,
+        },
+      },
+    },
+    build: {
+      cssTarget: ["chrome90", "edge90", "firefox90", "safari14", "ios14"],
+    },
     server: isCodexSeatbeltSandbox
       ? { watch: { useFsEvents: false, usePolling: true } }
       : undefined,
