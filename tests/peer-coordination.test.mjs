@@ -701,7 +701,7 @@ test("peerCoordinationRoutes auth & MCP peer_list / peer_peek / peer_ask / peer_
 
   // Untrusted origin rejected
   const evil = await fetch(`${bridgeUrl}/api/peer-coordination/config`, {
-    method: "PUT",
+    method: "POST",
     headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
     body: JSON.stringify({ enabled: false }),
   });
@@ -715,15 +715,31 @@ test("peerCoordinationRoutes auth & MCP peer_list / peer_peek / peer_ask / peer_
   });
   assert.equal(unauthAsk.status, 403);
 
-  // Loopback UI config save (gateway stripped Origin) succeeds
-  const putCfg = await fetch(`${bridgeUrl}/api/peer-coordination/config`, {
-    method: "PUT",
+  // CORS preflight allows POST for browser Settings UI saves
+  const preflight = await fetch(`${bridgeUrl}/api/peer-coordination/config`, {
+    method: "OPTIONS",
+    headers: { Origin: "http://localhost:3000" },
+  });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get("access-control-allow-methods") || "", /POST/);
+
+  // Trusted browser origin POST config save succeeds
+  const postCfg = await fetch(`${bridgeUrl}/api/peer-coordination/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+    body: JSON.stringify({ policy: { ...cloneDefaultPeerCoordPolicy(), maxBroadcastTargets: 4 } }),
+  });
+  assert.equal(postCfg.status, 200);
+  const cfgData = await postCfg.json();
+  assert.equal(cfgData.policy.maxBroadcastTargets, 4);
+
+  // Loopback UI config save (gateway stripped Origin) also succeeds
+  const loopbackCfg = await fetch(`${bridgeUrl}/api/peer-coordination/config`, {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ policy: { ...cloneDefaultPeerCoordPolicy(), maxBroadcastTargets: 4 } }),
   });
-  assert.equal(putCfg.status, 200);
-  const cfgData = await putCfg.json();
-  assert.equal(cfgData.policy.maxBroadcastTargets, 4);
+  assert.equal(loopbackCfg.status, 200);
 
   // MCP handler lists all 12 tools and executes peer_list -> peer_peek -> peer_ask
   assert.ok(MCP_TOOLS.some((tool) => tool.name === "peer_list"));

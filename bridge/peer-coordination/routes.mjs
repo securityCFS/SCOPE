@@ -48,7 +48,10 @@ export function peerCoordinationRoutes(
         });
         return true;
       }
-      if (url.pathname === "/api/peer-coordination/config" && request.method === "PUT") {
+      if (
+        url.pathname === "/api/peer-coordination/config" &&
+        (request.method === "POST" || request.method === "PUT")
+      ) {
         const body = await readJsonBody(request);
         const policy = await service.updatePolicy(body?.policy ?? body);
         jsonResponse(response, 200, {

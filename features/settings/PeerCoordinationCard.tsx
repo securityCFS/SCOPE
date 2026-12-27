@@ -256,7 +256,7 @@ export function PeerCoordinationCard() {
     setNotice(null);
     try {
       const response = await fetch(bridgeUrl("/api/peer-coordination/config"), {
-        method: "PUT",
+        method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ policy: draft }),
       });
