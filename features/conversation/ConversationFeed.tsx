@@ -20,7 +20,15 @@ import {
 import { MarkdownBody } from "@/features/workspace/shared";
 import type { DialogueEvent, Rollout } from "@/features/workspace/types";
 import { useLocale } from "@/lib/i18n";
+import {
+  parsePeerInquiryEnvelope,
+  peerCoordToolAction,
+} from "@/lib/peer-coordination";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import {
+  PeerInquiryEnvelopeCard,
+  PeerToolInteractionCard,
+} from "./PeerCoordinationCard";
 import {
   crossModelToolAction,
   extractCrossModelSubagentIdFromText,
@@ -41,6 +49,7 @@ function isCodexSubagentInteraction(
 ): boolean {
   if (event.category === "subagent") return true;
   if (event.kind !== "tool") return false;
+  if (peerCoordToolAction(event.toolName)) return true;
   const xAction = crossModelToolAction(event.toolName);
   if (xAction) {
     if (xAction !== "spawn") return true;
@@ -121,6 +130,30 @@ function CodexSubagentInteractionCard({
 }) {
   const { tr } = useLocale();
   const tool = event.toolName || "";
+  const peerAction = peerCoordToolAction(tool);
+  if (peerAction) {
+    let parsedArgs: Record<string, unknown> | null = null;
+    if (event.text) {
+      try {
+        const obj = JSON.parse(event.text);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsedArgs = obj as Record<string, unknown>;
+        }
+      } catch {
+        /* keep null */
+      }
+    }
+    return (
+      <PeerToolInteractionCard
+        action={peerAction}
+        args={parsedArgs}
+        output={event.output || ""}
+        host={host}
+        cwd={cwd}
+        defaultOpen={defaultOpen}
+      />
+    );
+  }
   const xAction = crossModelToolAction(tool);
   const isOutbound =
     xAction === "spawn" ||
@@ -711,6 +744,18 @@ const Message = memo(function Message({
   cwd: string;
 }) {
   const progress = event.kind === "assistant" && event.phase === "commentary";
+  if (event.kind === "user") {
+    const peerInquiry = parsePeerInquiryEnvelope(event.text);
+    if (peerInquiry) {
+      return (
+        <PeerInquiryEnvelopeCard
+          inquiry={peerInquiry}
+          host={host}
+          cwd={cwd}
+        />
+      );
+    }
+  }
   return (
     <article className={`conversation-message message-${event.kind}${progress ? " message-progress" : ""}`}>
       {event.kind !== "user" && !progress && (

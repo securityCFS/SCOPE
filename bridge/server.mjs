@@ -53,6 +53,8 @@ import {
   isSubagentWorktreePath,
 } from "./subagents/service.mjs";
 import { subagentRoutes } from "./subagents/routes.mjs";
+import { PeerCoordinationService } from "./peer-coordination/service.mjs";
+import { peerCoordinationRoutes } from "./peer-coordination/routes.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -3499,6 +3501,74 @@ const handleSubagents = subagentRoutes(subagentService, {
     "subagent-server.mjs",
   ),
 });
+const peerCoordinationService = await new PeerCoordinationService({
+  stateDirectory: STATE_DIR,
+  getSnapshot: () => snapshot,
+  cliConversations,
+  sessionCatalog,
+  appServerManager,
+  readSession: pluginHostServices.readSession,
+  sendSession: pluginHostServices.sendSession,
+  wakeCodexSession: async ({ host, sessionId, cwd = "", path: rolloutPath = "" }) => {
+    const hostEntry = snapshot.hosts.find((candidate) => candidate.alias === host);
+    if (!hostEntry?.reachable && host !== LOCAL_HOST) {
+      throw new Error(`主机 ${host} 当前离线，无法唤醒 Codex 会话`);
+    }
+    const agent =
+      findAgent(host, sessionId) ||
+      historicalSessions.get(sessionKey(host, sessionId));
+    const cat = sessionCatalog.get(JSON.stringify([host, "codex", sessionId]));
+    const resolvedPath = rolloutPath || agent?.rollout?.path || cat?.path || "";
+    const resolvedCwd = cwd || agent?.cwd || agent?.rollout?.cwd || cat?.cwd || "";
+    if (!resolvedPath) {
+      throw new Error("未找到目标 Codex 会话的 rollout 文件，无法唤醒");
+    }
+    const runtime = hostRuntimeConfig(host) || { yolo: true };
+    const executable = hostCodexExecutable(hostEntry) || "codex";
+    await resumeManagedAppServerSession({
+      host,
+      sessionId,
+      cwd: resolvedCwd,
+      path: resolvedPath,
+      executable,
+      yolo: runtime.yolo !== false,
+    });
+    await persistAppServerSessions();
+  },
+  loadCodexDialogue: async (host, sessionId) => {
+    if (host === LOCAL_HOST) {
+      return localDialogue({ host, sessionId, limit: 30 });
+    }
+    const agent =
+      findAgent(host, sessionId) ||
+      historicalSessions.get(sessionKey(host, sessionId));
+    const rolloutPath =
+      agent?.rollout?.path ||
+      sessionCatalog.get(JSON.stringify([host, "codex", sessionId]))?.path;
+    if (!rolloutPath) return { events: [], hasMore: false };
+    const command = [
+      "python3 -",
+      shellQuote(rolloutPath),
+      shellQuote("30"),
+      shellQuote(""),
+      shellQuote("full"),
+    ].join(" ");
+    const res = await runSshCommand(host, command, DIALOGUE_PROBE, DIALOGUE_TIMEOUT_MS);
+    if (res.code !== 0) return { events: [], hasMore: false };
+    try {
+      return JSON.parse(res.stdout.trim());
+    } catch {
+      return { events: [], hasMore: false };
+    }
+  },
+  notifyClients,
+}).load();
+const handlePeerCoordination = peerCoordinationRoutes(peerCoordinationService, {
+  readJsonBody,
+  jsonResponse,
+  trustedOrigins: TRUSTED_BROWSER_ORIGINS,
+  verifyToken: (token) => subagentService.verifyToken(token),
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -3633,6 +3703,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handlePlugins(request, response, url)) return;
   if (await handleTaskHandoff(request, response, url)) return;
   if (await handleSubagents(request, response, url)) return;
+  if (await handlePeerCoordination(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;

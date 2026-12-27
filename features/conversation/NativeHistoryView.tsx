@@ -18,8 +18,13 @@ import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
+import {
+  parsePeerInquiryEnvelope,
+  peerCoordToolAction,
+} from "@/lib/peer-coordination";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
 import { NativeErrorCard } from "./NativeErrorCard";
+import { PeerInquiryEnvelopeCard } from "./PeerCoordinationCard";
 import {
   crossModelToolAction,
   extractCrossModelSubagentIdFromText,
@@ -544,32 +549,49 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                   <CopyablePre text={message.thinking} />
                 </details>
               )}
-              {message.text && (
-                <div
-                  className={`native-message-block ${message.role === "user" ? "is-user" : "is-assistant"}`}
-                >
-                  <div className={`native-message ${message.role}`}>
-                    {message.role === "user" ? (
-                      <CollapsibleUserMessage
-                        value={message.text}
-                        remoteHost={host}
-                        remoteCwd={cwd}
-                        surface="hover"
-                      />
-                    ) : (
-                      <MarkdownBody
-                        value={message.text}
-                        remoteHost={host}
-                        remoteCwd={cwd}
-                      />
-                    )}
+              {message.text && (() => {
+                const peerInquiry =
+                  message.role === "user"
+                    ? parsePeerInquiryEnvelope(message.text)
+                    : null;
+                if (peerInquiry) {
+                  return (
+                    <PeerInquiryEnvelopeCard
+                      key={`${message.id || index}:peer:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                      inquiry={peerInquiry}
+                      host={host}
+                      cwd={cwd}
+                      defaultOpen={prefs.autoExpandInteractions}
+                    />
+                  );
+                }
+                return (
+                  <div
+                    className={`native-message-block ${message.role === "user" ? "is-user" : "is-assistant"}`}
+                  >
+                    <div className={`native-message ${message.role}`}>
+                      {message.role === "user" ? (
+                        <CollapsibleUserMessage
+                          value={message.text}
+                          remoteHost={host}
+                          remoteCwd={cwd}
+                          surface="hover"
+                        />
+                      ) : (
+                        <MarkdownBody
+                          value={message.text}
+                          remoteHost={host}
+                          remoteCwd={cwd}
+                        />
+                      )}
+                    </div>
+                    <MessageCopyButton
+                      text={message.text}
+                      align={message.role === "user" ? "end" : "start"}
+                    />
                   </div>
-                  <MessageCopyButton
-                    text={message.text}
-                    align={message.role === "user" ? "end" : "start"}
-                  />
-                </div>
-              )}
+                );
+              })()}
             </>
           )}
           {message.toolCalls && message.toolCalls.length > 0 ? (
@@ -581,6 +603,7 @@ export const NativeHistoryView = memo(function NativeHistoryView({
               <div className="native-history-tool-list">
                 {message.toolCalls.map((call, callIdx) => {
                   const xAction = crossModelToolAction(call.name);
+                  const peerAction = peerCoordToolAction(call.name);
                   const allKnownSubs = [...crossSubagents, ...(history?.subagents || [])];
                   const matchedSub =
                     canInspectSubagent &&
@@ -612,6 +635,11 @@ export const NativeHistoryView = memo(function NativeHistoryView({
                     <div className="native-history-tool-item" key={`${call.name}:${callIdx}`}>
                       <div className="native-history-tool-head">
                         <strong>{call.name}</strong>
+                        {peerAction && (
+                          <span className="agent-interaction-badge">
+                            {tr("跨会话协调", "Peer Coord")}
+                          </span>
+                        )}
                         {call.summary && <span>{call.summary}</span>}
                         {matchedSub && (
                           <button

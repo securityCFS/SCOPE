@@ -15,7 +15,15 @@ import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
+import {
+  parsePeerInquiryEnvelope,
+  peerCoordToolAction,
+} from "@/lib/peer-coordination";
 import { useSubagentDisplayPrefs } from "@/lib/subagent-display-prefs";
+import {
+  PeerInquiryEnvelopeCard,
+  PeerToolInteractionCard,
+} from "./PeerCoordinationCard";
 import {
   crossModelToolAction,
   extractCrossModelSubagentIdFromText,
@@ -224,6 +232,21 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
           const results = (event.id && toolResultsById.get(event.id)) || EMPTY_TOOL_RESULTS;
           const resultText = results.length ? results.map((r) => r.text || "").join("\n") : "";
           const xAction = crossModelToolAction(baseName);
+          const peerAction = peerCoordToolAction(baseName);
+          if (peerAction) {
+            if (!prefs.showInteractions) return null;
+            return (
+              <PeerToolInteractionCard
+                key={`${index}:peer:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                action={peerAction}
+                args={toolArgs}
+                output={resultText || extractAcpOutputText(inp?.content)}
+                host={host}
+                cwd={cwd}
+                defaultOpen={prefs.autoExpandInteractions}
+              />
+            );
+          }
           const isAgySpawn =
             baseName === "invoke_subagent" ||
             (baseName === "swarm" && toolArgs?.action === "add") ||
@@ -619,6 +642,20 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
               )}
             </div>
           );
+        if (event.kind === "user") {
+          const peerInquiry = parsePeerInquiryEnvelope(event.text || "");
+          if (peerInquiry) {
+            return (
+              <PeerInquiryEnvelopeCard
+                key={`${index}:peer-in:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                inquiry={peerInquiry}
+                host={host}
+                cwd={cwd}
+                defaultOpen={prefs.autoExpandInteractions}
+              />
+            );
+          }
+        }
         return (
           <div
             key={index}

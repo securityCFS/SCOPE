@@ -251,6 +251,128 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "peer_list",
+    description:
+      "Discover accessible peer Agent sessions (Claude Code, Codex/GPT, Antigravity/Gemini) under SCOPE's tiered coordination policy configured in Settings: " +
+      "(1) 'same_cwd': running, resident, or recently active idle sessions in your current directory on the same host (supports waking idle sessions when enabled); " +
+      "(2) 'cross_cwd_running': currently running/alive sessions in other directories on the same host; " +
+      "(3) 'cross_host_running': currently running/alive sessions on other online hosts. " +
+      "Returns each peer's peerId, tier, liveness, provider, host, cwd, title, status, canPeek, canAsk, and canWake.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tier: {
+          type: "string",
+          enum: ["same_cwd", "cross_cwd_running", "cross_host_running"],
+          description: "Optional tier filter.",
+        },
+        host: {
+          type: "string",
+          description: "Optional SCOPE host alias filter (e.g. '@local' or a remote SSH alias).",
+        },
+        provider: {
+          type: "string",
+          enum: ["codex", "claude", "antigravity"],
+          description: "Optional provider filter.",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional working directory substring filter.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 60,
+          default: 30,
+          description: "Maximum number of peers to return.",
+        },
+      },
+    },
+  },
+  {
+    name: "peer_peek",
+    description:
+      "Read-only, zero-disturbance inspection of one or more peer sessions' recent conversation summary, last assistant response, status, and current action. " +
+      "Consumes 0 tokens, never wakes idle sessions, and never interrupts running sessions. Always prefer peer_peek before peer_ask when checking ownership or status.",
+    inputSchema: {
+      type: "object",
+      required: ["peerIds"],
+      properties: {
+        peerIds: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 10,
+          description: "List of peerId values returned by peer_list.",
+        },
+        query: {
+          type: "string",
+          description: "Optional short topic note describing what you are looking for (for audit context).",
+        },
+      },
+    },
+  },
+  {
+    name: "peer_ask",
+    description:
+      "Send a concise coordination inquiry to specific peer sessions (peerIds) or broadcast across eligible tiers (broadcast='same_cwd' | 'alive' | 'all_allowed') — e.g. asking who owns a module, branch, or port. " +
+      "Enforces Settings page tier permissions, only wakes idle sessions in 'same_cwd' when allowWake is enabled (never wakes idle cross-cwd or cross-host sessions), guards against A->B->A cycles and cascade hop limits, " +
+      "and waits up to waitSec for each peer's peer_reply or turn reply.",
+    inputSchema: {
+      type: "object",
+      required: ["question"],
+      properties: {
+        question: {
+          type: "string",
+          description: "Concise, specific coordination question (1-8000 chars).",
+        },
+        peerIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicit peerId list from peer_list (omit when using broadcast).",
+        },
+        broadcast: {
+          type: "string",
+          enum: ["same_cwd", "alive", "all_allowed"],
+          description:
+            "Broadcast target group when peerIds is omitted: 'same_cwd' (askable peers in current cwd), 'alive' (all askable running/resident peers across permitted tiers), or 'all_allowed' (all askable peers across permitted tiers).",
+        },
+        delivery: {
+          type: "string",
+          enum: ["queue", "steer"],
+          description: "Delivery mode for currently running peers: 'queue' (wait for turn end, least disruptive) or 'steer' (inject mid-turn when supported). Defaults to Settings page preference.",
+        },
+        waitSec: {
+          type: "integer",
+          minimum: 0,
+          maximum: 110,
+          default: 45,
+          description: "Seconds to wait for peer replies (0 = fire-and-forget, max 110s).",
+        },
+      },
+    },
+  },
+  {
+    name: "peer_reply",
+    description:
+      "Fast-path reply to a coordination inquiry from another live Agent ([SCOPE 跨会话协调询问 · inquiryId=...]). " +
+      "Immediately delivers your concise answer back to the waiting caller without forcing it to wait for your full turn to end.",
+    inputSchema: {
+      type: "object",
+      required: ["inquiryId", "answer"],
+      properties: {
+        inquiryId: {
+          type: "string",
+          description: "The inquiryId shown in the incoming [SCOPE 跨会话协调询问 · inquiryId=...] header.",
+        },
+        answer: {
+          type: "string",
+          description: "Concise, accurate answer based on your current context (1-8000 chars).",
+        },
+      },
+    },
+  },
 ];
 
 function realHome(env = process.env) {
@@ -432,6 +554,51 @@ export function createMcpHandler({
         cleanupWorktree: Boolean(args.cleanupWorktree),
       });
     }
+    const caller = {
+      host: ctx.parentHost,
+      provider: ctx.parentProvider,
+      sessionId: ctx.parentSessionId,
+      key: ctx.parentKey,
+      cwd: ctx.parentCwd,
+    };
+    if (name === "peer_list") {
+      return bridgeApi("POST", "/api/peer-coordination/peers", {
+        caller,
+        ...(args.tier ? { tier: String(args.tier) } : {}),
+        ...(args.host ? { host: String(args.host) } : {}),
+        ...(args.provider ? { provider: String(args.provider) } : {}),
+        ...(args.cwd ? { cwd: String(args.cwd) } : {}),
+        ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}),
+      });
+    }
+    if (name === "peer_peek") {
+      return bridgeApi("POST", "/api/peer-coordination/peek", {
+        caller,
+        peerIds: Array.isArray(args.peerIds) ? args.peerIds : [],
+        ...(args.query ? { query: String(args.query) } : {}),
+      });
+    }
+    if (name === "peer_ask") {
+      const requestedWait = args.waitSec !== undefined ? Number(args.waitSec) : 45;
+      const safeWaitSec = Number.isFinite(requestedWait)
+        ? Math.max(0, Math.min(110, Math.round(requestedWait)))
+        : 45;
+      return bridgeApi("POST", "/api/peer-coordination/ask", {
+        caller,
+        ...(Array.isArray(args.peerIds) ? { peerIds: args.peerIds } : {}),
+        ...(args.broadcast ? { broadcast: String(args.broadcast) } : {}),
+        question: String(args.question || ""),
+        ...(args.delivery ? { delivery: String(args.delivery) } : {}),
+        waitSec: safeWaitSec,
+      });
+    }
+    if (name === "peer_reply") {
+      return bridgeApi("POST", "/api/peer-coordination/reply", {
+        caller,
+        inquiryId: String(args.inquiryId || ""),
+        answer: String(args.answer || ""),
+      });
+    }
     throw new Error(`Unknown tool: ${name}`);
   }
 
@@ -452,8 +619,8 @@ export function createMcpHandler({
           capabilities: { tools: { listChanged: false } },
           serverInfo: SERVER_INFO,
           instructions:
-            "Use subagent_spawn to delegate work to Codex (GPT), Claude Code, or Antigravity (Gemini) subagents managed by SCOPE. " +
-            "Always prefer isolation='readonly' for audits/research and isolation='worktree' for code edits so the main project directory stays clean.",
+            "Use subagent_spawn to delegate work to Codex (GPT), Claude Code, or Antigravity (Gemini) subagents managed by SCOPE (prefer isolation='readonly' for audits and 'worktree' for code edits). " +
+            "Use peer_list, peer_peek, peer_ask, and peer_reply to coordinate with other live or same-directory resident/recent sessions across Claude, Codex, and Antigravity (always prefer zero-disturbance peer_peek before peer_ask, and reply promptly with peer_reply when receiving a [SCOPE 跨会话协调询问] inquiry).",
         },
       };
     }
