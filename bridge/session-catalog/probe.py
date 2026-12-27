@@ -1106,13 +1106,24 @@ def agy_entries():
             columns = {row[1] for row in connection.execute("PRAGMA table_info(conversation_summaries)")}
             has_project = "project_id" in columns
             has_parent = "parent_conversation_id" in columns
+            has_spawner = "spawner_conversation_id" in columns
+            has_non_top_level = "non_top_level" in columns
+            has_status = "status" in columns
             select_cols = ["conversation_id", "title", "preview", "workspace_uris", "last_modified_time"]
             if has_project:
                 select_cols.append("project_id")
             if has_parent:
                 select_cols.append("parent_conversation_id")
+            if has_spawner:
+                select_cols.append("spawner_conversation_id")
+            if has_non_top_level:
+                select_cols.append("non_top_level")
+            if has_status:
+                select_cols.append("status")
             rows = connection.execute("SELECT " + ",".join(select_cols) + " FROM conversation_summaries").fetchall()
             brain_root = (agy_root / "brain").resolve()
+            active_db_children = {}
+            top_rows = []
             for row in rows:
                 sid, title, preview, workspaces, updated = row[:5]
                 idx = 5
@@ -1120,8 +1131,29 @@ def agy_entries():
                 if has_project:
                     idx += 1
                 parent_id = row[idx] if has_parent else ""
-                if isinstance(parent_id, str) and parent_id.strip():
+                if has_parent:
+                    idx += 1
+                spawner_id = row[idx] if has_spawner else ""
+                if has_spawner:
+                    idx += 1
+                non_top_level = row[idx] if has_non_top_level else 0
+                if has_non_top_level:
+                    idx += 1
+                row_status = row[idx] if has_status else ""
+                owner_id = (
+                    parent_id.strip()
+                    if isinstance(parent_id, str) and parent_id.strip()
+                    else spawner_id.strip()
+                    if isinstance(spawner_id, str) and spawner_id.strip()
+                    else ""
+                )
+                is_non_top = non_top_level in (1, True, "1", "true", "True")
+                if owner_id or is_non_top:
+                    if owner_id and isinstance(row_status, str) and "RUNNING" in row_status.upper():
+                        active_db_children[owner_id] = active_db_children.get(owner_id, 0) + 1
                     continue
+                top_rows.append((sid, title, preview, workspaces, updated, project_id))
+            for sid, title, preview, workspaces, updated, project_id in top_rows:
                 try:
                     workspaces = json.loads(workspaces or "[]")
                 except ValueError:
@@ -1142,6 +1174,7 @@ def agy_entries():
                 if is_desktop:
                     item["desktop"] = True
                 # Metadata only: scans never transfer conversation bodies.
+                active_sub_count = active_db_children.get(sid, 0)
                 if isinstance(sid, str) and sid and all(c.isalnum() or c in "-_" for c in sid):
                     folder = agy_root / "brain" / sid / ".system_generated/logs"
                     for name in ("transcript_full.jsonl", "transcript.jsonl"):
@@ -1150,12 +1183,12 @@ def agy_entries():
                             stat = tf.stat()
                             item["historyVersion"] = f"{name}:{stat.st_mtime_ns}:{stat.st_size}"
                             if now_ts - stat.st_mtime < 600:
-                                active = agy_active_subagents(brain_root, tf, now_ts)
-                                if active > 0:
-                                    item["activeSubagents"] = active
+                                active_sub_count = max(active_sub_count, agy_active_subagents(brain_root, tf, now_ts))
                             break
                         except OSError:
                             continue
+                if active_sub_count > 0:
+                    item["activeSubagents"] = active_sub_count
                 dedup_key = (profile_name, sid)
                 prev = by_key.get(dedup_key)
                 if prev is None:

@@ -217,3 +217,64 @@ test("probe.py preserves initial launch cwd for Claude sessions despite transien
   assert.equal(entry?.cwd, "/work/myrepo");
   assert.equal(entry?.subagentOf, undefined);
 });
+
+test("probe.py excludes AGY workflow/non-top-level child sessions via spawner_conversation_id and non_top_level", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-agy-non-top-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const agyDir = path.join(home, ".gemini", "antigravity-cli");
+  await mkdir(agyDir, { recursive: true });
+  const dbPath = path.join(agyDir, "conversation_summaries.db");
+
+  const seed = spawnSync(
+    pythonExecutable(),
+    [
+      "-c",
+      `import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("""CREATE TABLE conversation_summaries(
+  conversation_id TEXT,
+  title TEXT,
+  preview TEXT,
+  workspace_uris TEXT,
+  last_modified_time TEXT,
+  project_id TEXT,
+  parent_conversation_id TEXT,
+  spawner_conversation_id TEXT,
+  non_top_level INTEGER,
+  status TEXT
+)""")
+con.execute("INSERT INTO conversation_summaries VALUES ('parent-main-1', 'Main Session', 'Main Session', '[\\\"file:///work/UniRUA\\\"]', '2026-12-27T13:19:32Z', 'default-cli-project', '', '', 0, 'CASCADE_RUN_STATUS_IDLE')")
+con.execute("INSERT INTO conversation_summaries VALUES ('wf-batch-1', '', 'Audit Batch 1/7', '[\\\"file:///work/UniRUA\\\"]', '2026-12-27T13:20:00Z', 'default-cli-project', '', 'parent-main-1', 1, 'CASCADE_RUN_STATUS_RUNNING')")
+con.execute("INSERT INTO conversation_summaries VALUES ('legacy-sub-1', '', 'Legacy Subagent', '[\\\"file:///work/UniRUA\\\"]', '2026-12-27T13:20:01Z', 'default-cli-project', 'parent-main-1', 'parent-main-1', 1, 'CASCADE_RUN_STATUS_IDLE')")
+con.execute("INSERT INTO conversation_summaries VALUES ('headless-worker-1', '', 'Headless helper', '[\\\"file:///work/UniRUA\\\"]', '2026-12-27T13:20:02Z', 'default-cli-project', '', '', 1, 'CASCADE_RUN_STATUS_IDLE')")
+con.commit()
+con.close()`,
+      dbPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: path.join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    PYTHONIOENCODING: "utf-8",
+  };
+  const script = await readFile(new URL("../bridge/session-catalog/probe.py", import.meta.url), "utf8");
+  const result = spawnSync(
+    pythonExecutable(),
+    ["-", Buffer.from(JSON.stringify({ operation: "scan" })).toString("base64url")],
+    { input: script, env, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const scanned = JSON.parse(result.stdout);
+  const agyEntries = scanned.entries.filter((e) => e.provider === "antigravity");
+  assert.deepEqual(
+    agyEntries.map((e) => e.sessionId),
+    ["parent-main-1"],
+  );
+  assert.equal(agyEntries[0].activeSubagents, 1);
+});

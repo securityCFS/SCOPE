@@ -559,6 +559,70 @@ con.close()`,
   assert.equal(wf.steps[1].kind, "assistant");
 });
 
+test("AGY recovers workflow subagents linked via spawner_conversation_id when parent_conversation_id is empty", async (t) => {
+  const f = await fixture(t);
+  const agyBase = path.resolve(path.dirname(f.filename), "../../../..");
+  const brainRoot = path.join(agyBase, "brain");
+  const childId = "wf-batch-001";
+  const childDir = path.join(brainRoot, childId, ".system_generated/logs");
+  await mkdir(childDir, { recursive: true });
+  await writeFile(
+    path.join(childDir, "transcript.jsonl"),
+    [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        status: "DONE",
+        created_at: "2026-12-27T13:19:02Z",
+        content: "<USER_REQUEST>\nAudit Batch 1/7 of RUABench tasks\n</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-4-neon-high",
+        content: "Batch 1/7 audit complete.",
+        tool_calls: [],
+      },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join("\n") + "\n",
+  );
+
+  const dbPath = path.join(agyBase, "conversation_summaries.db");
+  const seed = spawnSync(
+    pythonExecutable(),
+    [
+      "-c",
+      `import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE conversation_summaries(conversation_id, title, preview, agent_name, parent_conversation_id, spawner_conversation_id, non_top_level, nesting_depth, last_modified_time, killed)")
+con.execute("INSERT INTO conversation_summaries VALUES ('wf-batch-001', '', 'Audit Batch 1/7 of RUABench tasks', 'self', '', 'test-session', 1, 0, '2026-12-27T13:20:05Z', 0)")
+con.commit()
+con.close()`,
+      dbPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+
+  await f.write([row(0, "Run 7 parallel audit batches")]);
+
+  const res = f.probe();
+  assert.equal(res.totalSubagents, 1);
+  assert.equal(res.subagents.length, 1);
+  assert.equal(res.subagents[0].id, childId);
+  assert.equal(res.subagents[0].role, "Audit Batch 1/7 of RUABench tasks");
+  assert.equal(res.subagents[0].status, "completed");
+
+  const wf = f.probe({ operation: "subagent_workflow", subagentId: childId });
+  assert.equal(wf.found, true);
+  assert.equal(wf.steps.length, 2);
+  assert.equal(wf.steps[0].text, "Audit Batch 1/7 of RUABench tasks");
+  assert.equal(wf.steps[1].text, "Batch 1/7 audit complete.");
+});
+
 test("historyContainsTurn and historyContainsUserPrompt deduplicate multi-prompt (steered/queued) turns and running prompts", () => {
   const baseMs = Date.parse("2026-12-01T04:11:08Z");
   const messages = [

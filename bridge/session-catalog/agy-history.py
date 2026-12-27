@@ -499,16 +499,18 @@ def _db_subagents(agy_base, parent_sid):
     try:
         conn = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.5)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
-        if "parent_conversation_id" not in cols:
+        owner_cols = [c for c in ("parent_conversation_id", "spawner_conversation_id") if c in cols]
+        if not owner_cols:
             return []
         select_cols = ["conversation_id"]
         for opt in ("title", "preview", "agent_name", "nesting_depth", "last_modified_time", "killed"):
             if opt in cols:
                 select_cols.append(opt)
         order_col = "last_modified_time ASC" if "last_modified_time" in cols else "rowid ASC"
+        where_sql = " OR ".join(f"{col} = ?" for col in owner_cols)
         rows = conn.execute(
-            f"SELECT {','.join(select_cols)} FROM conversation_summaries WHERE parent_conversation_id = ? ORDER BY {order_col}",
-            (parent_sid,),
+            f"SELECT {','.join(select_cols)} FROM conversation_summaries WHERE {where_sql} ORDER BY {order_col}",
+            tuple(parent_sid for _ in owner_cols),
         ).fetchall()
         out = []
         for row in rows:
@@ -1020,12 +1022,13 @@ def _verify_subagent_ownership(agy_base, root, parent_sid, child_sid, child_file
         try:
             conn = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.5)
             cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
-            if "parent_conversation_id" in cols:
+            owner_cols = [c for c in ("parent_conversation_id", "spawner_conversation_id") if c in cols]
+            if owner_cols:
                 row = conn.execute(
-                    "SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+                    f"SELECT {','.join(owner_cols)} FROM conversation_summaries WHERE conversation_id = ?",
                     (child_sid,),
                 ).fetchone()
-                if row and row[0] == parent_sid:
+                if row and any(val == parent_sid for val in row):
                     return True
         except sqlite3.Error:
             pass
