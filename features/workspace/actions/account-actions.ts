@@ -304,25 +304,39 @@ export async function activateAuthProfile(
       SetStateAction<{ kind: "success" | "error"; text: string } | null>
     >;
   },
-  profile: AuthProfile,
+  profile: AuthProfile | null,
 ) {
-  if (!accountHost || profile.active) return;
-  setBusyAction(`profile-activate:${profile.slug}`);
+  if (!accountHost) return;
+  if (profile && profile.active) return;
+  const busyKey = profile
+    ? `profile-activate:${profile.slug}`
+    : "profile-activate:__default__";
+  setBusyAction(busyKey);
   try {
     await postJson<{
       runningSessions: number;
       restartRequired: boolean;
-    }>("/api/auth/profiles/activate", {
-      host: accountHost,
-      slug: profile.slug,
-      name: profile.name,
-      account: profile.account,
-    });
+    }>(
+      "/api/auth/profiles/activate",
+      profile
+        ? {
+            host: accountHost,
+            slug: profile.slug,
+            name: profile.name,
+            account: profile.account,
+          }
+        : {
+            host: accountHost,
+            slug: "",
+          },
+    );
     await loadAccountProfiles(accountHost);
     reloadModelsForHost(accountHost);
     setActionNotice({
       kind: "success",
-      text: `${hostLabel(accountHost)} 新 App Server 会话默认使用 ${profile.name}；现有会话及终端账号保持不变，无需重启。`,
+      text: profile
+        ? `${hostLabel(accountHost)} 新 App Server 会话默认使用 ${profile.name}；现有会话及终端账号保持不变，无需重启。`
+        : `${hostLabel(accountHost)} 新 App Server 会话已切回主机默认登录（~/.codex/auth.json）；现有会话保持不变。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });

@@ -695,12 +695,19 @@ export function createAccountQuotaService({
     { connectionKey = "active", force = false } = {},
   ) {
     const normalizedKey = connectionKey || "active";
-    return runCoalesced(`${hostAlias}:single:${normalizedKey}`, force, async () => {
+    const profileSlug = normalizedKey.startsWith("profile:")
+      ? normalizedKey.slice("profile:".length)
+      : normalizedKey.startsWith("account-")
+        ? normalizedKey.slice("account-".length)
+        : "";
+    const liveConnKey = profileSlug ? `account-${profileSlug}` : normalizedKey;
+    return runCoalesced(`${hostAlias}:single:${liveConnKey}`, force, async () => {
       const publicState = appServerManager.publicState();
       const liveConn = publicState.connections.find(
         (conn) =>
           conn.host === hostAlias &&
-          (conn.connectionKey || "active") === normalizedKey &&
+          ((conn.connectionKey || "active") === liveConnKey ||
+            (conn.connectionKey || "active") === normalizedKey) &&
           conn.status === "connected",
       );
       if (liveConn) {
@@ -718,7 +725,7 @@ export function createAccountQuotaService({
           const quota = await appServerManager.getRateLimits(
             hostAlias,
             hostCodexExecutable(hostEntry),
-            normalizedKey,
+            liveConn.connectionKey || liveConnKey,
           );
           return {
             host: hostAlias,
@@ -739,9 +746,7 @@ export function createAccountQuotaService({
       }
 
       try {
-        const slug = normalizedKey.startsWith("profile:")
-          ? normalizedKey.slice("profile:".length)
-          : "";
+        const slug = profileSlug;
         if (slug && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(slug)) {
           throw new Error("Profile 标识无效");
         }

@@ -11,6 +11,12 @@ from datetime import datetime, timezone
 action, slug, encoded = sys.argv[1:4]
 payload = json.loads(base64.b64decode(encoded).decode("utf-8"))
 root = os.path.realpath(os.path.expanduser("~/.codex/scope-auth-profiles"))
+if action == "clear-default":
+    marker_path = os.path.join(root, "active")
+    if os.path.isfile(marker_path):
+        os.remove(marker_path)
+    print(json.dumps({"ok": True, "slug": "", "action": action}, separators=(",", ":")))
+    sys.exit(0)
 profile_dir = os.path.realpath(os.path.join(root, slug))
 if os.path.commonpath([root, profile_dir]) != root or profile_dir == root:
     raise RuntimeError("拒绝访问 Profile 根目录之外的路径")

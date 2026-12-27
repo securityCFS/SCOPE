@@ -77,15 +77,18 @@ export function ComposerControls({
   const root = useRef<HTMLDivElement>(null);
   const agentHost = agent?.host || "";
   const activeConnKey =
-    session?.profileAssignment?.status === "applied" &&
+    session?.connectionKey ||
+    (session?.profileAssignment?.status === "applied" &&
     session.profileAssignment.profile
-      ? `profile:${session.profileAssignment.profile}`
-      : "active";
+      ? `account-${session.profileAssignment.profile}`
+      : "active");
   const quotaKey = `${agentHost}:${activeConnKey}`;
-  const hostReachable = Boolean(
-    agentHost &&
-      workspace.snapshot.hosts.find((host) => host.alias === agentHost)
-        ?.reachable,
+  const agentHostInfo = agentHost
+    ? workspace.snapshot.hosts.find((host) => host.alias === agentHost) || null
+    : null;
+  const hostReachable = Boolean(agentHostInfo?.reachable);
+  const supportsPerSessionProfile = Boolean(
+    agentHost && (agentHost !== LOCAL_HOST || agentHostInfo?.nativeCliSupported),
   );
   const connQuota = agentHost
     ? workspace.snapshot.appServer.connections.find(
@@ -432,7 +435,7 @@ export function ComposerControls({
                   账号管理
                 </button>
               </div>
-              {session && agent.host !== LOCAL_HOST && (
+              {session && supportsPerSessionProfile && (
                 <SessionProfileControl
                   host={agent.host}
                   sessionId={session.sessionId}

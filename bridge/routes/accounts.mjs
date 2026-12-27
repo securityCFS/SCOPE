@@ -223,24 +223,45 @@ export function authRoutes(context) {
         );
         if (!host?.reachable) throw new Error("所选主机当前不可连接");
         assertProfilesSupported(host.alias);
-        const slug = checkedProfileSlug(body.slug);
-        const profile = { slug, name: String(body.name || slug).slice(0, 80) };
-        // Account metadata already lives beside the remote profile. Never accept
-        // credential-shaped data echoed back by the browser.
-        await runProfileWrite(host.alias, "select-default", profile, null);
-        await auditLifecycle("host-default-profile-selected", {
-          host: host.alias,
-          profile: slug,
-          existingSessionsUnchanged: true,
-          remoteSessionSignalSent: false,
-        });
+        const rawSlug =
+          body.slug === undefined || body.slug === null
+            ? ""
+            : String(body.slug).trim();
+        let activeProfile = null;
+        if (!rawSlug) {
+          await runProfileWrite(
+            host.alias,
+            "clear-default",
+            { slug: "default", name: "default" },
+            null,
+          );
+          await auditLifecycle("host-default-profile-selected", {
+            host: host.alias,
+            profile: "default",
+            existingSessionsUnchanged: true,
+            remoteSessionSignalSent: false,
+          });
+        } else {
+          const slug = checkedProfileSlug(rawSlug);
+          const profile = { slug, name: String(body.name || slug).slice(0, 80) };
+          // Account metadata already lives beside the remote profile. Never accept
+          // credential-shaped data echoed back by the browser.
+          await runProfileWrite(host.alias, "select-default", profile, null);
+          await auditLifecycle("host-default-profile-selected", {
+            host: host.alias,
+            profile: slug,
+            existingSessionsUnchanged: true,
+            remoteSessionSignalSent: false,
+          });
+          activeProfile = slug;
+        }
         const runningSessions = host.agents.filter(
           (agent) => agent.rollout?.id && !agent.rollout.isSubagent,
         ).length;
         jsonResponse(response, 200, {
           ok: true,
           host: host.alias,
-          activeProfile: slug,
+          activeProfile,
           runningSessions,
           restartRequired: false,
         });

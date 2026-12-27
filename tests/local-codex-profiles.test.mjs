@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { createAccountQuotaService } from "../bridge/account-quotas.mjs";
+import { pythonExecutable } from "../bridge/local/python-probe.mjs";
 import { LocalCodexRuntime, prepareLocalProfileHome } from "../bridge/local/runtime.mjs";
+import { PROFILE_WRITE_PROBE } from "../bridge/probes/profile-write-probe.mjs";
 import { authRoutes } from "../bridge/routes/accounts.mjs";
 import { modelRoutes } from "../bridge/routes/models.mjs";
 import { LOCAL_HOST } from "../lib/execution-host.js";
@@ -195,6 +198,15 @@ test("authRoutes exposes full profile management and Device Auth on @local when 
   assert.equal(activated.payload.activeProfile, "backup");
   assert.equal(activated.payload.restartRequired, false);
 
+  const clearedDefault = await invokeRoute(handler, {
+    method: "POST",
+    path: "/api/auth/profiles/activate",
+    body: { host: LOCAL_HOST, slug: "" },
+  });
+  assert.equal(clearedDefault.status, 200);
+  assert.equal(clearedDefault.payload.activeProfile, null);
+  assert.equal(clearedDefault.payload.restartRequired, false);
+
   const deleted = await invokeRoute(handler, {
     method: "POST",
     path: "/api/auth/profiles/delete",
@@ -210,6 +222,7 @@ test("authRoutes exposes full profile management and Device Auth on @local when 
   assert.ok(calls.some((entry) => entry[0] === "list" && entry[1] === LOCAL_HOST));
   assert.ok(calls.some((entry) => entry[0] === "loginStart" && entry[1] === LOCAL_HOST));
   assert.ok(calls.some((entry) => entry[0] === "write" && entry[1] === LOCAL_HOST && entry[2] === "select-default"));
+  assert.ok(calls.some((entry) => entry[0] === "write" && entry[1] === LOCAL_HOST && entry[2] === "clear-default"));
   assert.ok(calls.some((entry) => entry[0] === "delete" && entry[1] === LOCAL_HOST && entry[2] === "backup"));
 });
 
@@ -366,6 +379,14 @@ test("createAccountQuotaService probes per-profile quotas on @local when localPr
   assert.equal(quotas.profileQuotas.work?.quota?.primary?.remainingPercent, 40);
   assert.equal(quotas.profileQuotas.backup?.quota?.primary?.remainingPercent, 75);
   assert.deepEqual(probedProfiles.sort(), ["active", "backup", "work"]);
+
+  // readSingleQuota must also resolve AppServerManager's `account-<slug>` connectionKey to the matching profile
+  const byAccountKey = await service.readSingleQuota(LOCAL_HOST, {
+    connectionKey: "account-work",
+    force: true,
+  });
+  assert.equal(byAccountKey.quota?.primary?.remainingPercent, 40);
+  assert.equal(byAccountKey.account?.email, "work@example.com");
 });
 
 test("LocalCodexRuntime validates profile slugs and prepares POSIX isolated profile home safely", async () => {
@@ -422,5 +443,48 @@ test("bridge and AccountsDialog wire POSIX @local through runHostCommand and sup
   );
   assert.match(dialog, /supportsProfileManagement/);
   assert.match(dialog, /reauthAuthProfile/);
+  assert.match(dialog, /activateAuthProfile\(null\)/);
+  assert.match(dialog, /actionNotice/);
   assert.doesNotMatch(dialog, /\{isLocalHost \?\s*\(\s*<p className="account-local-note">/);
+
+  const composer = readFileSync(
+    new URL("../features/conversation/ComposerControls.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(composer, /supportsPerSessionProfile/);
+  assert.match(composer, /nativeCliSupported/);
+  assert.doesNotMatch(composer, /agent\.host !== LOCAL_HOST &&\s*\(\s*<SessionProfileControl/);
+  assert.doesNotMatch(composer, /`profile:\$\{/);
+});
+
+test("PROFILE_WRITE_PROBE clear-default clears active marker without touching auth.json or creating default dir", () => {
+  const tempHome = mkdtempSync(path.join(tmpdir(), "scope-clear-default-"));
+  try {
+    const codexDir = path.join(tempHome, ".codex");
+    const profilesRoot = path.join(codexDir, "scope-auth-profiles");
+    const workHome = path.join(profilesRoot, "work1", "home");
+    mkdirSync(workHome, { recursive: true });
+    writeFileSync(path.join(codexDir, "auth.json"), '{"default":true}\n');
+    writeFileSync(path.join(workHome, "auth.json"), '{"work1":true}\n');
+    writeFileSync(path.join(profilesRoot, "active"), "work1\n");
+
+    const payload = Buffer.from(JSON.stringify({ name: "default", account: null }), "utf8").toString("base64");
+    const res = spawnSync(
+      pythonExecutable(),
+      ["-", "clear-default", "default", payload],
+      {
+        input: PROFILE_WRITE_PROBE,
+        env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome, PYTHONIOENCODING: "utf-8" },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout.trim()), { ok: true, slug: "", action: "clear-default" });
+    assert.equal(existsSync(path.join(profilesRoot, "active")), false);
+    assert.equal(existsSync(path.join(profilesRoot, "default")), false);
+    assert.equal(readFileSync(path.join(codexDir, "auth.json"), "utf8"), '{"default":true}\n');
+    assert.equal(readFileSync(path.join(workHome, "auth.json"), "utf8"), '{"work1":true}\n');
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
 });

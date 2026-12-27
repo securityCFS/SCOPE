@@ -73,6 +73,7 @@ export function AccountsDialog({
   restartHostSessionsForAccount,
   authRestartJob,
   setSshTerminalTarget,
+  actionNotice,
   setActionNotice,
   defaultProvider = "codex",
 }: Pick<
@@ -101,6 +102,7 @@ export function AccountsDialog({
   | "restartHostSessionsForAccount"
   | "authRestartJob"
   | "setSshTerminalTarget"
+  | "actionNotice"
   | "setActionNotice"
 > & {
   defaultProvider?: AccountProviderTab;
@@ -325,6 +327,12 @@ export function AccountsDialog({
   const savedActive = accountProfiles?.profiles.find(
     (profile) => profile.active,
   );
+  const activeCodexQuota =
+    (accountProfiles?.activeProfile
+      ? activeHostQuotas?.profileQuotas?.[accountProfiles.activeProfile]?.quota
+      : null) ||
+    activeHostQuotas?.currentQuota ||
+    null;
   const accountMismatch = Boolean(
     savedActive?.account?.email &&
     accountProfiles?.currentAccount?.email &&
@@ -411,11 +419,11 @@ export function AccountsDialog({
                     tag:
                       accountProfilesLoading && !accountProfiles
                         ? "…"
-                        : accountProfiles?.defaultAuthPresent
-                          ? quotaHeadline(activeHostQuotas?.currentQuota)
+                        : accountProfiles?.defaultAuthPresent || savedActive?.ready
+                          ? quotaHeadline(activeCodexQuota)
                             ? tr(
-                                `剩 ${quotaHeadline(activeHostQuotas?.currentQuota)!.remainingPercent}%`,
-                                `${quotaHeadline(activeHostQuotas?.currentQuota)!.remainingPercent}% left`,
+                                `剩 ${quotaHeadline(activeCodexQuota)!.remainingPercent}%`,
+                                `${quotaHeadline(activeCodexQuota)!.remainingPercent}% left`,
                               )
                             : tr("已登录", "Signed in")
                           : tr("未登录", "Signed out"),
@@ -474,6 +482,33 @@ export function AccountsDialog({
             </div>
           </div>
           <div className="account-profile-body">
+            {actionNotice &&
+              !(
+                activeTab === "antigravity" &&
+                agySwitchStatus?.host === accountHost &&
+                agySwitchStatus.text === actionNotice.text
+              ) && (
+                <div
+                  className={`agy-profile-notice is-${actionNotice.kind}`}
+                  role={actionNotice.kind === "error" ? "alert" : "status"}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                  }}
+                >
+                  <span>{actionNotice.text}</span>
+                  <button
+                    type="button"
+                    aria-label={tr("关闭提示", "Dismiss notice")}
+                    onClick={() => setActionNotice(null)}
+                    style={{ minHeight: 24, padding: "2px 6px" }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
             {activeTab === "claude" && (
               <>
                 <div className="current-account-card">
@@ -831,8 +866,49 @@ export function AccountsDialog({
 
             {activeTab === "codex" && (
               <>
-                <div className="current-account-card">
-              <span>{tr("当前登录", "Active login")}</span>
+                <div
+                  className={`current-account-card${
+                    supportsProfileManagement &&
+                    accountProfiles?.defaultAuthPresent &&
+                    !accountProfiles?.activeProfile
+                      ? " is-active-profile"
+                      : ""
+                  }`}
+                >
+              <div className="agy-profile-card-head">
+                <span>
+                  {supportsProfileManagement
+                    ? tr(
+                        `主机默认登录（${hostLabel(accountHost, locale)} · ~/.codex/auth.json）`,
+                        `Host Default Login (${hostLabel(accountHost, locale)} · ~/.codex/auth.json)`,
+                      )
+                    : tr("当前登录", "Active login")}
+                </span>
+                {supportsProfileManagement && accountProfiles?.defaultAuthPresent && (
+                  <div className="agy-profile-card-actions">
+                    {!accountProfiles.activeProfile ? (
+                      <span className="agy-profile-active-badge">
+                        <Check size={12} />
+                        {tr("新会话默认", "New chat default")}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="primary-action"
+                        disabled={busyAction === "profile-activate:__default__"}
+                        onClick={() => void activateAuthProfile(null)}
+                      >
+                        {busyAction === "profile-activate:__default__" ? (
+                          <LoaderCircle size={13} className="is-spinning" />
+                        ) : (
+                          <Check size={13} />
+                        )}
+                        {tr("设为新会话默认", "Set as default for new chats")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
               <strong>
                 {!accountProfiles && accountProfilesLoading
                   ? tr("正在读取…", "Loading…")
@@ -851,14 +927,17 @@ export function AccountsDialog({
                   ? tr("本机当前登录", "Local active login")
                   : accountProfiles?.activeProfile
                     ? tr(
-                        `已选配置 ${savedActive?.name || accountProfiles.activeProfile}`,
-                        `Active profile ${savedActive?.name || accountProfiles.activeProfile}`,
+                        `新会话默认使用已选配置 ${savedActive?.name || accountProfiles.activeProfile}`,
+                        `New chats default to profile ${savedActive?.name || accountProfiles.activeProfile}`,
                       )
-                    : tr("尚未保存为账号配置", "Unsaved profile")}
+                    : tr("新会话默认使用此主机登录", "New chats use this host login")}
               </small>
-              {accountMismatch && (
-                <small className="account-mismatch">
-                  当前登录与已选配置不同，请核实后再切换。
+              {accountMismatch && savedActive && (
+                <small style={{ color: "var(--muted)" }}>
+                  {tr(
+                    `当前新会话默认已切换到 ${savedActive.name}（${savedActive.account?.email}）；点击右上角「设为新会话默认」可随时切回 ${accountProfiles?.currentAccount?.email}。`,
+                    `New sessions currently default to ${savedActive.name} (${savedActive.account?.email}); click "Set as default" above to switch back to ${accountProfiles?.currentAccount?.email}.`,
+                  )}
                 </small>
               )}
               <QuotaMeterCard
