@@ -148,6 +148,24 @@ def add_dialogue(kind, title, text, timestamp=None, **extra):
     previous_line = last_dialogue_line.get(signature)
     if previous_line is not None and line_count - previous_line <= 4:
         return None
+    # Prevent duplicate assistant replies in the same turn when task_complete's
+    # last_agent_message arrives >4 lines after agent_message/response_item due
+    # to intervening token_count/rate_limit/reasoning lines.
+    if kind == "assistant":
+        cand_stripped = candidate.strip()
+        for prev in reversed(events):
+            if prev["kind"] == "user":
+                break
+            if prev["kind"] == "assistant" and prev["text"].strip() == cand_stripped:
+                if extra.get("phase") == "final_answer" and prev.get("phase") != "final_answer":
+                    prev["phase"] = "final_answer"
+                    prev["category"] = "dialogue"
+                    prev["title"] = title
+                last_dialogue_line[signature] = line_count
+                return None
+    if kind == "user":
+        for key in [k for k in last_dialogue_line if k[0] == "assistant"]:
+            last_dialogue_line.pop(key, None)
     last_dialogue_line[signature] = line_count
     return add_event(kind, title, candidate, timestamp, **extra)
 

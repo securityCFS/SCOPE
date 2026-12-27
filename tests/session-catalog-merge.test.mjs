@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  historyContainsAssistantMessage,
   historyContainsTurn,
   historyContainsUserPrompt,
+  splitHistoryForActiveSpool,
   visibleSpoolTurns,
 } from "../lib/native-history.js";
 import {
@@ -383,4 +385,130 @@ test("historyContainsUserPrompt ignores an older repeated prompt already replied
     ),
     true,
   );
+
+  // Repeating "继续" within 1.5s of a previous turn whose reply finished before sendMs (or lacked createdAt)
+  // must NOT match the old user entry and hide the freshly sent user bubble.
+  const tightMessages = [
+    { role: "user", text: "继续", createdAt: new Date(sendMs - 1_500).toISOString() },
+    { role: "assistant", text: "刚完成的上一轮回复", createdAt: new Date(sendMs - 300).toISOString() },
+  ];
+  assert.equal(historyContainsUserPrompt(tightMessages, "继续", sendMs), false);
+  const noReplyTsMessages = [
+    { role: "user", text: "继续", createdAt: new Date(sendMs - 1_500).toISOString() },
+    { role: "assistant", text: "缺少时间戳的上一轮回复" },
+  ];
+  assert.equal(historyContainsUserPrompt(noReplyTsMessages, "继续", sendMs), false);
+});
+
+test("historyContainsTurn deduplicates Claude auto-compacted turns and 100-item tail-window overflow turns", () => {
+  const t0 = Date.parse("2026-12-26T18:05:41Z");
+  // Fixture 1: Claude turn that auto-compacted mid-turn, inserting a synthetic continuation user message
+  const compactedMessages = [
+    { role: "user", text: "请修复这两项竞态并运行测试", createdAt: new Date(t0 + 12_000).toISOString() },
+    { role: "assistant", text: "我先读相关代码。", createdAt: new Date(t0 + 15_000).toISOString() },
+    {
+      role: "user",
+      text: "This session is being continued from a previous conversation that ran out of context.",
+      createdAt: new Date(t0 + 690_000).toISOString(),
+    },
+    {
+      role: "assistant",
+      text: "## 结论\n\n两项修复都已完成，所有相关测试全部通过。",
+      createdAt: new Date(t0 + 1_200_000).toISOString(),
+    },
+  ];
+  const compactedTurn = {
+    id: "turn-compacted",
+    status: "completed",
+    prompt: "请修复这两项竞态并运行测试",
+    text: "## 结论\n\n两项修复都已完成，所有相关测试全部通过。",
+    createdAt: t0,
+    completedAt: t0 + 1_205_000,
+    events: [
+      { kind: "assistant", at: t0 + 15_000, text: "我先读相关代码。" },
+      { kind: "assistant", at: t0 + 1_200_000, text: "## 结论\n\n两项修复都已完成，所有相关测试全部通过。" },
+    ],
+  };
+  assert.equal(historyContainsTurn(compactedMessages, compactedTurn), true);
+  assert.deepEqual(visibleSpoolTurns(compactedMessages, [compactedTurn]), []);
+
+  // Fixture 2: Long AGY turn whose originating user message scrolled off the 100-item tail window
+  const t1 = Date.parse("2026-12-27T07:27:27Z");
+  const tailOverflowMessages = [
+    { role: "activity", text: "tool output 98", createdAt: new Date(t1 + 900_000).toISOString() },
+    { role: "assistant", text: "正在收尾校验全部结果。", createdAt: new Date(t1 + 1_200_000).toISOString() },
+    { role: "activity", text: "tool output 99", createdAt: new Date(t1 + 1_400_000).toISOString() },
+    {
+      role: "assistant",
+      text: "两项冻结验证与 CPU 并发审计已全部完成，完整报告已落盘。",
+      createdAt: new Date(t1 + 1_534_000).toISOString(),
+    },
+  ];
+  const overflowTurn = {
+    id: "turn-overflow",
+    status: "completed",
+    prompt: "请分担两项 GPU 验证并输出完整报告",
+    text: "先启动脚本。\n\n正在收尾校验全部结果。\n\n两项冻结验证与 CPU 并发审计已全部完成，完整报告已落盘。",
+    createdAt: t1,
+    completedAt: t1 + 1_555_000,
+    events: [
+      { kind: "assistant", at: t1 + 1_200_000, text: "正在收尾校验全部结果。" },
+      { kind: "assistant", at: t1 + 1_535_000, text: "\n\n两项冻结验证与 CPU 并发审计已全部完成，完整报告已落盘。" },
+    ],
+  };
+  assert.equal(historyContainsTurn(tailOverflowMessages, overflowTurn), true);
+  assert.deepEqual(visibleSpoolTurns(tailOverflowMessages, [overflowTurn]), []);
+});
+
+test("splitHistoryForActiveSpool prevents duplicate live replies and keeps just-sent prompts in chronological order", () => {
+  const tPrev = Date.parse("2026-12-27T08:00:00Z");
+  const tLive = Date.parse("2026-12-27T09:00:00Z");
+  const diskMessages = [
+    { id: "m1", role: "user", text: "旧问题", createdAt: new Date(tPrev).toISOString() },
+    { id: "m2", role: "assistant", text: "旧回复", createdAt: new Date(tPrev + 10_000).toISOString() },
+    { id: "m3", role: "user", text: "新发送的问题", createdAt: new Date(tLive + 1_000).toISOString() },
+    { id: "m4", role: "assistant", text: "正在分析日志，马上给你结论。", createdAt: new Date(tLive + 5_000).toISOString() },
+    { id: "m5", role: "user", text: "顺便也看下错误栈", createdAt: new Date(tLive + 9_000).toISOString() },
+  ];
+  const liveTurn = {
+    id: "live-turn-1",
+    status: "running",
+    prompt: "新发送的问题",
+    text: "",
+    createdAt: tLive,
+    events: [
+      { kind: "tool", at: tLive + 2_000, name: "Bash" },
+      { kind: "assistant", at: tLive + 5_000, text: "正在分析日志，马上给你结论。" },
+      { kind: "user", at: tLive + 9_000, text: "顺便也看下错误栈" },
+    ],
+  };
+
+  const split = splitHistoryForActiveSpool(diskMessages, [liveTurn]);
+  assert.equal(split.trimmed, true);
+  assert.deepEqual(
+    split.messages.map((m) => m.id),
+    ["m1", "m2"],
+    "NativeHistoryView must stop strictly before the active spool turn",
+  );
+  // Against the sliced history, neither the initial prompt nor follow-up prompt is hidden,
+  // and assistant reply renders exactly once inside the live spool turn.
+  assert.equal(historyContainsUserPrompt(split.messages, "新发送的问题", tLive), false);
+  assert.equal(historyContainsUserPrompt(split.messages, "顺便也看下错误栈", tLive + 9_000), false);
+  assert.equal(
+    historyContainsAssistantMessage(diskMessages, "正在分析日志，马上给你结论。", tLive),
+    true,
+  );
+  assert.equal(
+    historyContainsAssistantMessage(split.messages, "正在分析日志，马上给你结论。", tLive),
+    false,
+  );
+
+  // When a long running turn pushes its prompt off the tail window, overlapping tail messages are also trimmed
+  const longRunningTail = [
+    { id: "a1", role: "activity", text: "step 1", createdAt: new Date(tLive + 20_000).toISOString() },
+    { id: "a2", role: "assistant", text: "中间汇报", createdAt: new Date(tLive + 30_000).toISOString() },
+  ];
+  const tailSplit = splitHistoryForActiveSpool(longRunningTail, [liveTurn]);
+  assert.equal(tailSplit.trimmed, true);
+  assert.deepEqual(tailSplit.messages, []);
 });

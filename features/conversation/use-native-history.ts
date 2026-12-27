@@ -104,6 +104,32 @@ export type NativeHistory = {
   version?: string;
   reset?: boolean;
 };
+function historyMessagesUnchanged(
+  prev: NativeHistoryMessage[],
+  next: NativeHistoryMessage[],
+): boolean {
+  if (prev.length !== next.length) return false;
+  if (prev.length === 0) return true;
+  const checkIndices = [0, prev.length - 1];
+  if (prev.length > 2) checkIndices.push(prev.length - 2);
+  for (const idx of checkIndices) {
+    const a = prev[idx];
+    const b = next[idx];
+    if (
+      a.id !== b.id ||
+      a.role !== b.role ||
+      a.createdAt !== b.createdAt ||
+      a.text !== b.text ||
+      a.thinking !== b.thinking ||
+      a.activity !== b.activity ||
+      a.errorCode !== b.errorCode
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function useNativeHistory(
   entry: CatalogEntry,
   sessionId?: string | null,
@@ -142,11 +168,15 @@ export function useNativeHistory(
           if (request !== state.generation || controller.signal.aborted) return;
           state.failures = 0;
           setHistory((previous) => {
+            const sameVersionOrMessages =
+              value.version && previous?.version
+                ? previous.version === value.version
+                : Boolean(previous) &&
+                  historyMessagesUnchanged(previous!.messages, value.messages);
             if (
               before === undefined &&
               previous &&
-              value.version &&
-              previous.version === value.version &&
+              sameVersionOrMessages &&
               !value.reset &&
               previous.messages.length === value.messages.length &&
               (previous.totalSubagents || 0) === (value.totalSubagents || 0) &&

@@ -1577,7 +1577,16 @@ elif config.get("operation") == "dialogue":
                             **({"createdAt": ts} if ts else {}),
                         })
                 messages.extend(other_outbound)
-    payload = {"messages": messages[-120:], "limited": os.path.getsize(filename) > max_tail or len(messages) > 120}
+    try:
+        st = os.stat(filename)
+        dialogue_version = f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        dialogue_version = ""
+    payload = {
+        "messages": messages[-120:],
+        "limited": os.path.getsize(filename) > max_tail or len(messages) > 120,
+        **({"version": dialogue_version} if dialogue_version else {}),
+    }
     if provider == "claude":
         payload["subagents"] = list(reversed(subs))
         payload["totalSubagents"] = total_subs

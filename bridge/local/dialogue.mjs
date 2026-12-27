@@ -6,7 +6,8 @@ function contentText(content) {
     .map((part) =>
       typeof part === "string"
         ? part
-        : part.text || (part.type === "image" ? "[图片]" : ""),
+        : part.text ||
+          (part.type === "image" || part.type === "localImage" ? "[图片]" : ""),
     )
     .join("\n");
 }

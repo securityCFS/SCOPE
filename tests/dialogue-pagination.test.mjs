@@ -138,3 +138,41 @@ test("unwraps subagent notifications into Markdown subagent replies", async (t) 
   assert.match(reply.title, /^Subagent 019fd75b · completed$/);
   assert.doesNotMatch(reply.text, /subagent_notification|\\n/);
 });
+
+test("DIALOGUE_PROBE deduplicates task_complete last_agent_message even >4 lines after assistant message", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "scope-dup-asst-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "rollout.jsonl");
+  const lines = [
+    event("session_meta", { id: "dup-test", cwd: "/workspace/test" }, "2026-08-10T00:00:00Z"),
+    event("event_msg", { type: "user_message", message: "请修复这个 bug" }, "2026-08-10T00:00:01Z"),
+    event(
+      "response_item",
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "已修复并验证通过。" }] },
+      "2026-08-10T00:00:05Z",
+    ),
+    // Intervening >4 metadata/token_count/system rows before task_complete
+    ...Array.from({ length: 8 }, (_, idx) =>
+      event("event_msg", { type: "token_count", total: 100 + idx }, `2026-08-10T00:00:${String(6 + idx).padStart(2, "0")}Z`),
+    ),
+    event(
+      "event_msg",
+      { type: "task_complete", last_agent_message: "已修复并验证通过。" },
+      "2026-08-10T00:00:15Z",
+    ),
+    // A separate second turn with the exact same reply MUST still be kept
+    event("event_msg", { type: "user_message", message: "再确认一次" }, "2026-08-10T00:01:00Z"),
+    event(
+      "event_msg",
+      { type: "task_complete", last_agent_message: "已修复并验证通过。" },
+      "2026-08-10T00:01:05Z",
+    ),
+  ];
+  await writeFile(filename, `${lines.join("\n")}\n`, "utf8");
+
+  const result = runProbe(await dialogueProbe(), filename, "full");
+  const assistants = result.events.filter((e) => e.kind === "assistant");
+  assert.equal(assistants.length, 2, "one reply per turn, never duplicated within turn 1");
+  assert.equal(assistants[0].phase, "final_answer");
+  assert.equal(assistants[1].phase, "final_answer");
+});

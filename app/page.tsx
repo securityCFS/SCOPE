@@ -297,7 +297,7 @@ function HomeShell() {
           />
         ) : catalog.selected ? (
           <NativeConversation
-            key={catalog.selected.key}
+            key={catalog.selectionKey}
             entry={catalog.selected}
             management={workspace.snapshot.management}
             localCliSupported={localCliSupported}

@@ -452,6 +452,8 @@ export function SessionConversation({
                 sentAt: workspace.pendingInstruction.sentAt,
                 sending: workspace.pendingInstruction.sending,
                 baselineUserId: workspace.pendingInstruction.baselineUserId,
+                baselineAssistantId:
+                  workspace.pendingInstruction.baselineAssistantId,
                 baselineLoaded: workspace.pendingInstruction.baselineLoaded,
               }
             : null

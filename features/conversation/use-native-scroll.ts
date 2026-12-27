@@ -9,6 +9,7 @@ import {
 } from "react";
 
 const BOTTOM_THRESHOLD_PX = 80;
+const UPWARD_INTENT_COOLDOWN_MS = 400;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -25,11 +26,13 @@ function prefersReducedMotion(): boolean {
 export function useNativeScroll({
   history,
   turns,
+  contentKey,
   ready,
   working,
 }: {
   history: unknown;
-  turns: unknown;
+  turns?: unknown;
+  contentKey?: string;
   ready: boolean;
   working: boolean;
 }) {
@@ -37,13 +40,16 @@ export function useNativeScroll({
   const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const settled = useRef(false);
+  const didInitialSync = useRef(false);
   const lastScrollTop = useRef(0);
+  const lastSyncedHeight = useRef(0);
   const interacting = useRef(false);
   const lastUpwardIntentAt = useRef(0);
   const prevContentRef = useRef<{ history: unknown; turns: unknown }>({
     history,
     turns,
   });
+  const prevContentKeyRef = useRef<string | undefined>(contentKey);
   const historyRef = useRef<unknown>(history);
   const anchor = useRef<{
     height: number;
@@ -71,25 +77,29 @@ export function useNativeScroll({
     historyRef.current = history;
   }, [history]);
 
-  const syncToBottom = useCallback((smooth = false) => {
-    const element = scroll.current;
-    if (!element) return;
-    if (
-      smooth &&
-      typeof element.scrollTo === "function" &&
-      !prefersReducedMotion()
-    ) {
-      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
-    } else {
-      element.scrollTop = element.scrollHeight;
-    }
-    lastScrollTop.current = element.scrollTop;
-    updateAtBottom(true);
-    updateHasUnread(false);
-  }, [updateAtBottom, updateHasUnread]);
+  const syncToBottom = useCallback(
+    (smooth = false) => {
+      const element = scroll.current;
+      if (!element) return;
+      if (
+        smooth &&
+        typeof element.scrollTo === "function" &&
+        !prefersReducedMotion()
+      ) {
+        element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+      } else {
+        element.scrollTop = element.scrollHeight;
+      }
+      lastScrollTop.current = element.scrollTop;
+      lastSyncedHeight.current = element.scrollHeight;
+      updateAtBottom(true);
+      updateHasUnread(false);
+    },
+    [updateAtBottom, updateHasUnread],
+  );
 
-  // Passive touch, pointer, and wheel listeners prevent auto-scroll from
-  // fighting the user's finger or mouse drag during streaming or viewport shifts.
+  // Passive touch, pointer, wheel, and keyboard listeners prevent auto-scroll
+  // from fighting the user's finger, wheel, keyboard, or scrollbar drag.
   useEffect(() => {
     const element = scroll.current;
     if (!element || typeof element.addEventListener !== "function") return;
@@ -97,9 +107,9 @@ export function useNativeScroll({
     let touchStartY = 0;
 
     const detachFollow = () => {
+      lastUpwardIntentAt.current = Date.now();
       if (!settled.current) return;
       if (element.scrollHeight <= element.clientHeight + 2) return;
-      lastUpwardIntentAt.current = Date.now();
       follow.current = false;
       updateAtBottom(false);
     };
@@ -115,8 +125,10 @@ export function useNativeScroll({
       if (event.touches.length !== 1) return;
       const dy = event.touches[0].clientY - touchStartY;
       // Finger dragging downward means scrolling UP into message history
-      if (dy > 10 && follow.current) {
+      if (dy > 10) {
         detachFollow();
+      } else if (dy < -10) {
+        lastUpwardIntentAt.current = 0;
       }
     };
 
@@ -141,7 +153,20 @@ export function useNativeScroll({
     };
 
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2 && follow.current) {
+      if (event.deltaY < -2) {
+        detachFollow();
+      } else if (event.deltaY > 2) {
+        lastUpwardIntentAt.current = 0;
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "PageUp" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        (event.key === " " && event.shiftKey)
+      ) {
         detachFollow();
       }
     };
@@ -154,6 +179,7 @@ export function useNativeScroll({
     window.addEventListener("pointerup", onPointerEnd, { passive: true });
     window.addEventListener("pointercancel", onPointerEnd, { passive: true });
     element.addEventListener("wheel", onWheel, { passive: true });
+    element.addEventListener("keydown", onKeyDown, { passive: true });
 
     return () => {
       element.removeEventListener("touchstart", onTouchStart);
@@ -164,6 +190,7 @@ export function useNativeScroll({
       window.removeEventListener("pointerup", onPointerEnd);
       window.removeEventListener("pointercancel", onPointerEnd);
       element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("keydown", onKeyDown);
     };
   }, [updateAtBottom]);
 
@@ -171,24 +198,43 @@ export function useNativeScroll({
     const element = scroll.current;
     const hasTurns = Array.isArray(turns) ? turns.length > 0 : Boolean(turns);
     if (!element || (!ready && !hasTurns)) return;
+    const justSettled = !settled.current && ready;
     if (ready) settled.current = true;
     if (anchor.current) {
       if (anchor.current.history !== history) {
         element.scrollTop =
           anchor.current.top + element.scrollHeight - anchor.current.height;
         lastScrollTop.current = element.scrollTop;
+        lastSyncedHeight.current = element.scrollHeight;
         anchor.current = null;
       }
       return;
     }
     const contentChanged =
-      prevContentRef.current.history !== history ||
-      prevContentRef.current.turns !== turns;
+      contentKey !== undefined
+        ? prevContentKeyRef.current !== contentKey
+        : prevContentRef.current.history !== history ||
+          prevContentRef.current.turns !== turns;
+    prevContentKeyRef.current = contentKey;
     prevContentRef.current = { history, turns };
     if (follow.current && !interacting.current) {
+      const distanceFromBottom =
+        element.scrollHeight - element.scrollTop - element.clientHeight;
+      const needsSync =
+        justSettled ||
+        !didInitialSync.current ||
+        contentChanged ||
+        element.scrollHeight !== lastSyncedHeight.current ||
+        distanceFromBottom > 2;
+      if (!needsSync) return;
+      didInitialSync.current = true;
       syncToBottom();
       const frame = requestAnimationFrame(() => {
-        if (follow.current && !anchor.current && !interacting.current) {
+        if (!follow.current || anchor.current || interacting.current) return;
+        const el = scroll.current;
+        if (!el) return;
+        const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (el.scrollHeight !== lastSyncedHeight.current || remaining > 2) {
           syncToBottom();
         }
       });
@@ -201,15 +247,25 @@ export function useNativeScroll({
     if (!follow.current && settled.current && contentChanged) {
       updateHasUnread(true);
     }
-  }, [history, turns, ready, working, syncToBottom, updateHasUnread]);
+  }, [history, turns, contentKey, ready, working, syncToBottom, updateHasUnread]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
+      const element = scroll.current;
       if (
-        settled.current &&
-        follow.current &&
-        !anchor.current &&
-        !interacting.current
+        !element ||
+        !settled.current ||
+        !follow.current ||
+        anchor.current ||
+        interacting.current
+      ) {
+        return;
+      }
+      const distanceFromBottom =
+        element.scrollHeight - element.scrollTop - element.clientHeight;
+      if (
+        element.scrollHeight !== lastSyncedHeight.current ||
+        distanceFromBottom > 2
       ) {
         syncToBottom();
       }
@@ -227,19 +283,20 @@ export function useNativeScroll({
     const nearBottom = distanceFromBottom < BOTTOM_THRESHOLD_PX;
     const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
     const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
-    const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 260;
+    const recentUpwardIntent =
+      Date.now() - lastUpwardIntentAt.current < UPWARD_INTENT_COOLDOWN_MS;
 
     if (scrolledUp) {
       follow.current = false;
       updateAtBottom(false);
-    } else if (nearBottom && !recentUpwardIntent) {
-      if (!interacting.current || scrolledDown) {
-        follow.current = true;
+    } else if (follow.current) {
+      // Already following bottom; async layout expansion without upward motion stays pinned.
+      if (nearBottom) {
         updateAtBottom(true);
         updateHasUnread(false);
       }
-    } else if (nearBottom && scrolledDown) {
-      // User explicitly scrolled back down to the bottom
+    } else if (nearBottom && scrolledDown && !recentUpwardIntent) {
+      // Only re-attach follow when the reader explicitly scrolls downward back to bottom.
       lastUpwardIntentAt.current = 0;
       follow.current = true;
       updateAtBottom(true);
@@ -250,31 +307,36 @@ export function useNativeScroll({
 
   const toBottom = useCallback(
     (smooth = false) => {
+      lastUpwardIntentAt.current = 0;
       follow.current = true;
       anchor.current = null;
+      didInitialSync.current = true;
       syncToBottom(smooth);
     },
     [syncToBottom],
   );
 
-  const older = useCallback(async (load: () => Promise<void>) => {
-    const element = scroll.current;
-    if (element)
-      anchor.current = {
-        height: element.scrollHeight,
-        top: element.scrollTop,
-        history: historyRef.current,
-      };
-    follow.current = false;
-    updateAtBottom(false);
-    try {
-      await load();
-    } finally {
-      requestAnimationFrame(() => {
-        anchor.current = null;
-      });
-    }
-  }, [updateAtBottom]);
+  const older = useCallback(
+    async (load: () => Promise<void>) => {
+      const element = scroll.current;
+      if (element)
+        anchor.current = {
+          height: element.scrollHeight,
+          top: element.scrollTop,
+          history: historyRef.current,
+        };
+      follow.current = false;
+      updateAtBottom(false);
+      try {
+        await load();
+      } finally {
+        requestAnimationFrame(() => {
+          anchor.current = null;
+        });
+      }
+    },
+    [updateAtBottom],
+  );
 
   return { scroll, content, onScroll, toBottom, older, atBottom, hasUnread };
 }

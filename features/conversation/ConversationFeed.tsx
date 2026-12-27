@@ -314,6 +314,7 @@ export const ConversationFeed = memo(function ConversationFeed({
     sentAt: number;
     sending?: boolean;
     baselineUserId?: string;
+    baselineAssistantId?: string;
     baselineLoaded?: boolean;
   } | null;
 }) {
@@ -322,12 +323,40 @@ export const ConversationFeed = memo(function ConversationFeed({
   const { tr } = useLocale();
   const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const didInitialSync = useRef(false);
   const interacting = useRef(false);
   const lastUpwardIntentAt = useRef(0);
   const lastScrollTop = useRef(0);
+  const lastSyncedHeight = useRef(0);
+  const lastSentAt = useRef<number | undefined>(undefined);
+  const prevContentKey = useRef("");
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [newBelow, setNewBelow] = useState(false);
+
+  const entries = useMemo(() => conversationEntries(events), [events]);
+  const activeGroup = working && entries.at(-1)?.type === "activity";
+  const showOptimisticUser = Boolean(
+    optimisticPrompt?.text &&
+      !dialogueContainsPendingUser(events, {
+        prompt: optimisticPrompt.text,
+        sentAt: optimisticPrompt.sentAt,
+        baselineUserId: optimisticPrompt.baselineUserId,
+        baselineAssistantId: optimisticPrompt.baselineAssistantId,
+        baselineLoaded: optimisticPrompt.baselineLoaded,
+      }),
+  );
+  const contentKey = useMemo(() => {
+    const last = events.at(-1);
+    return [
+      events.length,
+      last?.id || "",
+      last?.kind || "",
+      last?.text?.length || 0,
+      last?.output?.length || 0,
+      showOptimisticUser ? optimisticPrompt?.sentAt || 1 : 0,
+    ].join("|");
+  }, [events, showOptimisticUser, optimisticPrompt?.sentAt]);
 
   function toBottom(smooth = false) {
     const element = scroll.current;
@@ -342,8 +371,11 @@ export const ConversationFeed = memo(function ConversationFeed({
         element.scrollTop = element.scrollHeight;
       }
       lastScrollTop.current = element.scrollTop;
+      lastSyncedHeight.current = element.scrollHeight;
     }
+    lastUpwardIntentAt.current = 0;
     follow.current = true;
+    didInitialSync.current = true;
     setAtBottom(true);
     setNewBelow(false);
   }
@@ -354,8 +386,8 @@ export const ConversationFeed = memo(function ConversationFeed({
     let touchStartY = 0;
 
     const detachFollow = () => {
-      if (element.scrollHeight <= element.clientHeight + 2) return;
       lastUpwardIntentAt.current = Date.now();
+      if (element.scrollHeight <= element.clientHeight + 2) return;
       follow.current = false;
       setAtBottom(false);
     };
@@ -366,8 +398,11 @@ export const ConversationFeed = memo(function ConversationFeed({
     };
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 1) return;
-      if (event.touches[0].clientY - touchStartY > 10 && follow.current) {
+      const dy = event.touches[0].clientY - touchStartY;
+      if (dy > 10) {
         detachFollow();
+      } else if (dy < -10) {
+        lastUpwardIntentAt.current = 0;
       }
     };
     const onTouchEnd = () => {
@@ -385,7 +420,21 @@ export const ConversationFeed = memo(function ConversationFeed({
       interacting.current = false;
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2 && follow.current) detachFollow();
+      if (event.deltaY < -2) {
+        detachFollow();
+      } else if (event.deltaY > 2) {
+        lastUpwardIntentAt.current = 0;
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "PageUp" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        (event.key === " " && event.shiftKey)
+      ) {
+        detachFollow();
+      }
     };
 
     element.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -396,6 +445,7 @@ export const ConversationFeed = memo(function ConversationFeed({
     window.addEventListener("pointerup", onPointerEnd, { passive: true });
     window.addEventListener("pointercancel", onPointerEnd, { passive: true });
     element.addEventListener("wheel", onWheel, { passive: true });
+    element.addEventListener("keydown", onKeyDown, { passive: true });
 
     return () => {
       element.removeEventListener("touchstart", onTouchStart);
@@ -406,6 +456,7 @@ export const ConversationFeed = memo(function ConversationFeed({
       window.removeEventListener("pointerup", onPointerEnd);
       window.removeEventListener("pointercancel", onPointerEnd);
       element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
@@ -416,29 +467,65 @@ export const ConversationFeed = memo(function ConversationFeed({
       element.scrollTop =
         anchor.current.top + element.scrollHeight - anchor.current.height;
       lastScrollTop.current = element.scrollTop;
+      lastSyncedHeight.current = element.scrollHeight;
       anchor.current = null;
-    } else if (follow.current && !interacting.current) {
-      element.scrollTop = element.scrollHeight;
-      lastScrollTop.current = element.scrollTop;
-    } else if (!follow.current) {
+      prevContentKey.current = contentKey;
+      return;
+    }
+    const contentChanged = prevContentKey.current !== contentKey;
+    prevContentKey.current = contentKey;
+    if (follow.current && !interacting.current) {
+      const distanceFromBottom =
+        element.scrollHeight - element.scrollTop - element.clientHeight;
+      if (
+        !didInitialSync.current ||
+        contentChanged ||
+        element.scrollHeight !== lastSyncedHeight.current ||
+        distanceFromBottom > 2
+      ) {
+        didInitialSync.current = true;
+        element.scrollTop = element.scrollHeight;
+        lastScrollTop.current = element.scrollTop;
+        lastSyncedHeight.current = element.scrollHeight;
+      }
+    } else if (!follow.current && contentChanged) {
       setNewBelow(true);
     }
-  }, [events, working]);
+  }, [contentKey, working]);
   useEffect(() => {
     const observer = new ResizeObserver(() => {
-      if (follow.current && !interacting.current && !anchor.current && scroll.current) {
-        scroll.current.scrollTop = scroll.current.scrollHeight;
-        lastScrollTop.current = scroll.current.scrollTop;
+      const element = scroll.current;
+      if (
+        !element ||
+        !follow.current ||
+        interacting.current ||
+        anchor.current
+      ) {
+        return;
+      }
+      const distanceFromBottom =
+        element.scrollHeight - element.scrollTop - element.clientHeight;
+      if (
+        element.scrollHeight !== lastSyncedHeight.current ||
+        distanceFromBottom > 2
+      ) {
+        element.scrollTop = element.scrollHeight;
+        lastScrollTop.current = element.scrollTop;
+        lastSyncedHeight.current = element.scrollHeight;
       }
     });
     if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    if (!sentAt || !scroll.current) return;
+    if (!sentAt || sentAt === lastSentAt.current || !scroll.current) return;
+    lastSentAt.current = sentAt;
+    lastUpwardIntentAt.current = 0;
     follow.current = true;
+    didInitialSync.current = true;
     scroll.current.scrollTop = scroll.current.scrollHeight;
     lastScrollTop.current = scroll.current.scrollTop;
+    lastSyncedHeight.current = scroll.current.scrollHeight;
     setAtBottom(true);
     setNewBelow(false);
   }, [sentAt]);
@@ -453,17 +540,6 @@ export const ConversationFeed = memo(function ConversationFeed({
       anchor.current = null;
     });
   }
-  const entries = useMemo(() => conversationEntries(events), [events]);
-  const activeGroup = working && entries.at(-1)?.type === "activity";
-  const showOptimisticUser = Boolean(
-    optimisticPrompt?.text &&
-      !dialogueContainsPendingUser(events, {
-        prompt: optimisticPrompt.text,
-        sentAt: optimisticPrompt.sentAt,
-        baselineUserId: optimisticPrompt.baselineUserId,
-        baselineLoaded: optimisticPrompt.baselineLoaded,
-      }),
-  );
   return (
     <div className="conversation-feed-wrap">
       <div
@@ -477,16 +553,17 @@ export const ConversationFeed = memo(function ConversationFeed({
             80;
           const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
           const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
-          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 260;
+          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 400;
           if (scrolledUp) {
             follow.current = false;
             setAtBottom(false);
-          } else if (nearBottom && scrolledDown) {
+          } else if (follow.current) {
+            if (nearBottom) {
+              setAtBottom(true);
+              setNewBelow(false);
+            }
+          } else if (nearBottom && scrolledDown && !recentUpwardIntent) {
             lastUpwardIntentAt.current = 0;
-            follow.current = true;
-            setAtBottom(true);
-            setNewBelow(false);
-          } else if (nearBottom && !interacting.current && !recentUpwardIntent) {
             follow.current = true;
             setAtBottom(true);
             setNewBelow(false);

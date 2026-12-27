@@ -246,3 +246,97 @@ test("active touch drag and upward wheel never fight ResizeObserver or streaming
     await act(() => root.unmount());
   }
 });
+
+test("detached reading near bottom stays put on passive scroll events, keyboard PageUp detaches, and unchanged polls do not churn", async () => {
+  let api;
+  function Harness(props) {
+    api = useNativeScroll(props);
+    return h(
+      "div",
+      { ref: api.scroll, onScroll: api.onScroll },
+      h("div", { ref: api.content }),
+    );
+  }
+  const root = createRoot(document.getElementById("root"));
+  const history = { messages: ["m1"] };
+  const render = (extra = {}) =>
+    act(() =>
+      root.render(
+        h(Harness, {
+          history,
+          turns: [{ id: "t1" }],
+          contentKey: "k1",
+          ready: true,
+          working: true,
+          ...extra,
+        }),
+      ),
+    );
+  try {
+    await render();
+    const viewport = document.querySelector("#root > div");
+    let height = 2000,
+      top = 0,
+      scrollSetCount = 0;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => height },
+      clientHeight: { get: () => 400 },
+      scrollTop: {
+        get: () => top,
+        set: (value) => {
+          scrollSetCount += 1;
+          top = Math.max(0, Math.min(value, height - 400));
+        },
+      },
+    });
+    await render({ contentKey: "k2" });
+    assert.equal(top, 1600);
+    const setsAfterSync = scrollSetCount;
+
+    // Repeated poll renders with new object identity but identical contentKey must not rewrite scrollTop
+    await render({ history: { messages: ["m1"] }, turns: [{ id: "t1" }], contentKey: "k2" });
+    await render({ history: { messages: ["m1"] }, turns: [{ id: "t1" }], contentKey: "k2" });
+    assert.equal(
+      scrollSetCount,
+      setsAfterSync,
+      "unchanged poll refreshes must not trigger redundant scrollTop assignments",
+    );
+
+    // Keyboard PageUp detaches bottom-follow immediately
+    const pageUp = new window.Event("keydown");
+    Object.defineProperty(pageUp, "key", { value: "PageUp" });
+    await act(() => viewport.dispatchEvent(pageUp));
+    assert.equal(api.atBottom, false);
+
+    // Scroll slightly upward (still within 80px of bottom)
+    viewport.scrollTop = 1550;
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    assert.equal(api.atBottom, false);
+
+    // Passive scroll event (scrolledDown === false, e.g. from layout shift) inside 80px zone MUST NOT re-attach!
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    assert.equal(api.atBottom, false);
+
+    // Unchanged contentKey poll while detached must NOT set false unread badge
+    await render({ history: { messages: ["m1"] }, turns: [{ id: "t1" }], contentKey: "k2" });
+    assert.equal(api.hasUnread, false);
+
+    // New content arriving while detached must NOT yank reader down, and sets unread badge
+    height = 2400;
+    await render({ contentKey: "k3" });
+    await act(() => resize());
+    assert.equal(top, 1550, "passive near-bottom pause must never re-attach and yank down");
+    assert.equal(api.hasUnread, true);
+
+    // Explicit downward scroll to the bottom re-attaches cleanly
+    const wheelDown = new window.Event("wheel");
+    Object.defineProperty(wheelDown, "deltaY", { value: 60 });
+    await act(() => viewport.dispatchEvent(wheelDown));
+    viewport.scrollTop = 1980;
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    assert.equal(api.atBottom, true);
+    assert.equal(api.hasUnread, false);
+  } finally {
+    await act(() => root.unmount());
+  }
+});

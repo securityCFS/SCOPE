@@ -2,8 +2,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
 import {
+  historyContainsAssistantMessage,
   historyContainsUserPrompt,
   historyContainsUserTurn,
+  splitHistoryForActiveSpool,
   visibleSpoolTurns,
 } from "@/lib/native-history";
 import { isDuplicateErrorText } from "@/lib/claude-error";
@@ -762,6 +764,13 @@ export function NativeConversation({
       ),
     [nativeHistory.history?.messages, conversation?.turns],
   );
+  const displayHistory = useMemo(() => {
+    const raw = nativeHistory.history;
+    if (!raw) return null;
+    const split = splitHistoryForActiveSpool(raw.messages || [], visibleTurns);
+    if (!split.trimmed) return raw;
+    return { ...raw, messages: split.messages };
+  }, [nativeHistory.history, visibleTurns]);
   const subagents = useMemo(() => {
     const spoolSubagents =
       working || visibleTurns.length > 0 || !nativeHistory.history
@@ -882,13 +891,52 @@ export function NativeConversation({
     nativeHistory.available,
     refreshNativeHistory,
   ]);
+  const optimisticSteerMessages = useMemo(
+    () =>
+      optimisticControls.filter(
+        (c) => (c.action === "steer" || c.mode === "steer") && Boolean(c.prompt),
+      ),
+    [optimisticControls],
+  );
   const scrollTurns = useMemo(
     () => (optimisticTurn ? [...(conversation?.turns || []), optimisticTurn] : conversation?.turns),
     [conversation?.turns, optimisticTurn],
   );
+  const scrollContentKey = useMemo(() => {
+    const histMsgs = displayHistory?.messages || [];
+    const lastHist = histMsgs.at(-1);
+    const lastVis = visibleTurns.at(-1);
+    const lastEv = lastVis?.events?.at(-1);
+    return [
+      histMsgs.length,
+      lastHist?.id || "",
+      lastHist?.role || "",
+      lastHist?.text?.length || 0,
+      lastHist?.thinking?.length || 0,
+      visibleTurns.length,
+      lastVis?.id || "",
+      lastVis?.status || "",
+      lastVis?.events?.length || 0,
+      lastEv?.kind || "",
+      lastEv?.text?.length || 0,
+      lastVis?.partial?.length || 0,
+      lastVis?.text?.length || 0,
+      lastVis?.error || "",
+      optimisticTurn?.id || "",
+      optimisticSteerMessages.map((item) => item.id).join(","),
+      conversation?.permissions?.length || 0,
+    ].join("|");
+  }, [
+    displayHistory?.messages,
+    visibleTurns,
+    optimisticTurn?.id,
+    optimisticSteerMessages,
+    conversation?.permissions?.length,
+  ]);
   const { scroll, content, onScroll, toBottom, older, atBottom, hasUnread } = useNativeScroll({
-    history: nativeHistory.history,
+    history: displayHistory,
     turns: scrollTurns,
+    contentKey: scrollContentKey,
     ready:
       !loading &&
       (!nativeHistory.available ||
@@ -1063,7 +1111,6 @@ export function NativeConversation({
       if (Array.isArray(result.turns) && result.turns.length > 0) {
         setOptimisticTurn(null);
       }
-      toBottom();
       onChanged();
     } catch (cause) {
       setOptimisticTurn(null);
@@ -1174,7 +1221,7 @@ export function NativeConversation({
     [entry.key],
   );
   const preparedSpoolTurns = useMemo(() => {
-    const historyMessages = nativeHistory.history?.messages || [];
+    const historyMessages = displayHistory?.messages || [];
     const historyInlineSubagentIds = new Set(
       historyMessages
         .filter((m) => m.role === "subagent_group")
@@ -1204,25 +1251,67 @@ export function NativeConversation({
         if (!turn.createdAt || !spawnedMs) return turnIdx === visibleTurns.length - 1;
         return spawnedMs >= turn.createdAt - 5_000 && spawnedMs < nextTurnCreatedAt - 1_000;
       });
+      const visibleEvents = (turn.events || []).filter((event) => {
+        if (
+          event.kind === "user" &&
+          event.text &&
+          historyContainsUserPrompt(
+            historyMessages,
+            event.text,
+            event.at || turn.createdAt || 0,
+          )
+        ) {
+          return false;
+        }
+        if (
+          event.kind === "assistant" &&
+          event.text &&
+          historyContainsAssistantMessage(
+            historyMessages,
+            event.text,
+            event.at || turn.createdAt || 0,
+          )
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const lastVisibleAssistant = [...visibleEvents]
+        .reverse()
+        .find((ev) => ev.kind === "assistant" && ev.text?.trim())
+        ?.text?.trim();
+      const rawPartial = String(turn.partial || "");
+      const partialTrimmed = rawPartial.trim();
+      const visiblePartial =
+        partialTrimmed &&
+        partialTrimmed !== lastVisibleAssistant &&
+        !historyContainsAssistantMessage(
+          historyMessages,
+          partialTrimmed,
+          turn.createdAt || 0,
+        )
+          ? rawPartial
+          : "";
+      const showFallbackText = Boolean(
+        turn.text &&
+          !turn.events?.some((event) => event.kind === "assistant") &&
+          !isDuplicateErrorText(turn.text, turn.error, turn.errorDetail) &&
+          !historyContainsAssistantMessage(
+            historyMessages,
+            turn.text,
+            turn.createdAt || 0,
+          ),
+      );
       return {
         turn,
         turnSubagents: [...crossTurnSubs, ...nativeTurnSubs],
         promptAlreadyInHistory: historyContainsUserTurn(historyMessages, turn),
-        visibleEvents: (turn.events || []).filter(
-          (event) =>
-            !(
-              event.kind === "user" &&
-              event.text &&
-              historyContainsUserPrompt(
-                historyMessages,
-                event.text,
-                event.at || turn.createdAt || 0,
-              )
-            ),
-        ),
+        visibleEvents,
+        visiblePartial,
+        showFallbackText,
       };
     });
-  }, [nativeHistory.history?.messages, visibleTurns, crossNativeSubagents]);
+  }, [displayHistory?.messages, visibleTurns, crossNativeSubagents]);
   const showFooterSubagentsPanel = useMemo(() => {
     if (!subagentPrefs.showInlineCards) return false;
     if (workingSubagentsCount > 0) return true;
@@ -1448,7 +1537,7 @@ export function NativeConversation({
             crossSubagents={crossNativeSubagents}
             onAccounts={!isLocalReadOnly ? onAccounts : undefined}
             onInspectSubagent={handleInspectSubagent}
-            history={nativeHistory.history}
+            history={displayHistory}
             busy={nativeHistory.busy}
             error={nativeHistory.error}
             available={nativeHistory.available}
@@ -1461,6 +1550,8 @@ export function NativeConversation({
               turnSubagents,
               promptAlreadyInHistory,
               visibleEvents,
+              visiblePartial,
+              showFallbackText,
             }) => (
               <div className="native-turn" key={turn.id}>
                 {!promptAlreadyInHistory && (
@@ -1479,7 +1570,7 @@ export function NativeConversation({
                 {turn.truncated && <p className="native-note">过程记录较长，仅显示最近部分；完整记录保留在原生会话中。</p>}
                 <NativeLiveEvents
                   events={visibleEvents}
-                  partial={turn.partial}
+                  partial={visiblePartial}
                   host={entry.host}
                   cwd={entry.cwd}
                   subagents={allSubagents}
@@ -1495,9 +1586,7 @@ export function NativeConversation({
                   />
                 )}
                 {turn.status === "stopped" && <p className="native-note">已停止，保留已产生的消息和操作记录。</p>}
-                {turn.text &&
-                  !turn.events?.some((event) => event.kind === "assistant") &&
-                  !isDuplicateErrorText(turn.text, turn.error, turn.errorDetail) && (
+                {showFallbackText && (
                   <div className="native-message-block is-assistant">
                     <div className="native-message assistant">
                       <MarkdownBody value={turn.text} remoteHost={entry.host} remoteCwd={entry.cwd} />
@@ -1520,6 +1609,26 @@ export function NativeConversation({
               </div>
             ),
           )}
+          {optimisticSteerMessages.map((item) => (
+            <div className="native-turn is-optimistic" key={`steer-${item.id}`}>
+              <div className="native-message-block is-user">
+                <div className="native-message user is-optimistic">
+                  <small className="native-sending-badge">
+                    <LoaderCircle size={11} className="is-spinning" />
+                    {item.inFlight
+                      ? tr("实时引导发送中…", "Sending steer…")
+                      : tr("已提交实时引导…", "Steering…")}
+                  </small>
+                  <CollapsibleUserMessage
+                    value={item.prompt || ""}
+                    remoteHost={entry.host}
+                    remoteCwd={entry.cwd}
+                    surface="hover"
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
           {optimisticTurn && (
             <div className="native-turn is-optimistic" key={optimisticTurn.id}>
               <div className="native-message-block is-user">

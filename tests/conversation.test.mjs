@@ -120,6 +120,43 @@ test("dialogueContainsPendingUser tracks repeated prompts past baselineUserId an
     ),
     false,
   );
+  // Even when baselineLoaded is true with empty baselineUserId (long tool tail had no user event),
+  // an older repeated user message loaded via pagination before baselineAssistantId/sentAt must NOT hide the new bubble.
+  assert.equal(
+    dialogueContainsPendingUser(
+      [
+        { id: "u-old", kind: "user", text: "继续", timestamp: new Date(sentAt - 120_000).toISOString() },
+        { id: "a-prev", kind: "assistant", text: "旧回复", timestamp: new Date(sentAt - 60_000).toISOString() },
+      ],
+      {
+        prompt: "继续",
+        sentAt,
+        baselineUserId: "",
+        baselineAssistantId: "a-prev",
+        baselineLoaded: true,
+      },
+    ),
+    false,
+  );
+});
+
+test("conversationEntries collapses consecutive identical assistant replies within the same turn", () => {
+  const entries = conversationEntries([
+    event("u1", "user", "检查日志"),
+    { id: "a1-msg", kind: "assistant", text: "已完成检查。", phase: "commentary", turnId: "t1" },
+    { id: "a1-final", kind: "assistant", text: "已完成检查。", phase: "final_answer", turnId: "t1" },
+    event("u2", "user", "再发一次"),
+    { id: "a2-final", kind: "assistant", text: "已完成检查。", phase: "final_answer", turnId: "t2" },
+  ]);
+  assert.deepEqual(
+    entries.map((e) => [e.type, e.id]),
+    [
+      ["message", "u1"],
+      ["message", "a1-final"],
+      ["message", "u2"],
+      ["message", "a2-final"],
+    ],
+  );
 });
 test("conversation preserves final replies and collapses adjacent thinking and execution", () => {
   const input = [

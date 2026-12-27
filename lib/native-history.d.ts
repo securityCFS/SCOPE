@@ -12,9 +12,12 @@ export type SpoolTurnEntry = {
   id: string;
   prompt: string;
   text?: string;
+  partial?: string;
   status: string;
   createdAt?: number;
   completedAt?: number;
+  error?: string;
+  errorCode?: string;
   events?: Array<{ kind?: string; text?: string; at?: number }>;
 };
 
@@ -31,10 +34,21 @@ export function historyContainsUserTurn(
   turn: SpoolTurnEntry,
 ): boolean;
 
+export function historyContainsAssistantMessage(
+  messages: NativeHistoryEntry[],
+  text: string,
+  sinceMs?: number,
+): boolean;
+
 export function historyContainsTurn(
   messages: NativeHistoryEntry[],
   turn: SpoolTurnEntry,
 ): boolean;
+
+export function splitHistoryForActiveSpool<M extends NativeHistoryEntry>(
+  messages: M[],
+  visibleTurns: SpoolTurnEntry[],
+): { messages: M[]; trimmed: boolean };
 
 export function visibleSpoolTurns<T extends SpoolTurnEntry>(
   messages: NativeHistoryEntry[],
