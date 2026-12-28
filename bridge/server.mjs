@@ -102,6 +102,11 @@ import {
   updateGpuUsageHistory,
 } from "./gpu-usage-history.mjs";
 import {
+  emptyResourceStatsHistory,
+  summarizeResourceStats,
+  updateResourceStatsHistory,
+} from "./resource-stats.mjs";
+import {
   createEmailNotifier,
   dlcAlertEmailEvent,
   humanRequestEmailEvent,
@@ -232,6 +237,7 @@ const persistentCodexHomes = JSON.parse(await readFile(path.join(STATE_DIR, "per
 }));
 const STATE_FILE = path.join(STATE_DIR, "state.json");
 const GPU_USAGE_HISTORY_FILE = path.join(STATE_DIR, "gpu-usage-history.json");
+const RESOURCE_STATS_FILE = path.join(STATE_DIR, "resource-stats.json");
 const SNAPSHOT_CACHE_FILE = path.join(STATE_DIR, "snapshot-cache.json");
 const HISTORY_INDEX_FILE = path.join(STATE_DIR, "history-index.json");
 const AUTH_RESTART_JOBS_FILE = path.join(STATE_DIR, "auth-restart-jobs.json");
@@ -368,6 +374,8 @@ const aliyunPlugin = createAliyunDlcPlugin({
 plugins.register(aliyunPlugin);
 
 let gpuUsageHistory = emptyGpuUsageHistory();
+let resourceStatsHistory = emptyResourceStatsHistory();
+let lastResourceStatsPersistAt = 0;
 let managementState = {
   operatorName: "Operator",
   sessions: {},
@@ -1207,6 +1215,7 @@ const appServerManager = new AppServerManager({
 const {
   loadManagementState,
   loadGpuUsageHistory,
+  loadResourceStatsHistory,
   loadSnapshotCache,
   loadHistoryIndex,
   persistSnapshotCache,
@@ -1216,10 +1225,12 @@ const {
   updateHistoryIndex,
   persistManagementState,
   persistGpuUsageHistory,
+  persistResourceStatsHistory,
 } = createStatePersistence({
   STATE_DIR,
   STATE_FILE,
   GPU_USAGE_HISTORY_FILE,
+  RESOURCE_STATS_FILE,
   SNAPSHOT_CACHE_FILE,
   HISTORY_INDEX_FILE,
   sessionKey,
@@ -1234,6 +1245,8 @@ const {
   setManagementState: (next) => { managementState = next; },
   getGpuUsageHistory: () => gpuUsageHistory,
   setGpuUsageHistory: (next) => { gpuUsageHistory = next; },
+  getResourceStatsHistory: () => resourceStatsHistory,
+  setResourceStatsHistory: (next) => { resourceStatsHistory = next; },
   getHistoryIndex: () => historyIndex,
   setHistoryIndex: (next) => { historyIndex = next; },
   enrichAgentRelations,
@@ -3109,6 +3122,7 @@ async function scanAll({ force = false, hosts: forcedHostList = [] } = {}) {
       }
       return preserveHostSessions(previous, { ...scanned, scanDeferred: false, stale: true });
     });
+    await localCodex.refreshMetrics({ forceGpus: force });
     hosts.unshift(localCodex.host());
     hosts.sort((a, b) => {
       if (a.alias === LOCAL_HOST || b.alias === LOCAL_HOST) return a.alias === LOCAL_HOST ? -1 : 1;
@@ -3117,14 +3131,26 @@ async function scanAll({ force = false, hosts: forcedHostList = [] } = {}) {
       return a.alias.localeCompare(b.alias);
     });
 
+    const statsNow = Date.now();
     gpuUsageHistory = updateGpuUsageHistory(
       gpuUsageHistory,
       hosts,
-      Date.now(),
+      statsNow,
     );
     await persistGpuUsageHistory().catch((error) => {
       console.error(`无法保存 GPU 占用历史: ${error.message}`);
     });
+    resourceStatsHistory = updateResourceStatsHistory(
+      resourceStatsHistory,
+      peerFederation.decorateHosts(hosts),
+      statsNow,
+    );
+    if (force || statsNow - lastResourceStatsPersistAt >= 30_000) {
+      lastResourceStatsPersistAt = statsNow;
+      await persistResourceStatsHistory().catch((error) => {
+        console.error(`无法保存资源利用率统计: ${error.message}`);
+      });
+    }
 
     const allAgents = hosts.flatMap((host) => host.agents);
     snapshot = {
@@ -3624,6 +3650,12 @@ const handleSystem = systemRoutes(() => ({
   clients,
   enrichAgentRelations,
   getSnapshot: () => snapshot,
+  getResourceStatsSummary: ({ window, maxPoints } = {}) =>
+    summarizeResourceStats(
+      resourceStatsHistory,
+      peerFederation.decorateHosts(snapshot.hosts),
+      { window, maxPoints },
+    ),
   historicalAgent,
   historicalSessions,
   jsonResponse,
@@ -3794,11 +3826,18 @@ process.once("exit", () => {
 await Promise.all([
   loadManagementState(),
   loadGpuUsageHistory(),
+  loadResourceStatsHistory(),
   loadSnapshotCache(),
   loadHistoryIndex(),
   loadAuthRestartJobs(),
   loadPersistedAppServerSessions(),
+  localCodex.refreshMetrics({ forceGpus: true }),
 ]);
+resourceStatsHistory = updateResourceStatsHistory(
+  resourceStatsHistory,
+  [localCodex.host()],
+  Date.now(),
+);
 
 server.listen(PORT, HOST, () => {
   workbench.start();

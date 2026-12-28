@@ -1033,32 +1033,66 @@ export function SessionInspector(
             </InspectorModule>
 
             {!selectedAgent.historical &&
-            snapshot.hosts.find((host) => host.alias === selectedAgent.host)
-              ?.gpus.length ? (
-              <InspectorModule
-                key={`${selectedInspectorKey}:host-gpu`}
-                title="主机 GPU"
-              >
-                <div className="gpu-list">
-                  {snapshot.hosts
-                    .find((host) => host.alias === selectedAgent.host)!
-                    .gpus.map((gpu) => (
-                      <div key={gpu.index}>
+            (() => {
+              const targetHost = snapshot.hosts.find(
+                (host) => host.alias === selectedAgent.host,
+              );
+              if (!targetHost || (!targetHost.gpus.length && !targetHost.cpu)) {
+                return null;
+              }
+              return (
+                <InspectorModule
+                  key={`${selectedInspectorKey}:host-gpu`}
+                  title={targetHost.gpus.length ? "主机 CPU / GPU" : "主机 CPU"}
+                >
+                  <div className="gpu-list">
+                    {targetHost.cpu && (
+                      <div key="host-cpu">
                         <span>
-                          <Cpu size={13} /> GPU {gpu.index}
+                          <Cpu size={13} /> CPU ({targetHost.cpu.cores} 核)
                         </span>
-                        <strong>{gpu.utilization}%</strong>
+                        <strong>{targetHost.cpu.utilization}%</strong>
                         <i>
-                          <b style={{ width: `${gpu.utilization}%` }} />
+                          <b style={{ width: `${targetHost.cpu.utilization}%` }} />
                         </i>
                         <small>
-                          {gpu.memoryUsed} / {gpu.memoryTotal} MiB
+                          {targetHost.cpu.memoryTotalMiB
+                            ? `内存 ${Math.round((targetHost.cpu.memoryUsedMiB || 0) / 1024)} / ${Math.round(targetHost.cpu.memoryTotalMiB / 1024)} GiB (${targetHost.cpu.memoryPercent ?? 0}%)`
+                            : targetHost.cpu.load1 !== null
+                              ? `Load ${targetHost.cpu.load1.toFixed(2)}`
+                              : "实时 CPU 利用率"}
                         </small>
                       </div>
-                    ))}
-                </div>
-              </InspectorModule>
-            ) : null}
+                    )}
+                    {targetHost.gpus.map((gpu) => {
+                      const vramPct =
+                        typeof gpu.memoryPercent === "number"
+                          ? gpu.memoryPercent
+                          : gpu.memoryTotal
+                            ? Math.round((gpu.memoryUsed / gpu.memoryTotal) * 100)
+                            : 0;
+                      return (
+                        <div key={gpu.index}>
+                          <span>
+                            <Cpu size={13} /> GPU {gpu.index}
+                          </span>
+                          <strong>{gpu.utilization}%</strong>
+                          <i>
+                            <b style={{ width: `${gpu.utilization}%` }} />
+                          </i>
+                          <small>
+                            显存 {gpu.memoryUsed} / {gpu.memoryTotal} MiB ({vramPct}%)
+                            {typeof gpu.memoryUtilization === "number"
+                              ? ` · 带宽 ${gpu.memoryUtilization}%`
+                              : ""}
+                          </small>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </InspectorModule>
+              );
+            })()}
           </div>
           <SubagentWorkflowDrawer
             open={isCodexDrawerOpen}

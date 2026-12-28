@@ -1,4 +1,5 @@
 import path from "node:path";
+import { parseOptionalPercent } from "./local/system-metrics.mjs";
 
 export function parseSshAliases(source) {
   const aliases = new Set();
@@ -60,6 +61,7 @@ export function createInventoryScanner({
   heuristicSummary,
   preserveHostSessions,
 }) {
+  const previousCpuTicks = new Map();
   // Keep plain function declarations in order: inventory-transport tests extract this slice for vm execution.
   function sessionFingerprintPayload(previous) {
     const fingerprints = {};
@@ -320,6 +322,7 @@ export function createInventoryScanner({
         sessions: [],
         agents: [],
         gpus: [],
+        cpu: null,
       };
     }
 
@@ -337,6 +340,7 @@ export function createInventoryScanner({
       sessions: [],
       agents: [],
       gpus: [],
+      cpu: null,
     };
     const previousSessions = new Map(
       (previous?.sessions || []).map((session) => [session.path, session]),
@@ -397,15 +401,86 @@ export function createInventoryScanner({
         });
       } else if (fields[0] === "GPU") {
         const gpuFields = fields.slice(1).join("\t").split(",").map((item) => item.trim());
-        const hasUuid = gpuFields.length >= 6;
+        let uuid = "";
+        let name = "GPU";
+        let utilization = 0;
+        let memoryUtilization = null;
+        let memoryUsed = 0;
+        let memoryTotal = 0;
+        if (gpuFields.length >= 7) {
+          uuid = gpuFields[1] || "";
+          name = gpuFields[2] || "GPU";
+          utilization = Math.max(0, Math.min(100, Math.round(Number(gpuFields[3]) || 0)));
+          memoryUtilization = parseOptionalPercent(gpuFields[4]);
+          memoryUsed = Math.max(0, Number(gpuFields[5]) || 0);
+          memoryTotal = Math.max(0, Number(gpuFields[6]) || 0);
+        } else {
+          const hasUuid = gpuFields.length >= 6;
+          uuid = hasUuid ? gpuFields[1] || "" : "";
+          name = gpuFields[hasUuid ? 2 : 1] || "GPU";
+          utilization = Math.max(0, Math.min(100, Math.round(Number(gpuFields[hasUuid ? 3 : 2]) || 0)));
+          memoryUsed = Math.max(0, Number(gpuFields[hasUuid ? 4 : 3]) || 0);
+          memoryTotal = Math.max(0, Number(gpuFields[hasUuid ? 5 : 4]) || 0);
+        }
+        const memoryPercent = memoryTotal > 0
+          ? Math.max(0, Math.min(100, Math.round((memoryUsed / memoryTotal) * 100)))
+          : 0;
         host.gpus.push({
           index: Number(gpuFields[0]),
-          uuid: hasUuid ? gpuFields[1] || "" : "",
-          name: gpuFields[hasUuid ? 2 : 1] || "GPU",
-          utilization: Number(gpuFields[hasUuid ? 3 : 2]) || 0,
-          memoryUsed: Number(gpuFields[hasUuid ? 4 : 3]) || 0,
-          memoryTotal: Number(gpuFields[hasUuid ? 5 : 4]) || 0,
+          uuid,
+          name,
+          utilization,
+          memoryUtilization,
+          memoryPercent,
+          memoryUsed,
+          memoryTotal,
         });
+      } else if (fields[0] === "SYSTEM" && fields[1]) {
+        try {
+          const sys = JSON.parse(decodeBase64Url(fields[1]));
+          if (sys && typeof sys === "object") {
+            let utilization = Math.max(
+              0,
+              Math.min(100, Math.round(Number(sys.utilization) || 0)),
+            );
+            const ticks = Array.isArray(sys.cpuTicks) && sys.cpuTicks.length >= 2
+              ? [Number(sys.cpuTicks[0]), Number(sys.cpuTicks[1])]
+              : null;
+            if (ticks && Number.isFinite(ticks[0]) && Number.isFinite(ticks[1])) {
+              const prevTicks = previousCpuTicks.get(alias);
+              if (prevTicks && ticks[0] > prevTicks[0]) {
+                const dTotal = ticks[0] - prevTicks[0];
+                const dIdle = Math.max(0, ticks[1] - prevTicks[1]);
+                utilization = Math.max(
+                  0,
+                  Math.min(100, Math.round((1 - dIdle / dTotal) * 100)),
+                );
+              }
+              previousCpuTicks.set(alias, ticks);
+            }
+            const finiteOrNull = (val) =>
+              val !== null && val !== undefined && Number.isFinite(Number(val))
+                ? Number(val)
+                : null;
+            host.cpu = {
+              utilization,
+              cores: Math.max(1, Math.round(Number(sys.cores) || 1)),
+              load1: finiteOrNull(sys.load1),
+              load5: finiteOrNull(sys.load5),
+              load15: finiteOrNull(sys.load15),
+              memoryUsedMiB: finiteOrNull(sys.memoryUsedMiB),
+              memoryTotalMiB: finiteOrNull(sys.memoryTotalMiB),
+              memoryPercent:
+                sys.memoryPercent !== null &&
+                sys.memoryPercent !== undefined &&
+                Number.isFinite(Number(sys.memoryPercent))
+                  ? Math.max(0, Math.min(100, Math.round(Number(sys.memoryPercent))))
+                  : null,
+            };
+          }
+        } catch {
+          // Ignore malformed system telemetry.
+        }
       } else if (fields[0] === "SESSION" && fields[1]) {
         try {
           host.sessions.push(JSON.parse(decodeBase64Url(fields[1])));

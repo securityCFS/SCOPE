@@ -17,6 +17,7 @@ export function systemRoutes(context) {
       clients,
       enrichAgentRelations,
       getSnapshot,
+      getResourceStatsSummary = null,
       historicalAgent,
       historicalSessions,
       jsonResponse,
@@ -68,6 +69,23 @@ export function systemRoutes(context) {
     if (url.pathname === "/api/snapshot" && _request.method === "GET") {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       response.end(JSON.stringify(publicSnapshot()));
+      return true;
+    }
+
+    if (url.pathname === "/api/resource-stats" && _request.method === "GET") {
+      const windowParam = url.searchParams.get("window") || "1h";
+      const maxPoints = Math.max(
+        12,
+        Math.min(120, Number(url.searchParams.get("maxPoints")) || 48),
+      );
+      response.setHeader("Cache-Control", "no-store");
+      jsonResponse(
+        response,
+        200,
+        typeof getResourceStatsSummary === "function"
+          ? getResourceStatsSummary({ window: windowParam, maxPoints })
+          : { ok: true, window: windowParam, cluster: null, hosts: {} },
+      );
       return true;
     }
 

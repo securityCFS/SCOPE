@@ -429,13 +429,15 @@ export function createBridgePluginServices({
         alias: h.alias,
         reachable: Boolean(h.reachable),
         stale: Boolean(h.stale || h.inventoryError),
+        ...(h.cpu ? { cpu: h.cpu } : {}),
         gpus: Array.isArray(h.gpus)
           ? h.gpus.slice(0, 16).map((g) => ({
               index: g.index,
               name: g.name,
-              utilizationGpu: g.utilizationGpu,
-              memoryUsedMiB: g.memoryUsedMiB,
-              memoryTotalMiB: g.memoryTotalMiB,
+              utilizationGpu: g.utilizationGpu ?? g.utilization,
+              ...(g.memoryUtilization !== undefined ? { utilizationMemory: g.memoryUtilization } : {}),
+              memoryUsedMiB: g.memoryUsedMiB ?? g.memoryUsed,
+              memoryTotalMiB: g.memoryTotalMiB ?? g.memoryTotal,
             }))
           : [],
         activeSessions: (h.agents || [])

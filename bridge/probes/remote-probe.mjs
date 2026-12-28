@@ -1,6 +1,8 @@
 /** Remote probe, kept independent of HTTP and local mutable state. */
 export const REMOTE_PROBE = String.raw`
 set +e
+cpu_t0=$(head -n 1 /proc/stat 2>/dev/null || true)
+export SCOPE_CPU_T0="$cpu_t0"
 printf 'META\t'
 hostname
 
@@ -23,7 +25,7 @@ ps -eo pid=,etimes=,stat=,tty=,comm= 2>/dev/null | awk '$5 ~ /^(codex|node)$/ {p
   printf 'PROC\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$etimes" "$stat" "$tty" "$comm" "$cwd"
 done
 
-nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | while IFS= read -r gpu; do
+nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,utilization.memory,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | while IFS= read -r gpu; do
   printf 'GPU\t%s\n' "$gpu"
 done
 
@@ -673,5 +675,87 @@ for filename in paths:
         json.dumps(record, ensure_ascii=False).encode("utf-8")
     ).decode("ascii")
     print("SESSION\t" + encoded)
+
+def _parse_proc_stat_cpu(line):
+    if not line:
+        return None
+    parts = line.strip().split()
+    if len(parts) < 5 or parts[0] != "cpu":
+        return None
+    try:
+        vals = [int(x) for x in parts[1:]]
+    except Exception:
+        return None
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    total = sum(vals)
+    return (total, idle)
+
+try:
+    t0 = _parse_proc_stat_cpu(os.environ.get("SCOPE_CPU_T0", ""))
+    t1 = None
+    if os.path.isfile("/proc/stat"):
+        with open("/proc/stat", "r") as handle:
+            t1 = _parse_proc_stat_cpu(handle.readline())
+        if t0 and t1 and (t1[0] - t0[0]) <= 0:
+            time.sleep(0.08)
+            with open("/proc/stat", "r") as handle:
+                t1 = _parse_proc_stat_cpu(handle.readline())
+        elif not t0 and t1:
+            t0 = t1
+            time.sleep(0.08)
+            with open("/proc/stat", "r") as handle:
+                t1 = _parse_proc_stat_cpu(handle.readline())
+    cores = os.cpu_count() or 1
+    load1 = load5 = load15 = None
+    try:
+        l1, l5, l15 = os.getloadavg()
+        load1, load5, load15 = round(l1, 2), round(l5, 2), round(l15, 2)
+    except Exception:
+        pass
+    cpu_util = None
+    if t0 and t1 and (t1[0] - t0[0]) > 0:
+        d_total = t1[0] - t0[0]
+        d_idle = max(0, t1[1] - t0[1])
+        cpu_util = max(0, min(100, int(round((1.0 - (d_idle / float(d_total))) * 100.0))))
+    elif load1 is not None and cores > 0:
+        cpu_util = max(0, min(100, int(round((load1 / float(cores)) * 100.0))))
+
+    mem_total_mib = mem_used_mib = mem_pct = None
+    if os.path.isfile("/proc/meminfo"):
+        mem_total_kb = mem_avail_kb = None
+        with open("/proc/meminfo", "r") as handle:
+            for mline in handle:
+                if mline.startswith("MemTotal:"):
+                    mem_total_kb = int(mline.split()[1])
+                elif mline.startswith("MemAvailable:"):
+                    mem_avail_kb = int(mline.split()[1])
+                if mem_total_kb is not None and mem_avail_kb is not None:
+                    break
+        if mem_total_kb and mem_total_kb > 0:
+            avail_kb = mem_avail_kb if mem_avail_kb is not None else 0
+            used_kb = max(0, mem_total_kb - avail_kb)
+            mem_total_mib = int(round(mem_total_kb / 1024.0))
+            mem_used_mib = int(round(used_kb / 1024.0))
+            mem_pct = max(0, min(100, int(round((used_kb / float(mem_total_kb)) * 100.0))))
+
+    sys_record = {
+        "utilization": cpu_util if cpu_util is not None else 0,
+        "cores": int(cores),
+        "load1": load1,
+        "load5": load5,
+        "load15": load15,
+        "memoryUsedMiB": mem_used_mib,
+        "memoryTotalMiB": mem_total_mib,
+        "memoryPercent": mem_pct,
+        "cpuTicks": [t1[0], t1[1]] if t1 else None,
+    }
+    print(
+        "SYSTEM\t"
+        + base64.urlsafe_b64encode(
+            json.dumps(sys_record, ensure_ascii=False).encode("utf-8")
+        ).decode("ascii")
+    )
+except Exception:
+    pass
 PY
 `;

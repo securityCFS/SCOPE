@@ -309,8 +309,146 @@ export type Gpu = {
   uuid?: string;
   name: string;
   utilization: number;
+  memoryUtilization?: number | null;
+  memoryPercent?: number;
   memoryUsed: number;
   memoryTotal: number;
+};
+
+export type HostCpu = {
+  utilization: number;
+  cores: number;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  memoryUsedMiB?: number | null;
+  memoryTotalMiB?: number | null;
+  memoryPercent?: number | null;
+};
+
+export type ResourceStatsWindow = "15m" | "1h" | "6h" | "24h";
+
+export type ResourceSeriesPoint = {
+  ts: number;
+  cpu: number | null;
+  ramPct: number | null;
+  vramPct: number | null;
+  gpuUtil: number | null;
+  gpuMemUtil: number | null;
+};
+
+export type GpuResourceStats = {
+  index: number;
+  name: string;
+  memoryUsed: number;
+  memoryTotal: number;
+  vramPercent: number;
+  vramAvg: number | null;
+  vramPeak: number | null;
+  utilization: number;
+  gpuUtilAvg: number | null;
+  gpuUtilPeak: number | null;
+  memoryUtilization: number | null;
+  memUtilAvg: number | null;
+  memUtilPeak: number | null;
+  samples: number;
+};
+
+export type HostResourceStats = {
+  alias: string;
+  hostname: string;
+  reachable: boolean;
+  samples: number;
+  cpu: {
+    current: number | null;
+    avg: number | null;
+    peak: number | null;
+    min: number | null;
+    cores: number | null;
+    load1: number | null;
+    load5: number | null;
+    load15: number | null;
+  };
+  ram: {
+    usedMiB: number | null;
+    totalMiB: number | null;
+    currentPercent: number | null;
+    avgPercent: number | null;
+    peakPercent: number | null;
+  };
+  vram: {
+    usedMiB: number | null;
+    totalMiB: number | null;
+    currentPercent: number | null;
+    avgPercent: number | null;
+    peakPercent: number | null;
+  };
+  gpuCompute: {
+    current: number | null;
+    avg: number | null;
+    peak: number | null;
+  };
+  gpuMemUtil: {
+    current: number | null;
+    avg: number | null;
+    peak: number | null;
+  };
+  series: ResourceSeriesPoint[];
+  gpus: GpuResourceStats[];
+};
+
+export type ResourceStatsResponse = {
+  ok: boolean;
+  window: ResourceStatsWindow;
+  retentionHours: number;
+  updatedAt: string;
+  cluster: {
+    onlineHosts: number;
+    cpuMeasuredHosts: number;
+    gpuHosts: number;
+    totalCores: number;
+    totalGpus: number;
+    activeGpus: number;
+    cpu: {
+      currentAvg: number | null;
+      avg: number | null;
+      peak: number | null;
+      min: number | null;
+      samples: number;
+    };
+    ram: {
+      usedMiB: number;
+      totalMiB: number;
+      currentPercent: number | null;
+      avgPercent: number | null;
+      peakPercent: number | null;
+    };
+    vram: {
+      usedMiB: number;
+      totalMiB: number;
+      freeMiB: number;
+      currentPercent: number | null;
+      avgPercent: number | null;
+      peakPercent: number | null;
+      samples: number;
+    };
+    gpuCompute: {
+      currentAvg: number | null;
+      avg: number | null;
+      peak: number | null;
+      min: number | null;
+      samples: number;
+    };
+    gpuMemUtil: {
+      currentAvg: number | null;
+      avg: number | null;
+      peak: number | null;
+      min: number | null;
+      samples: number;
+    };
+    series: ResourceSeriesPoint[];
+  };
+  hosts: Record<string, HostResourceStats>;
 };
 
 export type GpuUsageEpisode = {
@@ -367,6 +505,7 @@ export type Host = {
   agents: Agent[];
   workloads?: LocalWorkload[];
   gpus: Gpu[];
+  cpu?: HostCpu | null;
   /** Present on hosts federated from a peer SCOPE (`peer:<id>/<alias>`). */
   peer?: { id: string; alias: string; writable: boolean };
 };

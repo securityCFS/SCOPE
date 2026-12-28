@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { LocalSystemMetrics } from "./system-metrics.mjs";
 import { prepareProfileHome } from "../remote-profile-home.mjs";
 import { LocalJsonlChild } from "./transport.mjs";
 import { resolveCodexExecutable } from "./executable.mjs";
@@ -113,6 +114,14 @@ export class LocalCodexRuntime {
     this.defaultCwd = defaultCwd;
     this.localAntigravityAvailable = localAntigravityAvailable;
     this.startingByKey = new Map();
+    this.systemMetrics = new LocalSystemMetrics();
+  }
+  async refreshMetrics(options) {
+    try {
+      await this.systemMetrics.refresh(options);
+    } catch {
+      // Keep local host healthy even if local metrics probing fails.
+    }
   }
   host() {
     const nativeCliSupported = process.platform !== "win32";
@@ -142,7 +151,8 @@ export class LocalCodexRuntime {
       panes: [],
       sessions: [],
       agents: [],
-      gpus: [],
+      gpus: this.systemMetrics.gpus(),
+      cpu: this.systemMetrics.cpu(),
       stale: false,
       inventoryUpdatedAt: new Date().toISOString(),
     };

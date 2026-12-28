@@ -320,20 +320,49 @@ export function WorkspaceTools({
               </section>
             )}
 
-            {(gpus.length > 0 || gpuEpisodes.length > 0 || subagents.length > 0) && (
+            {(hostObj?.cpu || gpus.length > 0 || gpuEpisodes.length > 0 || subagents.length > 0) && (
               <section className="session-drawer-card">
                 <h3>
                   <Cpu size={14} />
-                  {tr("实时负载与子代理", "Host GPUs & Subagents")}
+                  {tr("实时负载与子代理", "Host Resources & Subagents")}
                 </h3>
+                {hostObj?.cpu && (
+                  <div className="session-drawer-gpus">
+                    <div className="session-drawer-gpu">
+                      <span>
+                        CPU · {hostObj.cpu.cores} {tr("核", "cores")}
+                        {hostObj.cpu.load1 !== null ? ` · Load ${hostObj.cpu.load1.toFixed(2)}` : ""}
+                      </span>
+                      <small>
+                        {hostObj.cpu.utilization}%
+                        {hostObj.cpu.memoryTotalMiB
+                          ? ` · ${tr("内存", "RAM")} ${Math.round((hostObj.cpu.memoryUsedMiB || 0) / 1024)}/${Math.round(hostObj.cpu.memoryTotalMiB / 1024)} GiB (${hostObj.cpu.memoryPercent ?? 0}%)`
+                          : ""}
+                      </small>
+                    </div>
+                  </div>
+                )}
                 {gpus.length > 0 && (
                   <div className="session-drawer-gpus">
-                    {gpus.map((gpu) => (
-                      <div className="session-drawer-gpu" key={gpu.index}>
-                        <span>GPU {gpu.index} · {gpu.name}</span>
-                        <small>{gpu.utilization}% · {Math.round(gpu.memoryUsed / 1024)}/{Math.round(gpu.memoryTotal / 1024)} GiB</small>
-                      </div>
-                    ))}
+                    {gpus.map((gpu) => {
+                      const vramPct =
+                        typeof gpu.memoryPercent === "number"
+                          ? gpu.memoryPercent
+                          : gpu.memoryTotal
+                            ? Math.round((gpu.memoryUsed / gpu.memoryTotal) * 100)
+                            : 0;
+                      return (
+                        <div className="session-drawer-gpu" key={gpu.index}>
+                          <span>GPU {gpu.index} · {gpu.name}</span>
+                          <small>
+                            {tr("计算", "GPU")} {gpu.utilization}% · {tr("显存", "VRAM")} {Math.round(gpu.memoryUsed / 1024)}/{Math.round(gpu.memoryTotal / 1024)} GiB ({vramPct}%)
+                            {typeof gpu.memoryUtilization === "number"
+                              ? ` · ${tr("带宽", "Mem")} ${gpu.memoryUtilization}%`
+                              : ""}
+                          </small>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 {gpuEpisodes.length > 0 && (

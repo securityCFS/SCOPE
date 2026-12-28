@@ -9,6 +9,10 @@ import {
   emptyGpuUsageHistory,
   normalizeGpuUsageHistory,
 } from "./gpu-usage-history.mjs";
+import {
+  emptyResourceStatsHistory,
+  normalizeResourceStatsHistory,
+} from "./resource-stats.mjs";
 import { archiveSessionCache } from "./session-cache-archive.mjs";
 import { normalizeTaskGroups } from "./session-handoff.mjs";
 
@@ -43,6 +47,7 @@ export function createStatePersistence({
   STATE_DIR,
   STATE_FILE,
   GPU_USAGE_HISTORY_FILE,
+  RESOURCE_STATS_FILE = null,
   SNAPSHOT_CACHE_FILE,
   HISTORY_INDEX_FILE,
   sessionKey,
@@ -57,12 +62,15 @@ export function createStatePersistence({
   setManagementState,
   setGpuUsageHistory,
   getGpuUsageHistory,
+  setResourceStatsHistory = () => {},
+  getResourceStatsHistory = () => emptyResourceStatsHistory(),
   getHistoryIndex,
   setHistoryIndex,
   enrichAgentRelations = null,
 }) {
   let stateWritePromise = Promise.resolve();
   let gpuUsageWritePromise = Promise.resolve();
+  let resourceStatsWritePromise = Promise.resolve();
   let snapshotWritePromise = Promise.resolve();
   let historyIndexWritePromise = Promise.resolve();
   let lastSnapshotPersistAt = 0;
@@ -121,6 +129,25 @@ export function createStatePersistence({
         );
       }
       setGpuUsageHistory(emptyGpuUsageHistory());
+    }
+  }
+
+  async function loadResourceStatsHistory() {
+    if (!RESOURCE_STATS_FILE) {
+      setResourceStatsHistory(emptyResourceStatsHistory());
+      return;
+    }
+    try {
+      setResourceStatsHistory(
+        normalizeResourceStatsHistory(
+          JSON.parse(await readFile(RESOURCE_STATS_FILE, "utf8")),
+        ),
+      );
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        console.error(`无法读取 ${RESOURCE_STATS_FILE}: ${error.message}`);
+      }
+      setResourceStatsHistory(emptyResourceStatsHistory());
     }
   }
 
@@ -391,9 +418,24 @@ export function createStatePersistence({
     return gpuUsageWritePromise;
   }
 
+  function persistResourceStatsHistory() {
+    if (!RESOURCE_STATS_FILE) return Promise.resolve();
+    const serialized = `${JSON.stringify(getResourceStatsHistory())}\n`;
+    resourceStatsWritePromise = resourceStatsWritePromise
+      .catch(() => {})
+      .then(async () => {
+        await mkdir(STATE_DIR, { recursive: true });
+        const temporary = `${RESOURCE_STATS_FILE}.tmp`;
+        await writeFile(temporary, serialized, "utf8");
+        await rename(temporary, RESOURCE_STATS_FILE);
+      });
+    return resourceStatsWritePromise;
+  }
+
   return {
     loadManagementState,
     loadGpuUsageHistory,
+    loadResourceStatsHistory,
     loadSnapshotCache,
     loadHistoryIndex,
     persistSnapshotCache,
@@ -403,5 +445,6 @@ export function createStatePersistence({
     updateHistoryIndex,
     persistManagementState,
     persistGpuUsageHistory,
+    persistResourceStatsHistory,
   };
 }

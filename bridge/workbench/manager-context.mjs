@@ -10,6 +10,7 @@ export function managerPrompt(question, state, snapshot, taskQueueEnabled = true
     reachable: host.reachable,
     inventoryUpdatedAt: host.inventoryUpdatedAt,
     stale: Boolean(host.stale || host.inventoryError),
+    ...(host.cpu ? { cpu: host.cpu } : {}),
     gpus: host.gpus,
     sessions: host.agents.slice(0, 25).map((agent) => ({
       id: agent.rollout?.id,

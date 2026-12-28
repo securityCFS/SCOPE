@@ -1125,20 +1125,31 @@ export function ExperimentInspector({
         {experiment.gpus.length > 0 && (
           <InspectorModule key={`${experiment.id}:gpu`} title="主机 GPU">
             <div className="gpu-list">
-              {experiment.gpus.map((gpu) => (
-                <div key={gpu.index}>
-                  <span>
-                    <Cpu size={13} /> GPU {gpu.index}
-                  </span>
-                  <strong>{gpu.utilization}%</strong>
-                  <i>
-                    <b style={{ width: `${gpu.utilization}%` }} />
-                  </i>
-                  <small>
-                    {gpu.memoryUsed} / {gpu.memoryTotal} MiB
-                  </small>
-                </div>
-              ))}
+              {experiment.gpus.map((gpu) => {
+                const vramPct =
+                  typeof gpu.memoryPercent === "number"
+                    ? gpu.memoryPercent
+                    : gpu.memoryTotal
+                      ? Math.round((gpu.memoryUsed / gpu.memoryTotal) * 100)
+                      : 0;
+                return (
+                  <div key={gpu.index}>
+                    <span>
+                      <Cpu size={13} /> GPU {gpu.index}
+                    </span>
+                    <strong>{gpu.utilization}%</strong>
+                    <i>
+                      <b style={{ width: `${gpu.utilization}%` }} />
+                    </i>
+                    <small>
+                      显存 {gpu.memoryUsed} / {gpu.memoryTotal} MiB ({vramPct}%)
+                      {typeof gpu.memoryUtilization === "number"
+                        ? ` · 带宽 ${gpu.memoryUtilization}%`
+                        : ""}
+                    </small>
+                  </div>
+                );
+              })}
             </div>
           </InspectorModule>
         )}
