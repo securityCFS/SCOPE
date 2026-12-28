@@ -962,3 +962,52 @@ details.native-subagents-card > summary.native-subagents-head::-webkit-details-m
   border-color: var(--blue, #3b82f6);
   color: #fff;
 }
+
+/* Account selection sits with model and permission controls. */
+.monitor-shell[data-ui-theme] .native-composer footer:has(.agy-chat-account) {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.native-composer .agy-chat-account { flex: 0 1 auto; min-width: 74px; }
+.native-composer .agy-chat-account .choice-trigger { max-width: 178px; }
+.native-composer .agy-chat-account .choice-trigger > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.native-composer .agy-chat-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.native-composer .agy-chat-notice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.native-composer .agy-chat-notice button {
+  flex: none;
+  margin-left: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.agy-nickname { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.agy-nickname input {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+@media (max-width: 660px) {
+  .native-composer .agy-chat-account .choice-trigger { max-width: 148px; }
+}

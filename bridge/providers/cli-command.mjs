@@ -3,6 +3,20 @@ import { classifyClaudeError, CLAUDE_ERROR_CODES } from "../../lib/claude-error.
 export const shellQuote = (value) =>
   `'${String(value).replaceAll("'", `'"'"'`)}'`;
 
+// AGY 1.6 keeps SSH and desktop logins separately. Select the SSH login for
+// headless workers with a unified profile, without changing the parent shell.
+export function agyLoginEnv(profile) {
+  const name = String(profile || "").trim();
+  if (name && (!/^[a-zA-Z0-9._-]{1,64}$/.test(name) || name === "." || name === "..")) {
+    throw new Error("无效的 Antigravity 账号配置名");
+  }
+  const home = name ? `"$HOME/.agy-profiles/"${shellQuote(name)}` : '"$HOME"';
+  const unified = `${home}/.gemini/antigravity-cli/antigravity-oauth-token-unified`;
+  const ssh = `SSH_CLIENT="\${SSH_CLIENT:-$(test -z "$DISPLAY$WAYLAND_DISPLAY$SSH_CONNECTION$SSH_TTY" && test -f ${unified} && printf '127.0.0.1 0 0')}"`;
+  if (!name) return `env ${ssh}`;
+  return `env -u DBUS_SESSION_BUS_ADDRESS -u ANTIGRAVITY_APP_DATA_DIR -u ANTIGRAVITY_AGENTAPI_EXE -u ANTIGRAVITY_SOURCE_METADATA ${ssh} HOME=${home} XDG_CONFIG_HOME=${home}/.config XDG_CACHE_HOME=${home}/.cache AGY_PROFILE=${shellQuote(name)}`;
+}
+
 export function cliCommand(task, provider) {
   const executable = shellQuote(provider.executable);
   const setup = String(provider?.preLaunchCommand || "").trim();
@@ -24,10 +38,7 @@ export function cliCommand(task, provider) {
       .filter(Boolean)
       .join(" ");
   } else if (task.provider === "antigravity") {
-    const agyProfile = String(task.agyProfile || "").trim();
-    const agyEnv = agyProfile && /^[a-zA-Z0-9._-]{1,64}$/.test(agyProfile) && agyProfile !== "." && agyProfile !== ".."
-      ? `env -u ANTIGRAVITY_APP_DATA_DIR -u ANTIGRAVITY_AGENTAPI_EXE -u ANTIGRAVITY_SOURCE_METADATA HOME="$HOME/.agy-profiles/"${shellQuote(agyProfile)} XDG_CONFIG_HOME="$HOME/.agy-profiles/"${shellQuote(agyProfile)}"/.config" XDG_CACHE_HOME="$HOME/.agy-profiles/"${shellQuote(agyProfile)}"/.cache" AGY_PROFILE=${shellQuote(agyProfile)}`
-      : "";
+    const agyEnv = agyLoginEnv(task.agyProfile);
     command = [agyEnv, executable, "-p", shellQuote(task.prompt), "--output-format json",
       task.effort ? `--effort ${shellQuote(task.effort)}` : "",
       task.permissionMode === "auto" ? "--mode auto --sandbox" : task.permissionMode === "plan" ? "--mode plan" : "",

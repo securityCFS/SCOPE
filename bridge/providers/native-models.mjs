@@ -1,4 +1,4 @@
-import { shellQuote } from "./cli-command.mjs";
+import { agyLoginEnv, shellQuote } from "./cli-command.mjs";
 import { classifyClaudeError, CLAUDE_ERROR_CODES } from "../../lib/claude-error.js";
 import { readFile } from "node:fs/promises";
 
@@ -29,9 +29,7 @@ export function normalizeAgyProfile(value) {
 
 export function agyProfileEnvPrefix(profile) {
   const name = normalizeAgyProfile(profile);
-  if (!name) return "";
-  const quoted = shellQuote(name);
-  return `env -u ANTIGRAVITY_APP_DATA_DIR -u ANTIGRAVITY_AGENTAPI_EXE -u ANTIGRAVITY_SOURCE_METADATA HOME="$HOME/.agy-profiles/"${quoted} XDG_CONFIG_HOME="$HOME/.agy-profiles/"${quoted}"/.config" XDG_CACHE_HOME="$HOME/.agy-profiles/"${quoted}"/.cache" AGY_PROFILE=${quoted} `;
+  return agyLoginEnv(name) + " ";
 }
 
 const FRESH_CACHE_TTL_MS = 5 * 60_000;

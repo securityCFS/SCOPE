@@ -112,8 +112,8 @@ export function compactSessionTurns(session) {
 
 /** Persistent CLI conversations. One durable spool job per turn; polling never launches work. */
 export class CliConversations {
-  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null, lookupSubagent = null }) {
-    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile, lookupSubagent });
+  constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null, providerAuth = null, lookupSubagent = null }) {
+    Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile, providerAuth, lookupSubagent });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
     this.sendRequests = new Map();
     this.controlRequests = new Map();
@@ -178,7 +178,7 @@ export class CliConversations {
   }
   entries() {
     return [...this.sessions.values()].map((session) => {
-      const { key, host, provider, sessionId, cwd, title, model, status, updatedAt, phase, subagents, agyProfile } = session;
+      const { key, host, provider, sessionId, cwd, projectCwdPinned, title, model, status, updatedAt, phase, subagents, agyProfile, agyHistoryProfile } = session;
       const subagentOf =
         (typeof this.lookupSubagent === "function"
           ? this.lookupSubagent({ key, host, provider, sessionId: sessionId || "" })
@@ -197,7 +197,8 @@ export class CliConversations {
         updatedAt,
         phase,
         managed: true,
-        ...(agyProfile ? { profile: agyProfile } : {}),
+        ...(projectCwdPinned ? { projectCwdPinned: true } : {}),
+        ...(provider === "antigravity" ? { profile: agyHistoryProfile ?? agyProfile ?? "", agyProfile: agyProfile ?? "" } : {}),
         ...(subagentOf ? { subagentOf } : {}),
         activeSubagents: Array.isArray(subagents) ? subagents.filter((item) => item?.status === "working").length : 0,
       };
@@ -233,7 +234,171 @@ export class CliConversations {
       await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
         for (let session; (session = queue.shift());) await this.read(session.key);
       }));
+      // Dispatch only an explicit cross-account follow-up after a clean finish.
+      // This also handles a bridge restart between completion and dispatch.
+      for (const session of this.sessions.values()) {
+        if (session.agyQueued && !session.agyQueued.error && TERMINAL_TURN_STATUSES.has(session.status)) {
+          await this.dispatchAgyFollowup(session);
+        }
+      }
     } finally { this.refreshing = false; }
+  }
+  // A scanned native session and its managed entry can have different keys.
+  // Resolve both to the same record before locking a send or account change.
+  #resolveEntry(key) {
+    if (!key) return {};
+    const direct = this.sessions.get(key);
+    if (direct) return { session: direct };
+    const existing = this.catalog.get(key);
+    if (existing?.sessionId) {
+      for (const session of this.sessions.values()) {
+        if (session.host === existing.host && session.provider === existing.provider && session.sessionId === existing.sessionId) {
+          return { session };
+        }
+      }
+    }
+    return { existing };
+  }
+  async #checkAgyAccount(host, target, defer = false, expectedEmail = "") {
+    if (!this.providerAuth || !this.lifecycle) throw new Error("无法核实 AGY 账号和会话状态");
+    const { antigravity } = await this.providerAuth(host, target);
+    const account = target ? antigravity?.profiles?.find((item) => item.profile === target) : antigravity;
+    if (!account?.installed || !account.loggedIn || account.error) throw new Error("目标 AGY 账号不存在或未登录");
+    if (account.verificationRequired && !defer) throw new Error("请先在目标账号的 agy 终端完成 Google 账号验证，或切回原账号");
+    const email = String(account.email || "").trim().toLowerCase();
+    if (expectedEmail && email !== String(expectedEmail).trim().toLowerCase()) {
+      throw new Error("此账号的登录身份已变化，请刷新并重新选择。消息未发送。");
+    }
+    return email;
+  }
+  async switchAgyProfile({ key, profile, expectedProfile, expectedEmail = "", defer = false }) {
+    if (typeof key !== "string" || typeof profile !== "string" || typeof expectedProfile !== "string") {
+      throw new Error("请指定会话、当前账号和目标账号");
+    }
+    const { session, existing } = this.#resolveEntry(key);
+    const entry = session || existing;
+    if (entry?.provider !== "antigravity" || !entry.sessionId || entry.job?.localDesktop || this.localAdapterFor(entry.host, entry.provider)) {
+      throw new Error("仅支持已有的 AGY CLI 会话");
+    }
+    if (!this.hostAvailable(entry.host, entry.provider)) throw new Error("设备当前离线");
+    if (entry.agyQueued) throw new Error("请先撤回已排队的换号消息");
+    const active = session?.job?.interactive && ["running", "waiting_permission"].includes(session.status);
+    const schedule = active && defer === true;
+    const reserveNative = !session && defer === true;
+    if (this.launchingKeys.has(entry.key) || (session && !schedule && !TERMINAL_TURN_STATUSES.has(session.status)) ||
+        (!session && !reserveNative && ["running", "waiting_permission", "launching", "finishing", "stopping", "unknown"].includes(entry.status)) ||
+        (!reserveNative && (entry.externalLock?.locked || entry.scopeRun?.active)) || entry.queue?.length || entry.steering ||
+        (!schedule && (entry.permissions?.length || entry.subagents?.some((item) => item.status === "working")))) {
+      throw new Error("会话正在使用或等待授权，请等待本轮结束后切换账号");
+    }
+    if (entry.phase && entry.phase !== "active") throw new Error("请先恢复会话");
+    const current = normalizeAgyProfile(session?.agyProfile ?? existing?.profile);
+    const selected = session?.agyNextProfile ?? current;
+    const target = normalizeAgyProfile(profile);
+    if (selected !== normalizeAgyProfile(expectedProfile)) throw new Error("会话账号已变更，请刷新后重试");
+    if (target === selected) throw new Error("此账号已在使用中");
+    const history = session?.agyHistoryProfile ?? current;
+    this.launchingKeys.add(entry.key);
+    try {
+      const email = target === current ? "" : await this.#checkAgyAccount(entry.host, target, schedule, expectedEmail);
+      if (schedule || target === current) {
+        // Keep the live object, job, permissions and poller intact. No credential
+        // changes or controls are sent to an already running ACP process.
+        const previous = session.agyNextProfile;
+        const previousEmail = session.agySelectedEmail;
+        session.agySelectedEmail = email || undefined;
+        if (target === current) delete session.agyNextProfile;
+        else session.agyNextProfile = target;
+        try {
+          await this.save();
+        } catch (error) {
+          session.agySelectedEmail = previousEmail;
+          if (previous === undefined) delete session.agyNextProfile;
+          else session.agyNextProfile = previous;
+          throw error;
+        }
+        return this.view(session);
+      }
+      // A terminal or another service may own a catalog-only conversation.
+      // Record only a SCOPE preference. The first real send must check the
+      // original native lock, database and selected account before launch.
+      if (!reserveNative) {
+        await this.lifecycle(entry.host, entry.sessionId, "check", entry.provider, {
+          agyProfile: history, agyTargetProfile: target,
+        });
+      }
+      const { host, cwd, provider, sessionId, title, model, updatedAt } = entry;
+      const next = {
+        ...(session || { key: entry.key, host, cwd, provider, sessionId, title, model, updatedAt, turns: [], status: "completed" }),
+        agyHistoryProfile: history,
+        agySelectedEmail: email || undefined,
+        ...(reserveNative ? { agyProfile: current, agyNextProfile: target } : {
+          agyProfile: target,
+          agyFallbackProfile: session?.agyFallbackProfile ?? current,
+        }),
+      };
+      if (!reserveNative) delete next.agyNextProfile;
+      if (next.agyFallbackProfile === target) delete next.agyFallbackProfile;
+      this.sessions.set(entry.key, next);
+      try {
+        await this.save();
+      } catch (error) {
+        if (session) this.sessions.set(entry.key, session);
+        else this.sessions.delete(entry.key);
+        throw error;
+      }
+      return this.view(next);
+    } finally {
+      this.launchingKeys.delete(entry.key);
+    }
+  }
+  async queueAgyFollowup({ key, id, turnId, profile, prompt, cancel = false }) {
+    const session = this.sessions.get(key);
+    if (session?.provider !== "antigravity" || !session.sessionId || !session.job?.interactive ||
+        !/^[a-z0-9_-]{8,100}$/i.test(String(id || ""))) throw new Error("无效的换号消息");
+    if (this.launchingKeys.has(key)) throw new Error("正在发送，请稍后再试");
+    const previous = session.agyQueued;
+    if (cancel) {
+      if (!previous || previous.id !== id) throw new Error("排队消息已变更，请刷新");
+      delete session.agyQueued;
+    } else {
+      if (previous?.id === id) return this.view(session);
+      if (previous || session.agyNextProfile === undefined || session.agyNextProfile !== profile ||
+          session.job.id !== turnId || !["running", "waiting_permission"].includes(session.status) ||
+          session.queue?.length || session.steering) throw new Error("本轮或账号已变更，请检查后重新发送");
+      if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 60000) throw new Error("请输入消息（不超过 60000 字符）");
+      session.agyQueued = { id, profile, turnId, prompt: prompt.trim(), createdAt: Date.now() };
+    }
+    this.launchingKeys.add(key);
+    try {
+      await this.save();
+      return this.view(session);
+    } catch (error) {
+      session.agyQueued = previous;
+      throw error;
+    } finally {
+      this.launchingKeys.delete(key);
+    }
+  }
+  async dispatchAgyFollowup(session) {
+    const item = session.agyQueued;
+    if (!item || item.error || this.launchingKeys.has(session.key)) return;
+    if (session.status !== "completed" || session.job?.id !== item.turnId ||
+        session.agyNextProfile !== item.profile || session.permissions?.length || session.phase && session.phase !== "active") {
+      item.error = "本轮未正常完成或会话已变更，排队内容未发送。";
+      return this.save();
+    }
+    this.launchingKeys.add(session.key);
+    try {
+      await this.#sendUnlocked({ key: session.key, agyProfile: item.profile, prompt: item.prompt }, item.id, item);
+    } catch (error) {
+      if (session.agyQueued === item) {
+        item.error = String(error.message).slice(0, 400);
+        await this.save();
+      }
+    } finally {
+      this.launchingKeys.delete(session.key);
+    }
   }
   async send(body) {
     const requestId =
@@ -249,7 +414,7 @@ export class CliConversations {
       }
     }
     const run = async () => {
-      const lockKey = typeof body.key === "string" ? body.key : "";
+      const lockKey = typeof body.key === "string" ? (this.#resolveEntry(body.key).session?.key || body.key) : "";
       if (lockKey && this.launchingKeys.has(lockKey)) {
         throw new Error("上一轮正在启动中，请勿重复发送");
       }
@@ -275,23 +440,13 @@ export class CliConversations {
     this.sendRequests.set(requestId, entry);
     return entry.promise;
   }
-  async #sendUnlocked(body, requestId = "") {
+  async #sendUnlocked(body, requestId = "", followup = null) {
     const rawPrompt = String(body.prompt || "").trim();
     if (rawPrompt.length > 60_000) throw new Error("请输入消息（不超过 60000 字符）");
-    let session = body.key ? this.sessions.get(body.key) : null;
-    const existing = body.key && !session ? this.catalog.get(body.key) : null;
-    if (!session && existing?.sessionId) {
-      for (const candidate of this.sessions.values()) {
-        if (
-          candidate.host === existing.host &&
-          candidate.provider === existing.provider &&
-          candidate.sessionId === existing.sessionId
-        ) {
-          session = candidate;
-          break;
-        }
-      }
-    }
+    const resolved = this.#resolveEntry(body.key);
+    let session = resolved.session;
+    if (session?.agyQueued && session.agyQueued !== followup) throw new Error("请先处理排队的换号消息");
+    const existing = resolved.existing;
     if (body.key && !session && !existing) throw new Error("找不到会话，请重新扫描");
     const provider = session?.provider || existing?.provider || body.provider;
     const hasRawAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
@@ -305,9 +460,13 @@ export class CliConversations {
       provider === "antigravity" && !session && !existing && typeof this.defaultAgyProfile === "function"
         ? this.defaultAgyProfile(host)
         : "";
-    const agyProfile = provider === "antigravity"
-      ? normalizeAgyProfile(body.agyProfile ?? session?.agyProfile ?? existing?.profile ?? defaultProfile ?? "")
-      : "";
+    const deferred = provider === "antigravity" && session?.agyNextProfile !== undefined;
+    const selectedProfile = session?.agyNextProfile ?? session?.agyProfile ?? existing?.profile ?? defaultProfile;
+    const agyProfile = provider === "antigravity" ? normalizeAgyProfile(body.agyProfile ?? selectedProfile) : "";
+    if (provider === "antigravity" && (session || existing) && agyProfile !== normalizeAgyProfile(selectedProfile)) {
+      throw new Error("会话账号已变更，请刷新后使用会话内的账号切换菜单");
+    }
+    const historyProfile = session?.agyHistoryProfile ?? (deferred ? session.agyProfile ?? "" : agyProfile);
     const cwd = workingDirectory(host, session?.cwd || existing?.cwd || body.cwd);
     const scopeKey = String(body.attachmentScope || body.key || "new-session");
     const attachments = hasRawAttachments
@@ -329,6 +488,24 @@ export class CliConversations {
     const resumeId = session?.sessionId || existing?.sessionId;
     if (resumeId && localAdapter && localAdapter.supportsResume === false) {
       throw new Error("本机 Antigravity Desktop 的 ConversationService 暂只支持新建会话派发、状态监控与归档/删除，不支持对已有桌面会话追加多轮续聊；请在 SCOPE 中新建本机 Antigravity 会话，或在 Antigravity 桌面端继续此对话。");
+    }
+    let agyExpectedEmail = "";
+    if (provider === "antigravity" && (deferred || session?.agyFallbackProfile !== undefined)) {
+      if (!resumeId) throw new Error("未找到原会话 ID，无法换号续聊");
+      try {
+        agyExpectedEmail = await this.#checkAgyAccount(host, agyProfile, false, session.agySelectedEmail || body.expectedEmail);
+      } catch (error) {
+        if (!deferred) {
+          session.agyProfile = session.agyFallbackProfile;
+          delete session.agyFallbackProfile;
+          delete session.agySelectedEmail;
+          await this.save();
+          throw new Error(`${error.message} 已恢复原账号，消息未发送。`);
+        }
+        throw error;
+      }
+    } else if (provider === "antigravity" && typeof body.expectedEmail === "string") {
+      agyExpectedEmail = body.expectedEmail.trim().toLowerCase().slice(0, 320);
     }
     const agyNeedsProbe =
       provider === "antigravity" &&
@@ -354,7 +531,10 @@ export class CliConversations {
       preflightTasks.push(agyResolveTask);
     }
     if (resumeId && this.lifecycle) {
-      preflightTasks.push(this.lifecycle(host, resumeId, "check", provider, agyModelOpts));
+      const lockOptions = deferred
+        ? { agyProfile: historyProfile, agyTargetProfile: agyProfile }
+        : historyProfile ? { agyProfile: historyProfile } : undefined;
+      preflightTasks.push(this.lifecycle(host, resumeId, "check", provider, lockOptions));
     }
     if (preflightTasks.length) {
       await Promise.all(preflightTasks);
@@ -370,6 +550,8 @@ export class CliConversations {
     const displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
     const effectivePrompt = renderInstructionWithAttachments(rawPrompt, attachments);
     const createdFresh = !session;
+    const beforeFollowup = followup ? { ...session, turns: [...session.turns] } : null;
+    if (followup) delete session.agyQueued;
     const explicitSubagentOf =
       body.subagentOf && typeof body.subagentOf === "object"
         ? body.subagentOf
@@ -389,8 +571,11 @@ export class CliConversations {
       };
       this.sessions.set(key, session);
     } else {
-      if (agyProfile && !session.agyProfile) {
+      if (deferred) {
+        session.agyHistoryProfile = historyProfile;
+        session.agyFallbackProfile = session.agyProfile ?? "";
         session.agyProfile = agyProfile;
+        delete session.agyNextProfile;
       }
       if (explicitSubagentOf && !session.subagentOf) {
         session.subagentOf = explicitSubagentOf;
@@ -409,7 +594,9 @@ export class CliConversations {
       permissionMode,
       effort,
       resumeSessionId: session.sessionId || null,
-      ...(agyProfile ? { agyProfile } : {}),
+      ...(agyExpectedEmail ? { agyExpectedEmail } : {}),
+      ...(provider === "antigravity" && (agyProfile || !session.sessionId || session.agyHistoryProfile !== undefined) ? { agyProfile } : {}),
+      ...(historyProfile !== agyProfile ? { agyHistoryProfile: historyProfile } : {}),
       ...(Number.isFinite(Number(body.subagentDepth)) && Number(body.subagentDepth) > 0
         ? { subagentDepth: Math.floor(Number(body.subagentDepth)) }
         : {}),
@@ -426,8 +613,10 @@ export class CliConversations {
     session.job = task;
     const addedSessionLock = !this.launchingKeys.has(session.key);
     this.launchingKeys.add(session.key);
+    let launchStarted = false;
     try {
       await this.save();
+      launchStarted = true;
       const launched = await activeAdapter.launch(task, { providers: { [provider]: config } });
       if (launched?.sessionId) {
         session.sessionId = launched.sessionId;
@@ -438,7 +627,14 @@ export class CliConversations {
       session.turns.at(-1).status = "running";
       session.turns.at(-1).error = null;
     } catch (error) {
-      if (error?.beforeLaunch === true) {
+      if (error?.beforeLaunch === true || !launchStarted) {
+        if (beforeFollowup) {
+          for (const key of Object.keys(session)) {
+            if (!Object.hasOwn(beforeFollowup, key)) delete session[key];
+          }
+          Object.assign(session, beforeFollowup);
+          throw error;
+        }
         session.turns.pop();
         if (requestId && session.lastRequestId === requestId) {
           session.lastRequestId = null;
@@ -464,6 +660,7 @@ export class CliConversations {
     const { job, ...value } = session;
     return {
       ...value,
+      ...(job?.agyExpectedEmail ? { agyRunEmail: job.agyExpectedEmail } : {}),
       interactive: job?.interactive === true && job?.supportsControl !== false,
       ...(job?.localDesktop ? { localDesktop: true } : {}),
     };
@@ -472,6 +669,9 @@ export class CliConversations {
     const session = this.sessions.get(body.key);
     if (!session?.job?.interactive || session.job.supportsControl === false) throw new Error("此会话没有可用交互通道");
     if (!["running", "waiting_permission"].includes(session.status)) throw new Error("会话未在运行或正在结束，请刷新后重试");
+    if (session.agyNextProfile !== undefined && ["message", "steer"].includes(body.action)) {
+      throw new Error("已选择下一轮账号，请先处理当前审批并等待本轮结束，或取消切换");
+    }
     if (!this.hostAvailable(session.host, session.provider)) throw new Error("设备当前离线，未发送控制请求");
     const control = { id: String(body.id || randomUUID()), action: body.action };
     if (!/^[a-f0-9-]{36}$/.test(control.id)) throw new Error("请求标识无效");
@@ -564,19 +764,25 @@ export class CliConversations {
   }
   async changeState({ key, action }) {
     if (!["archive", "delete", "restore"].includes(action)) throw new Error("无效操作");
-    const entry = this.sessions.get(key) || this.catalog.get(key);
+    const { session, existing } = this.#resolveEntry(key);
+    const entry = session || existing;
     if (!entry || !["claude", "antigravity"].includes(entry.provider) || !entry.sessionId) throw new Error("仅支持已有 Claude / Antigravity 会话");
-    if (["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(entry.status)) throw new Error("会话仍在运行或状态待确认");
+    if (this.launchingKeys.has(entry.key) || ["launching", "running", "waiting_permission", "stopping", "finishing", "unknown"].includes(entry.status)) throw new Error("会话仍在运行或状态待确认");
     if (!this.hostAvailable(entry.host, entry.provider)) throw new Error("主机离线，未修改归档状态");
     if (!this.lifecycle) throw new Error("远端归档服务不可用");
-    const agyProfile = entry.provider === "antigravity" ? (entry.agyProfile || entry.profile || "") : "";
-    const result = await this.lifecycle(entry.host, entry.sessionId, action, entry.provider, agyProfile ? { agyProfile } : undefined);
-    for (const item of this.sessions.values()) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
-    // Update the cached catalog immediately, then reconcile against remote state.
-    for (const item of this.catalog.records?.values() || []) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
-    await this.save();
-    void this.catalog.refresh(true);
-    return result;
+    this.launchingKeys.add(entry.key);
+    try {
+      const agyProfile = entry.provider === "antigravity" ? (entry.agyHistoryProfile ?? entry.agyProfile ?? entry.profile ?? "") : "";
+      const result = await this.lifecycle(entry.host, entry.sessionId, action, entry.provider, agyProfile ? { agyProfile } : undefined);
+      for (const item of this.sessions.values()) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
+      // Update the cached catalog immediately, then reconcile against remote state.
+      for (const item of this.catalog.records?.values() || []) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
+      await this.save();
+      void this.catalog.refresh(true);
+      return result;
+    } finally {
+      this.launchingKeys.delete(entry.key);
+    }
   }
   async read(key) {
     const session = this.sessions.get(key);
@@ -645,6 +851,15 @@ export class CliConversations {
         turn.status = result.status;
         turn.text = (result.text || "").slice(-120_000);
         turn.error = result.error || null;
+        if (session.agyFallbackProfile !== undefined) {
+          if (result.agyResumeFailed && result.status === "failed") {
+            session.agyProfile = session.agyFallbackProfile;
+            turn.notLaunched = true;
+            turn.error = `换号续聊失败，已恢复原账号，消息未发送。\n${turn.error || ""}`;
+          }
+          delete session.agyFallbackProfile;
+          delete session.agySelectedEmail;
+        }
         turn.errorCode = result.errorCode || null;
         turn.errorDetail = result.errorDetail ? String(result.errorDetail).slice(0, 4000) : null;
         session.errorCode = turn.errorCode;

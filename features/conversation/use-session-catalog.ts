@@ -25,7 +25,7 @@ export type SubagentLineage = {
   depth?: number;
 };
 
-export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null; scopeRun?: ScopeRunInfo | null; subagentOf?: SubagentLineage | null };
+export type CatalogEntry = { phase?: string; historyVersion?: string; key: string; host: string; provider: "codex" | "claude" | "antigravity"; sessionId: string | null; cwd: string; projectCwdPinned?: boolean; title: string; model: string; status?: string; updatedAt: string | number; managed?: boolean; profile?: string; agyProfile?: string; activeSubagents?: number; externalLock?: ExternalLockInfo | null; scopeRun?: ScopeRunInfo | null; subagentOf?: SubagentLineage | null };
 type Scan = { host: string; count?: number; errors: string[]; stale?: boolean };
 
 const TRANSIENT_FETCH_RE = /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_network|err_http2|err_quic|err_connection/i;

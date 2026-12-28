@@ -77,6 +77,15 @@ test("durable app-server is idempotent and never replaces its remote tmux", () =
   assert.doesNotMatch(command, /kill-session|kill-pane|pkill|SIGTERM|SIGKILL/);
 });
 
+test("SCOPE leaves the Codex startup lock available until the socket is ready", () => {
+  for (const opts of [{}, { key: "profile-work", isolatedProfile: "work" }]) {
+    const command = durableRemoteAppServerCommand(opts);
+    assert.ok(command.includes('lock_path="$state_dir/scope-app-server-startup.lock"'));
+    assert.ok(!command.includes('lock_path="$state_dir/app-server-startup.lock"'));
+    assert.match(command, /flock -w 15[\s\S]*tmux new-session[\s\S]*?socket_is_live/);
+  }
+});
+
 test("durable app-server heals only an unowned stale SCOPE socket", () => {
   const command = durableRemoteAppServerCommand({
     executable: "/opt/codex",

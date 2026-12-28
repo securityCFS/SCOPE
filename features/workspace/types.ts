@@ -868,6 +868,7 @@ export type ClaudeAuthStatus = {
 
 export type AntigravityAuthStatus = {
   installed: boolean;
+  verificationRequired?: boolean;
   executable: string;
   loggedIn: boolean;
   email: string;

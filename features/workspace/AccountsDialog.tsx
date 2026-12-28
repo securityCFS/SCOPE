@@ -1,4 +1,5 @@
 "use client";
+import { AgyNickname, useAgyAccountName } from "@/features/conversation/agy-accounts";
 import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
 import { useEffect, useRef, useState } from "react";
 import { AgentLogo } from "@/components/agent-logo";
@@ -22,6 +23,8 @@ import {
 } from "lucide-react";
 import { bridgeUrl, hostRuntimeConfig } from "./shared";
 import type {
+  AntigravityAuthStatus,
+  ClaudeAuthStatus,
   HostQuotasResponse,
   ProviderAuthStatusesResponse,
 } from "./types";
@@ -234,6 +237,7 @@ export function AccountsDialog({
     providersState?.requestKey === quotaRequestKey ? providersState.error : "";
   const claudeAuth = activeProviders?.claude || null;
   const agyAuth = activeProviders?.antigravity || null;
+  const agyName = useAgyAccountName(accountHost || "");
   const activeAgyProfile =
     hostRuntimeConfig(snapshot.management, accountHost).defaultAgyProfile ||
     agyAuth?.activeProfile ||
@@ -241,6 +245,17 @@ export function AccountsDialog({
   const effectiveAgyAuth = activeAgyProfile
     ? agyAuth?.profiles?.find((p) => p.profile === activeAgyProfile) || agyAuth
     : agyAuth;
+  function providerTag(auth: ClaudeAuthStatus | AntigravityAuthStatus | null) {
+    if (!auth && providersLoading) return "…";
+    if (!auth || auth.error) return tr("状态未知", "Unknown");
+    if (!auth.loggedIn) {
+      return auth.installed ? tr("未登录", "Signed out") : tr("未安装", "Not installed");
+    }
+    const quota = quotaHeadline(auth.quota);
+    return quota
+      ? tr(`剩 ${quota.remainingPercent}%`, `${quota.remainingPercent}% left`)
+      : tr("已登录", "Signed in");
+  }
   const selectedHostInfo = snapshot.hosts.find(
     (candidate) => candidate.alias === accountHost,
   );
@@ -284,10 +299,10 @@ export function AccountsDialog({
         ? agyAuth?.profiles?.find((p) => p.profile === profile)
         : agyAuth;
       const label = profile
-        ? `${profile}${matched?.email ? ` (${matched.email})` : ""}`
+        ? `${agyName(matched, 1)}${matched?.email ? ` (${matched.email})` : ""}`
         : `${tr("默认账号", "Default")}${matched?.email ? ` (${matched.email})` : ""}`;
       const msg = tr(
-        `已启用 ${hostLabel(accountHost, locale)} 的 Antigravity 账号：${label}。新建 AGY 会话与工作台任务将默认使用此凭据（已有会话保持原凭据不变）。`,
+        `${hostLabel(accountHost, locale)} 新建对话和任务将使用 ${label}，已有对话保持原账号。`,
         `Active Antigravity profile on ${hostLabel(accountHost, locale)} set to ${label}. New AGY sessions and workbench tasks will use it by default.`,
       );
       setAgySwitchStatus({ host: accountHost, kind: "success", text: msg });
@@ -431,36 +446,12 @@ export function AccountsDialog({
                   {
                     id: "claude",
                     label: "Claude Code",
-                    tag:
-                      providersLoading && !claudeAuth
-                        ? "…"
-                        : claudeAuth?.loggedIn
-                          ? quotaHeadline(claudeAuth.quota)
-                            ? tr(
-                                `剩 ${quotaHeadline(claudeAuth.quota)!.remainingPercent}%`,
-                                `${quotaHeadline(claudeAuth.quota)!.remainingPercent}% left`,
-                              )
-                            : tr("已登录", "Signed in")
-                          : claudeAuth?.installed
-                            ? tr("未登录", "Signed out")
-                            : tr("未安装", "Not installed"),
+                    tag: providerTag(claudeAuth),
                   },
                   {
                     id: "antigravity",
                     label: "Antigravity",
-                    tag:
-                      providersLoading && !agyAuth
-                        ? "…"
-                        : effectiveAgyAuth?.loggedIn
-                          ? quotaHeadline(effectiveAgyAuth.quota)
-                            ? tr(
-                                `剩 ${quotaHeadline(effectiveAgyAuth.quota)!.remainingPercent}%`,
-                                `${quotaHeadline(effectiveAgyAuth.quota)!.remainingPercent}% left`,
-                              )
-                            : tr("已登录", "Signed in")
-                          : agyAuth?.installed
-                            ? tr("未登录", "Signed out")
-                            : tr("未安装", "Not installed"),
+                    tag: providerTag(effectiveAgyAuth),
                   },
                 ] as const
               ).map((item) => (
@@ -521,11 +512,13 @@ export function AccountsDialog({
                   <strong>
                     {providersLoading && !claudeAuth
                       ? tr("正在读取…", "Loading…")
-                      : claudeAuth?.loggedIn
-                        ? claudeAuth.email || tr("已登录 Claude Code", "Signed in to Claude Code")
-                        : claudeAuth?.installed
-                          ? tr("尚未登录", "Signed out")
-                          : tr("未检测到 claude CLI", "claude CLI not detected")}
+                      : !claudeAuth || claudeAuth.error
+                        ? tr("读取登录状态失败", "Failed to read login status")
+                        : claudeAuth.loggedIn
+                          ? claudeAuth.email || tr("已登录 Claude Code", "Signed in to Claude Code")
+                          : claudeAuth.installed
+                            ? tr("尚未登录", "Signed out")
+                            : tr("未检测到 claude CLI", "claude CLI not detected")}
                   </strong>
                   <small>
                     {claudeAuth?.loggedIn
@@ -549,8 +542,8 @@ export function AccountsDialog({
                           .join(" · ")
                       : providersLoading && !claudeAuth
                         ? tr("正在检测本机或远端登录态…", "Checking local or remote login…")
-                        : activeProvidersError && !claudeAuth
-                          ? tr("读取登录状态失败", "Failed to read login status")
+                        : !claudeAuth || claudeAuth.error
+                          ? null
                           : claudeAuth?.installed
                             ? tr("尚未登录 · 请通过下方终端执行 claude auth login", "Signed out · run claude auth login via terminal below")
                             : tr("未在目标主机检测到 claude 命令", "claude CLI not found on target host")}
@@ -648,15 +641,15 @@ export function AccountsDialog({
                   <div className="agy-profile-card-head">
                     <span>
                       {tr(
-                        `Antigravity (AGY) 默认账号（${hostLabel(accountHost, locale)}）`,
-                        `Antigravity (AGY) Default Login (${hostLabel(accountHost, locale)})`,
+                        `Antigravity · ${agyName(agyAuth)}（${hostLabel(accountHost, locale)}）`,
+                        `Antigravity · ${agyName(agyAuth)} (${hostLabel(accountHost, locale)})`,
                       )}
                     </span>
                     <div className="agy-profile-card-actions">
                       {!activeAgyProfile ? (
                         <span className="agy-profile-active-badge">
                           <Check size={12} />
-                          {tr("当前启用", "Active")}
+                          {tr("新会话默认", "New chat default")}
                         </span>
                       ) : (
                         <button
@@ -670,15 +663,16 @@ export function AccountsDialog({
                           ) : (
                             <Check size={13} />
                           )}
-                          {tr("启用 / 切换此账号", "Enable & Switch")}
+                          {tr("设为新会话默认", "Set as default for new chats")}
                         </button>
                       )}
                     </div>
                   </div>
+                  <AgyNickname host={accountHost || ""} email={agyAuth?.email} />
                   <strong>
                     {providersLoading && !agyAuth
                       ? tr("正在读取…", "Loading…")
-                      : activeProvidersError && !agyAuth
+                      : !agyAuth || agyAuth.error
                         ? tr("读取登录状态失败", "Failed to read login status")
                         : agyAuth?.loggedIn
                           ? agyAuth.email || tr("已登录 Antigravity", "Signed in to Antigravity")
@@ -737,15 +731,15 @@ export function AccountsDialog({
                       <div className="agy-profile-card-head">
                         <span>
                           {tr(
-                            `Antigravity 独立账号 · ${profName}（${hostLabel(accountHost, locale)}）`,
-                            `Antigravity Isolated Profile · ${profName} (${hostLabel(accountHost, locale)})`,
+                            `Antigravity · ${agyName(prof, 1)}（${hostLabel(accountHost, locale)}）`,
+                            `Antigravity · ${agyName(prof, 1)} (${hostLabel(accountHost, locale)})`,
                           )}
                         </span>
                         <div className="agy-profile-card-actions">
                           {isActive ? (
                             <span className="agy-profile-active-badge">
                               <Check size={12} />
-                              {tr("当前启用", "Active")}
+                              {tr("新会话默认", "New chat default")}
                             </span>
                           ) : (
                             <button
@@ -769,7 +763,7 @@ export function AccountsDialog({
                               ) : (
                                 <Check size={13} />
                               )}
-                              {tr("启用 / 切换此账号", "Enable & Switch")}
+                              {tr("设为新会话默认", "Set as default for new chats")}
                             </button>
                           )}
                           {!isLocalHost && profName && (
@@ -788,6 +782,7 @@ export function AccountsDialog({
                           )}
                         </div>
                       </div>
+                      <AgyNickname host={accountHost || ""} email={prof.email} />
                       <strong>
                         {prof.loggedIn
                           ? prof.email || tr(`已登录 (${profName})`, `Signed in (${profName})`)

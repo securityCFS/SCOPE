@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 base_path = Path(__file__).with_name("claude-interactive.test.py")
@@ -111,6 +112,203 @@ class AcpTest(unittest.TestCase):
     cleanup_worker = base.InteractiveTest.cleanup_worker
     wait = base.InteractiveTest.wait
     control = base.InteractiveTest.control
+
+    def run_switched_session(self, original, target, failure="", unified=False):
+        sid = "11111111-1111-1111-1111-111111111111"
+        def data(profile):
+            home = self.home / ".agy-profiles" / profile if profile else self.home
+            return home / ".gemini/antigravity-cli"
+        owner, account = data(original), data(target)
+        for folder in (owner, account):
+            (folder / "conversations").mkdir(parents=True)
+            (folder / "antigravity-oauth-token").write_text(folder.name)
+        database = owner / "conversations" / (sid + ".db")
+        (owner / "conversation_summaries.db").touch()
+        if unified:
+            for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"):
+                self.env.pop(k, None)
+            (account / "antigravity-oauth-token-unified").write_text("opaque")
+            self.env["TEST_UNIFIED"] = "1"
+        if failure != "missing":
+            database.write_text("original history")
+        (account / "conversations" / database.name).write_text("other history")
+        self.fake.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+import json,sys,os
+if sys.argv[1:3] == ["login", "--status"]:
+    print("different@example.test")
+    sys.exit(0)
+owner = Path(os.environ["TEST_OWNER"])
+account = Path(os.environ["TEST_ACCOUNT"])
+assert Path.home() == account.parents[1]
+assert os.environ.get("AGY_PROFILE", "") == os.environ["TEST_PROFILE"]
+assert "ANTIGRAVITY_APP_DATA_DIR" not in os.environ
+view = Path.home() / ".gemini" / next(a.split("=",1)[1] for a in sys.argv if a.startswith("--app-data-dir="))
+token = "antigravity-oauth-token"
+if os.environ.get("TEST_UNIFIED"):
+    assert os.environ.get("SSH_CLIENT")
+    assert not (view / token).exists()
+    token += "-unified"
+assert not (view / token).is_symlink()
+assert not (view / token).samefile(account / token)
+assert (view / token).stat().st_mode & 0o777 == 0o600
+original = (account / token).read_bytes()
+assert (view / token).read_bytes() == original
+(view / token).write_text("stale worker refresh")
+assert (account / token).read_bytes() == original
+assert (view / "brain").samefile(owner / "brain")
+assert (view / "presence").samefile(owner / "presence")
+assert (view / "conversation_summaries.db").samefile(owner / "conversation_summaries.db")
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params = req["method"], req["params"]
+    reply = {}
+    if method == "initialize":
+        reply = {"protocolVersion": 1}
+    elif method == "session/load":
+        sid = params["sessionId"]
+        db = view / "conversations" / (sid + ".db")
+        assert db.read_text() == "original history"
+        if os.environ["TEST_FAILURE"] == "mismatch":
+            reply = {"sessionId": "different-id"}
+    elif method == "session/prompt":
+        assert params["sessionId"] == sid
+        with db.open("a") as f:
+            f.write(" + " + params["prompt"][0]["text"])
+        reply = {"stopReason": "end_turn"}
+    else:
+        assert method == "session/set_mode"
+    print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":reply}), flush=True)
+''')
+        payload = dict(id=self.root.name, cwd=str(self.home), executable=str(self.fake), prompt="continue",
+                       agyProfile=target, agyHistoryProfile=original, resumeSessionId=sid, permissionMode="default")
+        if failure == "identity":
+            payload["agyExpectedEmail"] = "selected@example.test"
+        (self.root / "claude-config.json").write_text(json.dumps(payload))
+        self.env.update(TEST_OWNER=str(owner), TEST_ACCOUNT=str(account), TEST_FAILURE=failure,
+                        TEST_PROFILE=target, AGY_PROFILE="stale", ANTIGRAVITY_APP_DATA_DIR="stale")
+        subprocess.run([sys.executable, "-c", base.SOURCE, self.root.name], env=self.env, timeout=10, check=True)
+        result = json.loads((self.root / "interactive.json").read_text())
+        self.assertEqual(result["sessionId"], sid)
+        self.assertEqual((account / "conversations" / database.name).read_text(), "other history")
+        self.assertEqual(list(account.parent.glob("scope-acp-*")), [])
+        if failure:
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["agyResumeFailed"])
+            if failure == "identity":
+                self.assertIn("登录身份", result["error"])
+                self.assertEqual(database.read_text(), "original history")
+            elif failure == "mismatch":
+                self.assertIn("不同的会话", result["error"])
+                self.assertEqual(database.read_text(), "original history")
+            else:
+                self.assertFalse(database.exists())
+        else:
+            self.assertEqual(result["status"], "completed", result.get("error"))
+            self.assertEqual(database.read_text(), "original history + continue")
+
+    def test_switch_from_default(self):
+        self.run_switched_session("", "acc2")
+
+    def test_login_changed_before_prompt(self):
+        self.run_switched_session("", "acc2", failure="identity")
+
+    def test_unified_identity_has_no_legacy_fallback(self):
+        self.run_switched_session("", "acc2", unified=True)
+
+    def test_switch_to_default(self):
+        self.run_switched_session("acc2", "")
+
+    def test_wrong_session_aborts_before_prompt(self):
+        self.run_switched_session("acc2", "acc3", "mismatch")
+
+    def test_missing_database_never_starts_fresh(self):
+        self.run_switched_session("", "acc2", "missing")
+
+    def test_auto_discovers_history_profile_when_omitted_or_none(self):
+        for original, target, include_none in (("", "acc2", False), ("acc2", "", True)):
+            sid = "22222222-2222-2222-2222-222222222222" if not include_none else "33333333-3333-3333-3333-333333333333"
+            def data(profile):
+                home = self.home / ".agy-profiles" / profile if profile else self.home
+                return home / ".gemini/antigravity-cli"
+            owner, account = data(original), data(target)
+            for folder in (owner, account):
+                (folder / "conversations").mkdir(parents=True, exist_ok=True)
+                (folder / "antigravity-oauth-token").write_text(folder.name)
+            database = owner / "conversations" / (sid + ".db")
+            database.write_text("original history")
+            (owner / "conversation_summaries.db").touch()
+            self.fake.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+import json,sys,os
+owner = Path(os.environ["TEST_OWNER"])
+account = Path(os.environ["TEST_ACCOUNT"])
+assert Path.home() == account.parents[1]
+assert os.environ.get("AGY_PROFILE", "") == os.environ["TEST_PROFILE"]
+assert "ANTIGRAVITY_APP_DATA_DIR" not in os.environ
+view = Path.home() / ".gemini" / next(a.split("=",1)[1] for a in sys.argv if a.startswith("--app-data-dir="))
+assert (view / "brain").samefile(owner / "brain")
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params = req["method"], req["params"]
+    reply = {}
+    if method == "initialize":
+        reply = {"protocolVersion": 1}
+    elif method == "session/load":
+        db = view / "conversations" / (params["sessionId"] + ".db")
+        assert db.read_text() == "original history"
+    elif method == "session/prompt":
+        with db.open("a") as f:
+            f.write(" + " + params["prompt"][0]["text"])
+        reply = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":reply}), flush=True)
+''')
+            payload = dict(id=self.root.name, cwd=str(self.home), executable=str(self.fake), prompt="continue",
+                           agyProfile=target, resumeSessionId=sid, permissionMode="default")
+            if include_none:
+                payload["agyHistoryProfile"] = None
+            (self.root / "claude-config.json").write_text(json.dumps(payload))
+            self.env.update(TEST_OWNER=str(owner), TEST_ACCOUNT=str(account), TEST_PROFILE=target,
+                            AGY_PROFILE="stale", ANTIGRAVITY_APP_DATA_DIR="stale")
+            subprocess.run([sys.executable, "-c", base.SOURCE, self.root.name], env=self.env, timeout=10, check=True)
+            result = json.loads((self.root / "interactive.json").read_text())
+            self.assertEqual(result["status"], "completed", result.get("error"))
+            self.assertEqual(database.read_text(), "original history + continue")
+
+    def test_auto_discovery_does_not_guess_when_multiple_profiles_match(self):
+        sid = "44444444-4444-4444-4444-444444444444"
+        def data(profile):
+            home = self.home / ".agy-profiles" / profile if profile else self.home
+            return home / ".gemini/antigravity-cli"
+        for p in ("", "acc2", "acc3"):
+            folder = data(p)
+            (folder / "conversations").mkdir(parents=True, exist_ok=True)
+            (folder / "antigravity-oauth-token").write_text(folder.name)
+            if p != "acc2":
+                (folder / "conversations" / (sid + ".db")).write_text("ambiguous " + p)
+        self.fake.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+import json,sys
+view = Path.home() / ".gemini" / next(a.split("=",1)[1] for a in sys.argv if a.startswith("--app-data-dir="))
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["method"] == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"protocolVersion":1}}), flush=True)
+    elif req["method"] == "session/load":
+        db = view / "conversations" / (req["params"]["sessionId"] + ".db")
+        if not db.is_file():
+            print(json.dumps({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":"Session not found: " + req["params"]["sessionId"]}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{}}), flush=True)
+''')
+        payload = dict(id=self.root.name, cwd=str(self.home), executable=str(self.fake), prompt="continue",
+                       agyProfile="acc2", resumeSessionId=sid, permissionMode="default")
+        (self.root / "claude-config.json").write_text(json.dumps(payload))
+        subprocess.run([sys.executable, "-c", base.SOURCE, self.root.name], env=self.env, timeout=10, check=True)
+        result = json.loads((self.root / "interactive.json").read_text())
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(result["agyResumeFailed"])
+        self.assertIn("Session not found", result["error"])
 
     def test_multi_select_invalid_answer_retains_pending_then_success(self):
         self.start()

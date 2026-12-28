@@ -1096,6 +1096,9 @@ try:
         buffer = b""
         started = time.monotonic()
         while child.poll() is None:
+            # Keep the control loop responsive without encoding the entire event
+            # history on every idle selector timeout.
+            snapshot_dirty = False
             for key, _ in selector.select(0.15):
                 chunk = os.read(key.fd, 65536)
                 if not chunk: continue
@@ -1114,6 +1117,7 @@ try:
                         continue
                     if isinstance(value, dict):
                         frame(value)
+                        snapshot_dirty = True
             fcntl.flock(mutex, fcntl.LOCK_EX)
             try:
                 incoming = [(file, json.loads(file.read_text())) for file in controls.glob("*.json") if file.name not in seen]
@@ -1190,6 +1194,7 @@ try:
                     except (KeyError, ValueError) as error:
                         state["controlResults"].append({"id": command.get("id"), "status": "rejected", "error": str(error)})
                 if initialized and steering_item is not None and not cancelling_for_steer and not finished and not stopping and not closing:
+                    snapshot_dirty = True
                     for req in list(pending.values()):
                         respond(req["id"], {"behavior": "deny", "message": "用户发起了新引导消息，中断当前操作", "interrupt": True})
                     pending.clear()
@@ -1204,8 +1209,10 @@ try:
                         cancelling_for_steer = False
                         steer_cancel_at = 0.0
                         dispatch_queued_item(target, delivery="steer")
+                        snapshot_dirty = True
                     elif queue and not turn_failed and session_state in (None, "idle") and not (inflight & agent_task_ids):
                         dispatch_queued_item(queue.pop(0), delivery="queued")
+                        snapshot_dirty = True
                     elif not inflight and session_state in (None, "idle") and (not last_task_completed_at or time.monotonic() - last_task_completed_at >= 2.5):
                         if queue and turn_failed:
                             event("permission", text=f"因本轮触发错误或风控拦截，已取消 {len(queue)} 条尚未执行的追加消息，避免重复请求")
@@ -1213,13 +1220,16 @@ try:
                         closing = time.monotonic()
                         state["status"] = "finishing"
                         child.stdin.close()
+                        snapshot_dirty = True
                 elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
                     target = steering_item
                     steering_item = None
                     cancelling_for_steer = False
                     steer_cancel_at = 0.0
                     dispatch_queued_item(target, delivery="steer")
-                save()
+                    snapshot_dirty = True
+                if snapshot_dirty or incoming:
+                    save()
             finally: fcntl.flock(mutex, fcntl.LOCK_UN)
             now = time.monotonic()
             if not initialized and now - started > 30: raise RuntimeError("Claude initialization timed out")

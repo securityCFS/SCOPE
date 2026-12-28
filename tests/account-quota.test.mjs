@@ -615,3 +615,152 @@ test("readProviderAuthStatuses queries Claude and AGY /usage via their CLIs, and
 test("provider probe never reads Claude credentials or calls Anthropic OAuth endpoints directly", () => {
   assert.doesNotMatch(PROVIDER_AUTH_PROBE_PY, /\.credentials\.json|api\/oauth\/usage|find-generic-password|Claude Code-credentials|accessToken/);
 });
+
+test("a slow Claude usage retry cannot consume the transport timeout or lose login state", () => {
+  const result = spawnSync(pythonExecutable(), ["-"], {
+    input: `
+import base64, json, subprocess, sys, time
+sys.argv.append(base64.urlsafe_b64encode(json.dumps({
+    "providers": ["claude"], "claudeExe": sys.executable,
+}).encode()).decode())
+clock = [0]
+time.monotonic = lambda: clock[0]
+timeouts = []
+def fake_run(argv, **kwargs):
+    timeouts.append(kwargs["timeout"])
+    if "auth" in argv:
+        clock[0] += 6
+        return subprocess.CompletedProcess(argv, 0, '{"loggedIn": true}', "")
+    if "--strict-mcp-config" in argv:
+        clock[0] += 5
+        return subprocess.CompletedProcess(argv, 1, "", "unknown option")
+    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+subprocess.run = fake_run
+${PROVIDER_AUTH_PROBE_PY}
+assert len(timeouts) == 3 and timeouts[0] == 8, timeouts
+assert 0 < timeouts[2] == timeouts[1] - 5 and 6 + timeouts[1] < 25, timeouts
+`,
+    encoding: "utf8",
+    env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { claude } = JSON.parse(result.stdout);
+  assert.equal(claude.loggedIn, true);
+  assert.equal(claude.quota, null);
+  assert.match(claude.quotaError, /超时/);
+});
+
+test("AGY headless probes use the CLI's unified SSH identity instead of stale legacy metadata", async t => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-agy-unified-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".agy-profiles", "acc2", ".gemini", "antigravity-cli");
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "antigravity-oauth-token"), '{"token":"old","email":"old@example.org"}');
+  await writeFile(path.join(dir, "antigravity-oauth-token-unified"), "opaque");
+  const result = spawnSync(pythonExecutable(), ["-"], {
+    input: `
+import base64, json, os, subprocess, sys
+sys.argv.append(base64.urlsafe_b64encode(json.dumps({
+    "providers": ["antigravity"], "agyExe": sys.executable,
+}).encode()).decode())
+for k in ("DISPLAY","WAYLAND_DISPLAY","SSH_CLIENT","SSH_TTY","SSH_CONNECTION"):os.environ.pop(k,None)
+def fake_run(argv, **kwargs):
+    assert kwargs["env"]["AGY_PROFILE"] == "acc2"
+    assert kwargs["env"].get("SSH_CLIENT")
+    if argv[1:] == ["login", "--status"]:
+        return subprocess.CompletedProcess(argv, 0, "Signed in as new@example.org (Google OAuth).", "")
+    return subprocess.CompletedProcess(argv, 0, "Gemini\\t5h\\t90%", "")
+subprocess.run = fake_run
+${PROVIDER_AUTH_PROBE_PY}
+`,
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, USERPROFILE: home, PYTHONIOENCODING: "utf-8" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const account = JSON.parse(result.stdout).antigravity.profiles[0];
+  assert.equal(account.email, "new@example.org");
+  assert.equal(account.quota.primary.usedPercent, 10);
+  assert.doesNotMatch(result.stdout, /old@example|opaque/);
+});
+
+test("chat login checks run only the selected AGY CLI identity, never usage or Claude", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-agy-login-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const profile of ["second", "other"]) {
+    await mkdir(path.join(home, ".agy-profiles", profile, ".gemini", "antigravity-cli"), { recursive: true });
+  }
+  const service = createAccountQuotaService({
+    providerSettings: () => ({ executable: pythonExecutable() }),
+    localPython: async (script, args) => {
+      const result = spawnSync(pythonExecutable(), ["-", ...args], {
+        input: `import json, subprocess, sys
+calls = []
+def run(argv, **kwargs):
+    calls.append([argv[1:], kwargs["env"].get("AGY_PROFILE", "")])
+    return subprocess.CompletedProcess(argv, 0, "login@example.test", "")
+subprocess.run = run
+${script}
+assert calls == ([[["login", "--status"], cfg["agyProfile"]]] if cfg["agyProfile"] != "missing" else []), calls
+`,
+        encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, AGY_PROFILE: "", PYTHONIOENCODING: "utf-8" },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return { code: 0, stdout: result.stdout, stderr: "" };
+    },
+  });
+  const second = await service.readAgyLogin(LOCAL_HOST, "second");
+  assert.equal(second.antigravity.profiles[0].email, "login@example.test");
+  assert.equal(second.claude, undefined);
+  assert.equal((await service.readAgyLogin(LOCAL_HOST, "")).antigravity.email, "login@example.test");
+  assert.deepEqual((await service.readAgyLogin(LOCAL_HOST, "missing")).antigravity.profiles, []);
+});
+
+test("AGY login rechecks identity and does not forget pending verification for the same login", async () => {
+  let email = "first@example.test";
+  const service = createAccountQuotaService({ localPython: async (_, [arg]) => {
+    const cfg = JSON.parse(Buffer.from(arg, "base64url"));
+    const entry = { installed: true, loggedIn: true, email };
+    if (!cfg.loginOnly) entry.verificationRequired = true;
+    return { code: 0, stdout: JSON.stringify({ antigravity: entry }) };
+  } });
+  await service.readProviderAuthStatuses(LOCAL_HOST);
+  assert.equal((await service.readAgyLogin(LOCAL_HOST, "")).antigravity.verificationRequired, true);
+  email = "other@example.test";
+  assert.equal((await service.readAgyLogin(LOCAL_HOST, "")).antigravity.verificationRequired, undefined);
+});
+
+test("Antigravity checks profiles alongside the default and isolates verification errors", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-agy-usage-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const root of [home, path.join(home, ".agy-profiles", "second")]) {
+    const dir = path.join(root, ".gemini", "antigravity-cli");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "antigravity-oauth-token"), '{"token":"test-only"}');
+  }
+  const result = spawnSync(pythonExecutable(), ["-"], {
+    input: `
+import base64, json, subprocess, sys, threading
+sys.argv.append(base64.urlsafe_b64encode(json.dumps({
+    "providers": ["antigravity"], "agyExe": sys.executable,
+}).encode()).decode())
+started = threading.Barrier(2, timeout=3)
+def fake_run(argv, **kwargs):
+    started.wait()
+    if kwargs.get("env"):
+        return subprocess.CompletedProcess(argv, 1, "", "Verify your account\\nhttps://example.org/?private=1")
+    return subprocess.CompletedProcess(argv, 0, "Gemini\\t5h\\t91%", "")
+subprocess.run = fake_run
+${PROVIDER_AUTH_PROBE_PY}
+`,
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, USERPROFILE: home, PYTHONIOENCODING: "utf-8" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { antigravity } = JSON.parse(result.stdout);
+  assert.equal(antigravity.quota.primary.usedPercent, 9);
+  assert.equal(antigravity.profiles[0].profile, "second");
+  assert.equal(antigravity.profiles[0].loggedIn, true);
+  assert.equal(antigravity.profiles[0].verificationRequired, true);
+  assert.match(antigravity.profiles[0].quotaError, /验证/);
+  assert.doesNotMatch(result.stdout, /private=1|test-only/);
+});

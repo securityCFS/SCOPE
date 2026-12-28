@@ -1,4 +1,5 @@
 "use client";
+import { maskAgyEmail, useAgyAccountName } from "./agy-accounts";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, X } from "lucide-react";
 import { ChoiceMenu } from "@/components/choice-menu";
@@ -63,6 +64,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
     provider !== "codex" &&
     w.newTaskDraft.host === LOCAL_HOST &&
     !localProviderSupported;
+  const agyName = useAgyAccountName(w.newTaskDraft.host || "");
   const activeAgyAuth =
     agyAuthCache?.host === w.newTaskDraft.host ? agyAuthCache.auth : null;
   const extraAgyProfiles = activeAgyAuth?.profiles || [];
@@ -171,7 +173,10 @@ function Dialog({ workspace: w }: { workspace: Props }) {
         model: nativeModel,
         effort: nativeEffort,
         permissionMode,
-        ...(provider === "antigravity" && agyProfile ? { agyProfile } : {}),
+        ...(provider === "antigravity" ? {
+          agyProfile,
+          expectedEmail: agyProfile ? extraAgyProfiles.find(p => p.profile === agyProfile)?.email : activeAgyAuth?.email,
+        } : {}),
       });
       createAttemptRef.current = null;
       attach.clear();
@@ -336,16 +341,13 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                   options={[
                     {
                       value: "",
-                      label: tr(
-                        `默认账号 (agy)${!defaultHostAgyProfile ? " · 当前启用" : ""}`,
-                        `Default (agy)${!defaultHostAgyProfile ? " · Active" : ""}`,
-                      ),
-                      description: activeAgyAuth?.email || undefined,
+                      label: agyName(activeAgyAuth) + (!defaultHostAgyProfile ? tr(" · 默认", " · Default") : ""),
+                      description: maskAgyEmail(activeAgyAuth?.email) || undefined,
                     },
-                    ...extraAgyProfiles.map((p) => ({
+                    ...extraAgyProfiles.map((p, index) => ({
                       value: p.profile || "",
-                      label: `${p.profile === "acc2" ? "acc2 (agy2)" : (p.profile || "")}${defaultHostAgyProfile === p.profile ? tr(" · 当前启用", " · Active") : ""}`,
-                      description: p.email || (p.loggedIn ? tr("已登录", "Signed in") : tr("未登录", "Signed out")),
+                      label: agyName(p, index + 1) + (defaultHostAgyProfile === p.profile ? tr(" · 默认", " · Default") : ""),
+                      description: maskAgyEmail(p.email) || (p.loggedIn ? tr("已登录", "Signed in") : tr("未登录", "Signed out")),
                     })),
                   ]}
                 />

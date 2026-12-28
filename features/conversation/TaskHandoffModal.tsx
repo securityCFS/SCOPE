@@ -1,4 +1,5 @@
 "use client";
+import { maskAgyEmail, useAgyAccountName } from "./agy-accounts";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftRight,
@@ -286,6 +287,7 @@ export function TaskHandoffModal({
     return () => controller.abort();
   }, [open, targetProvider, source.host, blockedOnLocal]);
 
+  const agyName = useAgyAccountName(source.host);
   if (!open) return null;
 
   const extraAgyProfiles = agyAuth?.profiles || [];
@@ -652,13 +654,13 @@ export function TaskHandoffModal({
                       options={[
                         {
                           value: "",
-                          label: tr("默认账号 (agy)", "Default (agy)"),
-                          description: agyAuth?.email || undefined,
+                          label: agyName(agyAuth),
+                          description: maskAgyEmail(agyAuth?.email) || undefined,
                         },
-                        ...extraAgyProfiles.map((p) => ({
+                        ...extraAgyProfiles.map((p, index) => ({
                           value: p.profile || "",
-                          label: p.profile === "acc2" ? "acc2 (agy2)" : p.profile || "",
-                          description: p.email || undefined,
+                          label: agyName(p, index + 1),
+                          description: maskAgyEmail(p.email) || undefined,
                         })),
                       ]}
                     />

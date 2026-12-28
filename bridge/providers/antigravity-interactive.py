@@ -6,9 +6,12 @@ import os
 import re
 from pathlib import Path
 import selectors
+import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from scope_acp_forms import fields, validate
 
@@ -92,11 +95,107 @@ def _extract_conversation_id(content):
                 return found
     return ""
 
+def _profile_home(profile):
+    if not profile:
+        return Path.home()
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) or profile in (".", ".."):
+        raise ValueError("无效的 Antigravity 账号配置名")
+    return Path.home() / ".agy-profiles" / profile
+
+def _has_valid_session_db(home, sid):
+    if not sid or not re.fullmatch(r"[a-fA-F0-9-]{36}", sid):
+        return False
+    db = home / ".gemini/antigravity-cli/conversations" / (sid + ".db")
+    try:
+        return not db.is_symlink() and db.resolve() == db and db.is_file() and db.stat().st_size > 0
+    except OSError:
+        return False
+
+def _discover_session_home(sid):
+    """Locate the unique AGY profile owning sid.db when agyHistoryProfile is omitted."""
+    if not sid or not re.fullmatch(r"[a-fA-F0-9-]{36}", sid):
+        return None
+    matches = []
+    default_home = Path.home()
+    if _has_valid_session_db(default_home, sid):
+        matches.append(default_home)
+    profiles_root = default_home / ".agy-profiles"
+    if profiles_root.is_dir() and not profiles_root.is_symlink():
+        for entry in sorted(profiles_root.iterdir(), key=lambda p: p.name):
+            name = entry.name
+            if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", name) or name in (".", ".."):
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if _has_valid_session_db(entry, sid):
+                matches.append(entry)
+    return matches[0] if len(matches) == 1 else None
+
 def _agy_home():
-    profile = str(config.get("agyProfile") or "").strip()
-    if profile and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) and profile not in (".", ".."):
-        return Path.home() / ".agy-profiles" / profile
-    return Path.home()
+    # Native logs, including the ones written by subagents, stay with the database.
+    if "agyHistoryProfile" in config and config.get("agyHistoryProfile") is not None:
+        return _profile_home(config.get("agyHistoryProfile") or "")
+    primary = _profile_home(config.get("agyProfile") or "")
+    sid = config.get("resumeSessionId") or ""
+    if sid and not _has_valid_session_db(primary, sid):
+        discovered = _discover_session_home(sid)
+        if discovered is not None:
+            return discovered
+    return primary
+
+def _resume_data_dir():
+    """Isolate login writes per ACP process while sharing the original history."""
+    account = _profile_home(config.get("agyProfile", "")) / ".gemini/antigravity-cli"
+    owner = _agy_home() / ".gemini/antigravity-cli"
+    sid = config.get("resumeSessionId") or ""
+    if owner != account and not re.fullmatch(r"[a-fA-F0-9-]{36}", sid):
+        raise ValueError("缺少有效的原会话 ID")
+    db = owner / "conversations" / (sid + ".db")
+    token_names = ("antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session") if (account / "antigravity-oauth-token-unified").is_file() else ("antigravity-oauth-token",)
+    token = account / token_names[0]
+    if owner != account and (db.resolve() != db or not db.is_file() or not db.stat().st_size):
+        raise RuntimeError("原会话数据库不可用，已停止续聊")
+    if owner == account and not token.exists() and not config.get("agyExpectedEmail"):
+        # Other authentication backends may not have a file-based login.
+        return None
+    if token.resolve() != token or not token.is_file():
+        raise RuntimeError("目标 AGY 账号不可用，请重新登录")
+    # Link whole storage directories so SQLite's WAL, native presence locks,
+    # new child sessions and artifacts all live at their original locations.
+    temp = tempfile.TemporaryDirectory(prefix="scope-acp-", dir=account.parent)
+    view = Path(temp.name)
+    try:
+        for name in ("conversations", "brain", "annotations", "presence", "media_cas"):
+            folder = owner / name
+            if folder.is_symlink():
+                raise RuntimeError("原会话数据目录异常，已停止续聊")
+            folder.mkdir(mode=0o700, exist_ok=True)
+            (view / name).symlink_to(folder, target_is_directory=True)
+        # AGY's native catalog tracks child IDs, workspace and updated timestamps.
+        # SQLite resolves the link before opening the original WAL and SHM.
+        summaries = owner / "conversation_summaries.db"
+        if summaries.is_file() and not summaries.is_symlink():
+            (view / summaries.name).symlink_to(summaries)
+        # A long-running permission prompt can outlive a new login. A token
+        # refresh in this private 0700 view must never write back to the profile.
+        for name in token_names:
+            path = account / name
+            if name != token_names[0] and not path.exists():
+                continue
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+                meta = os.fstat(source.fileno())
+                if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid():
+                    raise RuntimeError("AGY 凭据文件或归属异常")
+                with os.fdopen(os.open(view / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dest:
+                    shutil.copyfileobj(source, dest)
+        for name in ("settings.json", "installation_id", "mcp", "plugin_data"):
+            path = account / name
+            if path.exists():
+                (view / name).symlink_to(path, target_is_directory=path.is_dir())
+        return temp
+    except Exception:
+        temp.cleanup()
+        raise
 
 def _agy_env():
     profile = str(config.get("agyProfile") or "").strip()
@@ -108,9 +207,17 @@ def _agy_env():
     if config.get("resumeSessionId"):
         env["SCOPE_PARENT_SESSION_ID"] = str(config.get("resumeSessionId"))
     env["SCOPE_SUBAGENT_DEPTH"] = str(int(config.get("subagentDepth") or 0))
-    if not (profile and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) and profile not in (".", "..")):
+    agy_home = _profile_home(profile)
+    # AGY 1.6 uses the SSH unified login only in remote mode. A headless
+    # systemd service otherwise falls back to the old desktop account.
+    if (agy_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified").is_file() and not any(
+            env.get(k) for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY")):
+        env["SSH_CLIENT"] = "127.0.0.1 0 0"
+    if "agyHistoryProfile" in config or _agy_home() != agy_home:
+        for k in ("AGY_PROFILE", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
+            env.pop(k, None)
+    if not profile:
         return env
-    agy_home = Path.home() / ".agy-profiles" / profile
     for k in ("DBUS_SESSION_BUS_ADDRESS", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
         env.pop(k, None)
     env["HOME"] = str(agy_home)
@@ -118,6 +225,25 @@ def _agy_env():
     env["XDG_CACHE_HOME"] = str(agy_home / ".cache")
     env["AGY_PROFILE"] = profile
     return env
+
+def _verify_login(view, env):
+    expected = str(config.get("agyExpectedEmail") or "").strip().lower()
+    if not expected:
+        return
+    if not view:
+        raise RuntimeError("无法确认当前 AGY 登录身份")
+    # login --status has no --app-data-dir. Inspect the *same* credential
+    # snapshot as the new worker, without changing its real HOME or workspace.
+    with tempfile.TemporaryDirectory(prefix="scope-identity-") as identity:
+        home = Path(identity)
+        (home / ".gemini").mkdir(mode=0o700)
+        (home / ".gemini/antigravity-cli").symlink_to(view.name, target_is_directory=True)
+        check_env = dict(env, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"))
+        result = subprocess.run([config["executable"], "login", "--status"], env=check_env,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8)
+    email = re.search(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+", result.stdout or "")
+    if result.returncode or not email or email[0].lower() != expected:
+        raise RuntimeError("登录身份已变化或无法验证，请刷新账号后重试。消息未发送。")
 
 def snapshot_preexisting_subagents():
     global baseline_captured
@@ -631,6 +757,8 @@ def frame(value):
             call("session/load", params, "session")
         else: call("session/new", params, "session")
     elif phase == "session":
+        if config.get("resumeSessionId") and result.get("sessionId") and result["sessionId"] != config["resumeSessionId"]:
+            raise RuntimeError("AGY 返回了不同的会话 ID，已取消发送")
         state["sessionId"] = result.get("sessionId") or config.get("resumeSessionId")
         if not state["sessionId"]: raise RuntimeError("ACP missing session ID")
         snapshot_preexisting_subagents()
@@ -658,16 +786,25 @@ def frame(value):
         sync_brain_subagents()
 
 args = [config["executable"], "acp"]
+resume_dir = None
 if config["permissionMode"] in ("workspace", "auto"): args.append("--sandbox")
 if config["permissionMode"] == "full": args.append("--dangerously-skip-permissions")
 try:
+    resume_dir = _resume_data_dir()
+    agy_env = _agy_env()
+    _verify_login(resume_dir, agy_env)
+    if resume_dir:
+        args.append("--app-data-dir=" + Path(resume_dir.name).name)
     with (root / "agy-stderr").open("wb") as errors:
-        child = subprocess.Popen(args, cwd=config["cwd"], env=_agy_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+        child = subprocess.Popen(args, cwd=config["cwd"], env=agy_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
         selector = selectors.DefaultSelector(); selector.register(child.stdout, selectors.EVENT_READ)
         call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "scope", "version": "0.2.0"},
                             "clientCapabilities": {"elicitation": {"form": {}}}}, "initialize")
         buffer, started = b"", time.monotonic()
         while child.poll() is None:
+            # A quiet selector tick still checks controls and timers, but does
+            # not need to serialize an unchanged interactive snapshot.
+            snapshot_dirty = last_snapshot is None
             for key, _ in selector.select(.15):
                 buffer += os.read(key.fd, 65536)
                 if len(buffer) > 8000000: raise RuntimeError("ACP event exceeds limit")
@@ -676,8 +813,10 @@ try:
                     try: value = json.loads(line)
                     except ValueError: continue
                     frame(value)
+                    snapshot_dirty = True
             if deferred_prompt is not None and not stopping and time.monotonic() >= deferred_prompt_deadline:
                 flush_deferred_prompt()
+                snapshot_dirty = True
             fcntl.flock(mutex, fcntl.LOCK_EX)
             try:
                 incoming = [(p, json.loads(p.read_text())) for p in controls.glob("*.json") if p.name not in seen]
@@ -753,6 +892,7 @@ try:
                     except (ValueError, KeyError) as error:
                         state["controlResults"].append({"id": control.get("id"), "status": "rejected", "error": str(error)})
                 if ready and steering_item is not None and not cancelling_for_steer and not finished and not stopping:
+                    snapshot_dirty = True
                     if native_steer_supported:
                         if steer_retry_at == 0.0 or time.monotonic() >= steer_retry_at:
                             if cancel_pending_interactions():
@@ -771,17 +911,21 @@ try:
                         break
                     if steering_item is not None:
                         dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
+                        snapshot_dirty = True
                     elif queue:
                         dispatch_queued_item(queue.pop(0), delivery="queued")
+                        snapshot_dirty = True
                     else:
                         now_mono = time.monotonic()
                         if now_mono - last_subagent_scan >= SUBAGENT_POLL_SEC:
                             last_subagent_scan = now_mono
                             sync_brain_subagents()
+                            snapshot_dirty = True
                         active_subs = _active_disk_subagents()
                         if active_subs:
                             last_subagent_active_at = now_mono
-                            sync_active_subagent_notice(active_subs)
+                            if snapshot_dirty or incoming:
+                                sync_active_subagent_notice(active_subs)
                         elif last_subagent_active_at > 0.0 and now_mono - last_subagent_active_at < SUBAGENT_GRACE_SEC:
                             pass
                         else:
@@ -789,10 +933,13 @@ try:
                             break
                 elif cancelling_for_steer and steering_item is not None and time.monotonic() - steer_cancel_at > 6.0:
                     dispatch_native_steer(steering_item, retries=int(steering_item.get("_retries", 0)))
+                    snapshot_dirty = True
                 if time.monotonic() - last_subagent_scan >= 2.0:
                     last_subagent_scan = time.monotonic()
                     sync_brain_subagents()
-                save()
+                    snapshot_dirty = True
+                if snapshot_dirty or incoming:
+                    save()
             finally: fcntl.flock(mutex, fcntl.LOCK_UN)
             if not ready and time.monotonic() - started > 60: raise RuntimeError("AGY ACP 初始化超时")
             if stopping and time.monotonic() - stopping > 3: break
@@ -820,4 +967,11 @@ finally:
                 try: child.kill()
                 except ProcessLookupError: pass
                 child.wait()
+    if resume_dir:
+        try:
+            resume_dir.cleanup()
+        except OSError as error:
+            print("AGY temporary directory cleanup failed:", error, file=sys.stderr)
+    if config.get("resumeSessionId") and not ready and state["status"] == "failed":
+        state["agyResumeFailed"] = True
     pending.clear(); queue.clear(); steering_item = None; save()

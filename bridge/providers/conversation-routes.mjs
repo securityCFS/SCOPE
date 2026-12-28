@@ -69,6 +69,10 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
         }
       } else if (url.pathname === "/api/cli-conversations/control" && request.method === "POST") {
         jsonResponse(response, 202, await service.control(await readJsonBody(request)));
+      } else if (url.pathname === "/api/cli-conversations/agy-profile" && request.method === "POST") {
+        jsonResponse(response, 200, await service.switchAgyProfile(await readJsonBody(request)));
+      } else if (url.pathname === "/api/cli-conversations/agy-followup" && request.method === "POST") {
+        jsonResponse(response, 200, await service.queueAgyFollowup(await readJsonBody(request)));
       } else if (url.pathname === "/api/cli-conversations/state" && request.method === "POST") {
         jsonResponse(response, 200, await service.changeState(await readJsonBody(request)));
       } else if (url.pathname === "/api/cli-conversations/send" && request.method === "POST") {

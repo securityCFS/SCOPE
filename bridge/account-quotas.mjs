@@ -9,12 +9,24 @@ import { runLocalPython } from "./local/python-probe.mjs";
 import { localCommandEnv } from "./transport/host-command.mjs";
 
 const QUOTA_CACHE_TTL_MS = 45_000;
+const PROVIDER_PROBE_TIMEOUT_MS = 25_000;
+// Reserve time for SSH startup, process cleanup and returning the JSON result.
+const PROVIDER_CLI_BUDGET_SECONDS = (PROVIDER_PROBE_TIMEOUT_MS - 7_000) / 1000;
 
 export const PROVIDER_AUTH_PROBE_PY = `
-import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, subprocess, sys
+import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, subprocess, sys, time
 
 cfg = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "=="))
 home = pathlib.Path.home()
+deadline = time.monotonic() + ${PROVIDER_CLI_BUDGET_SECONDS}
+
+def cli_timeout(limit):
+    # Retries and queued profiles share the original deadline. An expired quota
+    # check must still leave the caller with the login metadata it already read.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired("provider probe", 0)
+    return min(limit, remaining)
 
 def find_exe(preferred):
     if preferred and (os.path.sep in preferred or "/" in preferred):
@@ -151,7 +163,7 @@ def run_claude_usage(exe):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=cli_timeout(25),
             cwd=str(home),
         )
         err = (proc.stderr or "").lower()
@@ -239,7 +251,7 @@ def probe_claude(exe_name):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=cli_timeout(8),
             )
             data = (
                 parse_json_object((proc.stdout or "").strip())
@@ -318,7 +330,7 @@ def probe_agy_quota(exe, out, extra_env=None):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=cli_timeout(15),
             env=extra_env,
         )
     except subprocess.TimeoutExpired:
@@ -379,8 +391,14 @@ def probe_agy_quota(exe, out, extra_env=None):
         groups = parse_agy_usage_text(stdout)
     if not groups:
         if proc.returncode != 0:
+            # Verification URLs can carry account-specific query parameters.
+            if "verify your account" in (stdout + stderr).lower():
+                out["verificationRequired"] = True
+                out["quotaError"] = "Antigravity 要求验证此账号，请在对应的 agy 终端中按提示完成 Google 账号验证"
+                return
             err_line = (stderr.splitlines()[-1] if stderr else f"退出码 {proc.returncode}")[:160]
-            out["quotaError"] = f"查询 Antigravity 额度失败：{err_line}"
+            detail = re.sub(r"https?://\\S+", "[链接已隐藏]", err_line)
+            out["quotaError"] = f"查询 Antigravity 额度失败：{detail}"
         else:
             out["quotaError"] = "当前 Antigravity CLI 未返回额度分组数据"
         return
@@ -415,7 +433,24 @@ def _probe_agy_dir(exe, agy_dir, extra_env=None, profile_name=""):
     if profile_name:
         out["profile"] = profile_name
     tok_path = agy_dir / "antigravity-oauth-token"
-    if tok_path.is_file():
+    unified = agy_dir / "antigravity-oauth-token-unified"
+    if exe and (unified.is_file() or cfg.get("loginOnly")):
+        # An SSH login can coexist with an older desktop/file account. Ask
+        # the CLI for its actual identity using the same backend as the worker.
+        extra_env = dict(extra_env or os.environ)
+        if unified.is_file() and not any(extra_env.get(k) for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY")):
+            extra_env["SSH_CLIENT"] = "127.0.0.1 0 0"
+        try:
+            result = subprocess.run([exe, "login", "--status"], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=cli_timeout(5), env=extra_env)
+            out["loggedIn"] = result.returncode == 0
+            match = re.search(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+)", result.stdout or "")
+            if out["loggedIn"] and match:
+                out["email"] = match[1][:320]
+                out["authMethod"] = "Google OAuth"
+        except (OSError, subprocess.TimeoutExpired):
+            out["error"] = "无法确认 AGY CLI 登录状态"
+    elif tok_path.is_file():
         try:
             tok = json.loads(tok_path.read_text(encoding="utf-8", errors="replace"))
             if isinstance(tok, dict):
@@ -435,20 +470,23 @@ def _probe_agy_dir(exe, agy_dir, extra_env=None, profile_name=""):
                 out["useG1Credits"] = bool(scfg.get("useG1Credits"))
         except Exception:
             pass
-    if exe and out["loggedIn"]:
+    if exe and out["loggedIn"] and not cfg.get("loginOnly"):
         probe_agy_quota(exe, out, extra_env=extra_env)
     return out
 
 def probe_agy(exe_name):
     exe = find_exe(exe_name or "agy")
     agy_dir = home / ".gemini/antigravity-cli"
-    out = _probe_agy_dir(exe, agy_dir)
-    profiles = []
+    selected = cfg.get("agyProfile")
+    if selected == "":
+        return _probe_agy_dir(exe, agy_dir)
+    candidates = []
     profiles_dir = home / ".agy-profiles"
     if profiles_dir.is_dir():
-        candidates = []
         try:
             for child in sorted(profiles_dir.iterdir(), key=lambda p: p.name):
+                if selected is not None and child.name != selected:
+                    continue
                 if not child.is_dir() or child.name.startswith("."):
                     continue
                 if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", child.name):
@@ -458,21 +496,31 @@ def probe_agy(exe_name):
                     candidates.append((child.name, child, p_agy))
         except OSError:
             candidates = []
-        if candidates:
-            def run_profile(item):
-                pname, phome, pagy = item
-                penv = dict(os.environ)
-                for k in ("DBUS_SESSION_BUS_ADDRESS", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
-                    penv.pop(k, None)
-                penv["HOME"] = str(phome)
-                penv["XDG_CONFIG_HOME"] = str(phome / ".config")
-                penv["XDG_CACHE_HOME"] = str(phome / ".cache")
-                penv["AGY_PROFILE"] = pname
-                return _probe_agy_dir(exe, pagy, extra_env=penv, profile_name=pname)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(candidates))) as ppool:
-                profiles = list(ppool.map(run_profile, candidates))
-    if profiles:
-        out["profiles"] = profiles
+    if not candidates and selected is not None:
+        return {"profiles": []}
+    if not candidates:
+        return _probe_agy_dir(exe, agy_dir)
+
+    def run_profile(item):
+        pname, phome, pagy = item
+        penv = dict(os.environ)
+        for k in ("DBUS_SESSION_BUS_ADDRESS", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
+            penv.pop(k, None)
+        penv["HOME"] = str(phome)
+        penv["XDG_CONFIG_HOME"] = str(phome / ".config")
+        penv["XDG_CACHE_HOME"] = str(phome / ".cache")
+        penv["AGY_PROFILE"] = pname
+        return _probe_agy_dir(exe, pagy, extra_env=penv, profile_name=pname)
+
+    if selected is not None:
+        return {"profiles": [run_profile(candidates[0])]}
+    # Start the default account alongside isolated profiles, not a full /usage
+    # timeout ahead of them. Bound concurrency even on hosts with many profiles.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ppool:
+        default = ppool.submit(_probe_agy_dir, exe, agy_dir)
+        profiles = list(ppool.map(run_profile, candidates))
+        out = default.result()
+    out["profiles"] = profiles
     return out
 
 wanted = cfg.get("providers") or ["claude", "antigravity"]
@@ -874,7 +922,7 @@ export function createAccountQuotaService({
     );
     const raw =
       hostAlias === LOCAL_HOST
-        ? await localPython(PROVIDER_AUTH_PROBE_PY, [encoded], 25_000, 512_000)
+        ? await localPython(PROVIDER_AUTH_PROBE_PY, [encoded], PROVIDER_PROBE_TIMEOUT_MS, 512_000)
         : await (async () => {
             if (!runSshCommand) {
               throw new Error("未配置远端 SSH 探测通道");
@@ -890,7 +938,7 @@ export function createAccountQuotaService({
               hostAlias,
               remoteCmd,
               PROVIDER_AUTH_PROBE_PY,
-              25_000,
+              PROVIDER_PROBE_TIMEOUT_MS,
               512_000,
             );
           })();
@@ -905,6 +953,25 @@ export function createAccountQuotaService({
       throw new Error("未返回有效 Agent 登录与额度状态");
     }
     return JSON.parse(line);
+  }
+
+  // Chat switches need fresh identity, not a full multi-provider quota scan.
+  // Keep the last verification warning for this identity until a quota recheck.
+  async function readAgyLogin(hostAlias, profile) {
+    const cfg = providerSettings?.("antigravity", hostAlias) || {};
+    const preLaunch = hostAlias === LOCAL_HOST ? "" :
+      String(cfg.preLaunchCommand || "").trim() || String(hostRuntimeConfig?.(hostAlias)?.preLaunchCommand || "").trim();
+    const result = await runProviderProbe(hostAlias, {
+      providers: ["antigravity"], agyExe: cfg.executable || "agy", agyProfile: profile, loginOnly: true,
+    }, preLaunch);
+    const select = agy => profile ? agy?.profiles?.find(p => p.profile === profile) : agy;
+    const previous = select(cache.get(`${hostAlias}:providers`)?.value?.antigravity);
+    const account = select(result?.antigravity);
+    if (account && previous?.verificationRequired &&
+        (!previous.email || !account.email || previous.email.toLowerCase() === account.email.toLowerCase())) {
+      account.verificationRequired = true;
+    }
+    return result;
   }
 
   async function readProviderAuthStatuses(hostAlias, { force = false } = {}) {
@@ -1025,6 +1092,7 @@ export function createAccountQuotaService({
   return {
     readSingleQuota,
     readHostQuotas,
+    readAgyLogin,
     readProviderAuthStatuses,
   };
 }

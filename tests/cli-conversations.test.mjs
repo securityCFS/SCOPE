@@ -15,6 +15,7 @@ import { jsonResponse, requestHandler } from "../bridge/http.mjs";
 import { PluginEventHub } from "../bridge/plugins/event-hub.mjs";
 import { agyProfileEnvPrefix, normalizeAgyProfile } from "../bridge/providers/native-models.mjs";
 import { createHostCommand } from "../bridge/transport/host-command.mjs";
+import { mergeCatalogEntries } from "../lib/session-catalog-merge.js";
 
 async function service(t, overrides = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "scope-native-"));
@@ -43,6 +44,256 @@ test("native turns persist, resume the same session, and enforce provider proxy 
   const agy = await client.send({ host: "test-host", cwd: "/workspace", provider: "antigravity", prompt: "hello" });
   assert.equal(agy.provider, "antigravity");
   assert.equal(calls.at(-1).config.providers.antigravity.preLaunchCommand, "source ~/.env.sh");
+});
+
+function agyAccounts(extra = {}) {
+  const account = { installed: true, loggedIn: true };
+  return { antigravity: { ...account, profiles: [{ ...account, profile: "acc2", ...extra }] } };
+}
+
+async function pendingSwitch(t) {
+  const { client, calls, options } = await service(t, {
+    poll: async () => ({ status: "waiting_permission", sessionId: "test-native", permissions: [{ id: "ask" }] }),
+  });
+  options.lifecycle = client.lifecycle = async () => ({ phase: "active" });
+  options.providerAuth = client.providerAuth = async () => agyAccounts({ email: "second@example.test" });
+  const { key } = await client.send({ host: "test-host", cwd: "/workspace", provider: "antigravity", prompt: "one" });
+  const live = await client.read(key);
+  const request = { key, expectedProfile: "", profile: "acc2", defer: true };
+  await assert.rejects(client.switchAgyProfile({ ...request, expectedEmail: "stale@example.test" }), /登录身份/);
+  await client.switchAgyProfile(request);
+  const item = { key, id: "q-followup-1", turnId: live.turns.at(-1).id, profile: "acc2", prompt: "follow up" };
+  await client.queueAgyFollowup(item);
+  return { item, client, options, calls, key };
+}
+
+test("a queued AGY message survives reload and dispatches once, never through the live approval", async t => {
+  const { item, client, options, calls, key } = await pendingSwitch(t);
+  assert.equal((await client.queueAgyFollowup(item)).agyQueued.id, item.id);
+  assert.equal((await client.read(key)).permissions[0].id, "ask");
+  await assert.rejects(client.send({ key, prompt: "bypass" }), /排队/);
+  await client.refresh();
+  assert.equal(calls.length, 1);
+  const restored = await new CliConversations(options).load();
+  options.adapter.poll = async () => ({ status: "completed", sessionId: "test-native" });
+  await Promise.all([restored.refresh(), restored.refresh()]);
+  await restored.refresh();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].task.agyProfile, "acc2");
+  assert.equal(calls[1].task.agyHistoryProfile, "");
+  assert.equal(calls[1].task.agyExpectedEmail, "second@example.test");
+  assert.equal(calls[1].task.resumeSessionId, "test-native");
+  assert.equal(calls[1].task.prompt, item.prompt);
+  assert.equal((await restored.read(key)).agyQueued, undefined);
+});
+
+test("AGY queued drafts are recoverable on stop, changed login or pre-launch failure", async t => {
+  for (const mode of ["stop", "change", "launch"]) {
+    const { item, client, options, calls, key } = await pendingSwitch(t);
+    options.adapter.poll = async () => ({ status: mode === "stop" ? "stopped" : "completed", sessionId: "test-native" });
+    if (mode === "change") client.providerAuth = async () => agyAccounts({ email: "different@example.test" });
+    if (mode === "launch") options.adapter.launch = async () => { throw Object.assign(new Error("offline"), { beforeLaunch: true }); };
+    await client.refresh();
+    await client.refresh();
+    const stopped = await client.read(key);
+    assert.equal(stopped.agyQueued.prompt, item.prompt);
+    assert.ok(stopped.agyQueued.error);
+    assert.equal(stopped.agyProfile || "", "");
+    assert.equal(calls.length, 1);
+    await client.queueAgyFollowup({ key, id: item.id, cancel: true });
+    assert.equal((await client.read(key)).agyQueued, undefined);
+  }
+});
+
+test("a managed project relocation keeps the same native conversation and survives catalog refresh", async t => {
+  const { client, calls } = await service(t);
+  const { key } = await client.send({ host: "test-host", cwd: "/old", provider: "antigravity", prompt: "one" });
+  await client.read(key);
+  const original = client.entries()[0];
+  Object.assign(client.sessions.get(key), { cwd: "/new", projectCwdPinned: true });
+  const nativeKey = JSON.stringify([original.host, original.provider, original.sessionId]);
+  const merged = mergeCatalogEntries([{ ...original, key: nativeKey }], client.entries());
+  assert.deepEqual(merged.map(x => x.cwd), ["/new"]);
+  await client.send({ key, prompt: "two" });
+  assert.equal(calls[1].task.resumeSessionId, original.sessionId);
+  assert.equal(calls[1].task.cwd, "/new");
+});
+
+test("AGY chat switches persist across reload, preserving the native owner, history and other chats", async t => {
+  const { client, calls, options } = await service(t);
+  const checks = [];
+  options.lifecycle = client.lifecycle = async (...args) => { checks.push(args); return { phase: "active" }; };
+  options.providerAuth = client.providerAuth = async () => agyAccounts();
+  options.defaultAgyProfile = client.defaultAgyProfile = () => "acc2";
+  const start = { provider: "antigravity", host: "test-host", cwd: "/workspace", prompt: "hello" };
+  const { key } = await client.send({ ...start, agyProfile: "" });
+  assert.equal(calls[0].task.agyProfile, "");
+  const before = await client.read(key);
+  const other = await client.send({ ...start, agyProfile: "" });
+  const switched = await client.switchAgyProfile({ key, profile: "acc2", expectedProfile: "" });
+  assert.equal(calls.length, 2);
+  assert.equal(switched.key, key);
+  assert.equal(switched.sessionId, before.sessionId);
+  assert.deepEqual(switched.turns, before.turns);
+  assert.equal(switched.agyProfile, "acc2");
+  assert.equal(switched.agyHistoryProfile, "");
+  assert.deepEqual(checks.at(-1)[4], { agyProfile: "", agyTargetProfile: "acc2" });
+  const loaded = await new CliConversations(options).load();
+  assert.equal((await loaded.read(key)).agyProfile, "acc2");
+  assert.equal(loaded.entries().find(x => x.key === other.key).agyProfile, "");
+  assert.equal(loaded.entries().find(x => x.key === key).profile, "");
+  await assert.rejects(loaded.send({ key, prompt: "stale", agyProfile: "" }), /账号已变更/);
+  await loaded.send({ key, prompt: "continue" });
+  assert.equal(calls.at(-1).task.resumeSessionId, before.sessionId);
+  assert.equal(calls.at(-1).task.agyProfile, "acc2");
+  assert.equal(calls.at(-1).task.agyHistoryProfile, "");
+  assert.equal(checks.at(-1)[4], undefined);
+  await loaded.read(key);
+  await loaded.switchAgyProfile({ key, profile: "", expectedProfile: "acc2" });
+  await loaded.send({ key, prompt: "back" });
+  assert.equal(calls.at(-1).task.agyProfile, "");
+  assert.equal(calls.at(-1).task.agyHistoryProfile, undefined);
+  assert.equal((await loaded.send(start)).agyProfile, "acc2");
+});
+
+test("AGY switches reject busy, stale, locked, unverified, invalid and missing profiles without sending", async t => {
+  const { client, calls } = await service(t);
+  const { key } = await client.send({ host: "test-host", cwd: "/w", provider: "antigravity", prompt: "hello" });
+  const request = { key, profile: "acc2", expectedProfile: "" };
+  client.lifecycle = async () => { throw new Error("external lock"); };
+  client.providerAuth = async () => agyAccounts({ verificationRequired: true });
+  for (const status of ["running", "waiting_permission", "stopping", "unknown", "launching", "finishing"]) {
+    client.sessions.get(key).status = status;
+    client.sessions.get(key).sessionId = "native-id";
+    await assert.rejects(client.switchAgyProfile(request), /等待本轮/);
+  }
+  const before = await client.read(key);
+  await assert.rejects(client.switchAgyProfile({ ...request, profile: "../bad" }), /无效/);
+  await assert.rejects(client.switchAgyProfile({ ...request, expectedProfile: "acc2" }), /已变更/);
+  await assert.rejects(client.switchAgyProfile({ ...request, profile: "missing" }), /未登录/);
+  await assert.rejects(client.switchAgyProfile(request), /验证/);
+  client.providerAuth = async () => agyAccounts({ loggedIn: false });
+  await assert.rejects(client.switchAgyProfile(request), /未登录/);
+  client.providerAuth = async () => agyAccounts();
+  await assert.rejects(client.switchAgyProfile(request), /external lock/);
+  client.lifecycle = async () => ({ phase: "active" });
+  client.save = async () => { throw new Error("disk full"); };
+  await assert.rejects(client.switchAgyProfile(request), /disk full/);
+  assert.deepEqual(await client.read(key), before);
+  assert.equal(calls.length, 1);
+});
+
+test("a deferred AGY switch preserves live permissions, rechecks verification and applies only to the next ACP process", async t => {
+  const permission = { id: "p1", kind: "acp-permission" };
+  const controls = [];
+  const { client, calls, options } = await service(t, {
+    poll: async () => ({ status: "waiting_permission", sessionId: "live", permissions: [permission] }),
+    control: async (job, action) => { controls.push({ job, action }); return {}; },
+  });
+  const checks = [];
+  client.lifecycle = options.lifecycle = async (...args) => { checks.push(args); return { phase: "active" }; };
+  client.providerAuth = options.providerAuth = async () => agyAccounts({ verificationRequired: true });
+  const { key } = await client.send({ host: "test-host", cwd: "/w", provider: "antigravity", prompt: "hello" });
+  await client.read(key);
+  const job = client.sessions.get(key).job;
+  const request = { key, expectedProfile: "", profile: "acc2", defer: true };
+  const next = await client.switchAgyProfile(request);
+  assert.equal(next.agyNextProfile, "acc2");
+  assert.equal(next.status, "waiting_permission");
+  assert.deepEqual(next.permissions, [permission]);
+  assert.equal(client.sessions.get(key).job, job);
+  assert.equal(job.agyProfile, "");
+  assert.equal(controls.length, 0);
+  assert.equal(checks.length, 0);
+  await assert.rejects(client.control({ key, action: "message", prompt: "do not queue" }), /下一轮账号/);
+  await client.switchAgyProfile({ ...request, expectedProfile: "acc2", profile: "" });
+  assert.equal((await client.read(key)).agyNextProfile, undefined);
+  await client.switchAgyProfile(request);
+  const reloaded = await new CliConversations(options).load();
+  assert.equal((await reloaded.read(key)).agyNextProfile, "acc2");
+  await reloaded.control({ key, action: "permission", requestId: "p1", decision: "deny" });
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].job.id, job.id);
+  reloaded.adapter.poll = async () => ({ status: "completed", sessionId: "live" });
+  await reloaded.read(key);
+  await assert.rejects(reloaded.send({ key, prompt: "resume" }), /验证/);
+  assert.equal(calls.length, 1);
+  assert.equal((await reloaded.read(key)).agyNextProfile, "acc2");
+  reloaded.providerAuth = async () => agyAccounts();
+  const resumed = await reloaded.send({ key, prompt: "resume", agyProfile: "acc2" });
+  assert.equal(resumed.agyNextProfile, undefined);
+  assert.equal(resumed.agyProfile, "acc2");
+  assert.equal(calls[1].task.agyHistoryProfile, "");
+  assert.equal(calls[1].task.resumeSessionId, "live");
+  assert.deepEqual(checks.at(-1)[4], { agyProfile: "", agyTargetProfile: "acc2" });
+});
+
+test("AGY switch locks both aliases and restores the last account if ACP fails before sending", async t => {
+  const { client, calls } = await service(t);
+  const { key } = await client.send({ host: "test-host", cwd: "/w", provider: "antigravity", prompt: "hello" });
+  const before = await client.read(key);
+  client.catalog.get = () => ({ ...before, key: "alias" });
+  client.lifecycle = async () => ({ phase: "active" });
+  let release;
+  client.providerAuth = () => new Promise(resolve => { release = resolve; });
+  const switching = client.switchAgyProfile({ key: "alias", profile: "acc2", expectedProfile: "" });
+  await assert.rejects(client.send({ key, prompt: "race" }), /启动/);
+  await assert.rejects(client.send({ key: "alias", prompt: "race" }), /启动/);
+  await assert.rejects(client.switchAgyProfile({ key, profile: "acc2", expectedProfile: "" }), /等待本轮/);
+  release(agyAccounts());
+  assert.equal((await switching).key, key);
+  client.providerAuth = async () => agyAccounts();
+  client.adapter.poll = async () => ({ status: "failed", agyResumeFailed: true, error: "load failed" });
+  await client.send({ key, prompt: "one follow up" });
+  const failed = await client.read(key);
+  assert.equal(failed.agyProfile, "");
+  assert.equal(failed.sessionId, before.sessionId);
+  assert.match(failed.turns.at(-1).error, /恢复原账号/);
+  assert.equal(failed.turns.at(-1).notLaunched, true);
+  assert.equal(calls.length, 2);
+});
+
+test("external AGY sessions accept only a SCOPE preference and remain protected by the native writer lock", async t => {
+  const { client, calls } = await service(t);
+  client.catalog.get = key => ({ key, host: "test-host", cwd: "/w", provider: "antigravity", sessionId: "external", externalLock: { locked: true } });
+  client.providerAuth = async () => agyAccounts();
+  let checks = 0;
+  client.lifecycle = async () => { checks++; throw new Error("native writer"); };
+  const request = { key: "external", profile: "acc2", expectedProfile: "" };
+  await assert.rejects(client.switchAgyProfile(request), /等待本轮/);
+  const staged = await client.switchAgyProfile({ ...request, defer: true });
+  assert.equal(staged.agyNextProfile, "acc2");
+  assert.equal(staged.agyHistoryProfile, "");
+  assert.equal(checks, 0);
+  await assert.rejects(client.send({ key: "external", prompt: "later" }), /native writer/);
+  assert.equal(checks, 1);
+  assert.equal(calls.length, 0);
+});
+
+test("POST agy-profile adopts scanned AGY history and keeps lock and model probes on their respective profiles", async t => {
+  const { client, calls } = await service(t);
+  client.catalog.get = key => ({ key, host: "test-host", cwd: "/w", provider: "antigravity", sessionId: "scanned", profile: "acc2" });
+  client.providerAuth = async () => agyAccounts();
+  const checks = [];
+  client.lifecycle = async (...args) => { checks.push(args); return { phase: "active" }; };
+  const probes = [];
+  client.models = { validate: async (...args) => { probes.push(args); } };
+  const route = cliConversationRoutes(client, {
+    readJsonBody: async () => ({ key: "history", profile: "", expectedProfile: "acc2" }),
+    jsonResponse: (res, status, body) => Object.assign(res, { status, body }),
+  });
+  const result = { setHeader() {} };
+  await route({ method: "POST" }, result, new URL("http://localhost/api/cli-conversations/agy-profile"));
+  assert.equal(result.status, 200);
+  assert.equal(result.body.agyProfile, "");
+  assert.equal(result.body.agyHistoryProfile, "acc2");
+  assert.equal(calls.length, 0);
+  await client.send({ key: "history", prompt: "next", model: "pro" });
+  assert.equal(calls[0].task.resumeSessionId, "scanned");
+  assert.equal(calls[0].task.agyHistoryProfile, "acc2");
+  assert.equal(calls[0].task.agyProfile, "");
+  assert.equal(checks.at(-1)[4].agyProfile, "acc2");
+  assert.equal(probes[0][3], undefined);
 });
 
 test("native messages preserve the full accepted prompt and attachment paths", async t => {

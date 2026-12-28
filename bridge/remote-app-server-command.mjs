@@ -65,7 +65,9 @@ export function durableRemoteAppServerCommand({
     'state_dir="$app_codex_home/app-server-control"',
     'socket_path="$state_dir/scope-$app_id.sock"',
     'log_path="$state_dir/scope-$app_id.log"',
-    'lock_path="$state_dir/app-server-startup.lock"',
+    // Codex takes app-server-startup.lock before it binds the socket. SCOPE
+    // holds its own lock until the listener is ready, so these must differ.
+    'lock_path="$state_dir/scope-app-server-startup.lock"',
     'mkdir -p "$state_dir"',
     'lock_mode=none',
     'if command -v flock >/dev/null 2>&1; then',

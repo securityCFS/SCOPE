@@ -33,14 +33,17 @@ except BlockingIOError:
 filename = root / (sid + ".json")
 state = json.loads(filename.read_text()) if filename.exists() else {"sessionId": sid, "phase": "active"}
 
+def agy_dir(profile):
+    if not profile:
+        return Path.home() / ".gemini/antigravity-cli"
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", profile) or profile in (".", ".."):
+        raise ValueError("无效的 Antigravity 账号配置名")
+    return Path.home() / ".agy-profiles" / profile / ".gemini/antigravity-cli"
+
 def active_writer():
     if provider == "antigravity":
         # Probe native presence locks; stale files alone do not mean active.
-        agy_profile = str(config.get("agyProfile") or "").strip()
-        if agy_profile and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", agy_profile) and agy_profile not in (".", ".."):
-            agy_base = Path.home() / ".agy-profiles" / agy_profile / ".gemini/antigravity-cli"
-        else:
-            agy_base = Path.home() / ".gemini/antigravity-cli"
+        agy_base = agy_dir(config.get("agyProfile", ""))
         native_lock = agy_base / "presence" / (sid + ".lock")
         if native_lock.exists():
             with native_lock.open("r") as presence:
@@ -53,9 +56,18 @@ def active_writer():
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             try:
                 args = entry.read_bytes().decode(errors="replace").split("\0")
-                if sid in args and any(Path(a).name == "agy" or "antigravity" in a for a in args[:2]):
-                    return entry.parent.name
-            except (FileNotFoundError, ProcessLookupError):
+                if any(Path(a).name == "agy" or "antigravity" in a for a in args[:2]):
+                    if sid in args:
+                        return entry.parent.name
+                    # A native session started without --conversation still
+                    # owns its presence file, even on CLIs that do not use flock.
+                    for fd in (entry.parent / "fd").iterdir():
+                        try:
+                            if os.readlink(fd) == str(native_lock):
+                                return entry.parent.name
+                        except OSError:
+                            continue
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
                 continue
         return None
     registry = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "sessions"
@@ -104,4 +116,14 @@ elif action not in ("status", "check"):
     raise ValueError("Unsupported action")
 elif action == "check" and state["phase"] != "active":
     raise RuntimeError("会话已归档或在回收站，请先恢复")
+elif action == "check" and provider == "antigravity" and "agyTargetProfile" in config:
+    database = agy_dir(config.get("agyProfile", "")) / "conversations" / (sid + ".db")
+    target = agy_dir(config["agyTargetProfile"])
+    token = target / "antigravity-oauth-token-unified"
+    if not token.is_file():
+        token = target / "antigravity-oauth-token"
+    if database.resolve() != database or not database.is_file() or not database.stat().st_size:
+        raise RuntimeError("未找到原会话的 AGY CLI 数据库，无法换号续聊")
+    if token.resolve() != token or not token.is_file():
+        raise RuntimeError("目标 AGY 账号尚未登录或账号目录异常")
 print(json.dumps(state))

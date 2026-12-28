@@ -1,4 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { LOCAL_HOST } from "../../lib/execution-host.js";
 import { renderInstructionWithAttachments } from "../session-attachments.mjs";
 import { cliCommand, parseCliResult } from "./cli-command.mjs";
 import { nativeGuardCommand } from "./native-session-state.mjs";
@@ -18,7 +21,41 @@ export function isPreLaunchSshFailure(message = "") {
   return PRE_LAUNCH_SSH_RE.test(String(message || ""));
 }
 
-export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = {}) {
+// Both files are atomically replaced by the local workers. Only handle the
+// common live case here. The spool remains authoritative for startup, archives,
+// worker exits, final timestamps and any ambiguous state.
+async function readLocalLiveSnapshot(base, id) {
+  if (!base || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) return null;
+  const dir = path.join(base, "runs", id);
+  const receipt = path.join(dir, "status.json");
+  const snapshot = path.join(dir, "interactive.json");
+  try {
+    const archived = await lstat(path.join(base, "archives", id)).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (archived) return null;
+    const [statusInfo, snapshotInfo] = await Promise.all([lstat(receipt), lstat(snapshot)]);
+    if (!statusInfo.isFile() || statusInfo.size > 4096 ||
+        !snapshotInfo.isFile() || snapshotInfo.size > 7_000_000) return null;
+    const status = JSON.parse(await readFile(receipt, "utf8"));
+    if (status.status !== "running" || !Number.isSafeInteger(status.pid) || status.pid <= 0) return null;
+    process.kill(status.pid, 0); // Same liveness check as remote-job.py, no signal sent.
+    const live = JSON.parse(await readFile(snapshot, "utf8"));
+    if (["running", "waiting_permission", "stopping", "finishing"].includes(live.status)) {
+      return live;
+    }
+  } catch {
+    // Missing/transitional files or a dead supervisor require the normal poll.
+  }
+  return null;
+}
+
+export function remoteCliAdapter(runSsh, {
+  hostPreLaunch,
+  defaultAgyProfile,
+  localSpoolDir = process.platform === "win32" ? null : path.join(os.homedir(), ".local", "state", "scope"),
+} = {}) {
   const script = readFile(new URL("./remote-job.py", import.meta.url), "utf8");
   async function call(host, payload) {
     const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -76,7 +113,8 @@ export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = 
           provider: effectiveTask.provider,
           sessionId: effectiveTask.resumeSessionId,
           command,
-          ...(effectiveTask.agyProfile ? { agyProfile: effectiveTask.agyProfile } : {}),
+          // The native presence lock lives next to the original conversation.
+          agyProfile: effectiveTask.agyHistoryProfile ?? effectiveTask.agyProfile,
         });
       }
       let result;
@@ -104,6 +142,10 @@ export function remoteCliAdapter(runSsh, { hostPreLaunch, defaultAgyProfile } = 
     },
     async poll(task) {
       if (task.interactive) {
+        if (task.host === LOCAL_HOST) {
+          const live = await readLocalLiveSnapshot(localSpoolDir, task.id);
+          if (live) return live;
+        }
         const result = await call(task.host, { operation: "status", id: task.id });
         if (result.interactive) {
           return {

@@ -23,7 +23,7 @@ export function NativeModelControl({
   disabled = false,
   compact = false,
   allowLocal = false,
-  agyProfile = "",
+  agyProfile,
   effort = "",
   onEffortChange,
   onAutoSupportChange,
@@ -64,7 +64,7 @@ export function NativeModelControl({
     let active = true;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const profileQuery =
-      provider === "antigravity" && agyProfile
+      provider === "antigravity" && agyProfile !== undefined
         ? `&agyProfile=${encodeURIComponent(agyProfile)}`
         : "";
     const url = `/api/cli-conversations/models?host=${encodeURIComponent(host)}&provider=${provider}${profileQuery}${revision ? "&refresh=1" : ""}`;

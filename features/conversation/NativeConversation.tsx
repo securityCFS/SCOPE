@@ -1,6 +1,6 @@
 "use client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, FolderOpen, KeyRound, LoaderCircle, Lock, RefreshCw, Square, UserRound } from "lucide-react";
 import {
   historyContainsAssistantMessage,
   historyContainsUserPrompt,
@@ -51,10 +51,11 @@ import {
   type NativePermission,
 } from "./NativePermissionControl";
 import { AgentLogo } from "@/components/agent-logo";
+import { ChoiceMenu } from "@/components/choice-menu";
 import { QuotaInlineBadge } from "@/components/quota-meter";
+import { agyRemaining, maskAgyEmail, useAgyAccountName, useAgyAutoSwitch } from "./agy-accounts";
 import { bridgeUrl, MarkdownBody } from "@/features/workspace/shared";
 import type {
-  AccountQuota,
   ManagementState,
   ProviderAuthStatusesResponse,
 } from "@/features/workspace/types";
@@ -77,6 +78,7 @@ import { NativeLiveEvents, NativePermissionRequest, type LiveEvent, type Permiss
 
 const ACTIVE = ["launching", "running", "unknown", "waiting_permission", "stopping", "finishing"];
 type Turn = {
+  notLaunched?: boolean;
   events?: LiveEvent[];
   subagents?: NativeSubagent[];
   queue?: QueuedMessageItem[];
@@ -105,6 +107,10 @@ type Conversation = CatalogEntry & {
   permissionMode?: NativePermission;
   effort?: string;
   agyProfile?: string;
+  agyNextProfile?: string;
+  agyRunEmail?: string;
+  agySelectedEmail?: string;
+  agyQueued?: { id: string; prompt: string; error?: string };
 };
 type OptimisticControl = {
   id: string;
@@ -186,6 +192,7 @@ function mergeNativeSubagents(
 }
 
 type ComposerSubmitPayload = {
+  submittedAt: number;
   rawDraft: string;
   preview: string;
   tokens: Array<{ token: string }>;
@@ -219,6 +226,10 @@ const NativeComposerForm = memo(function NativeComposerForm({
   setAutoSupported,
   localCliSupported,
   activeAgyProfile,
+  accountPicker,
+  accountNotice,
+  switchPending,
+  sendBlocked,
   providerName,
   onError,
   onStop,
@@ -249,6 +260,10 @@ const NativeComposerForm = memo(function NativeComposerForm({
   setAutoSupported: React.Dispatch<React.SetStateAction<boolean | null>>;
   localCliSupported: boolean;
   activeAgyProfile: string;
+  accountPicker?: React.ReactNode;
+  accountNotice?: React.ReactNode;
+  switchPending: boolean;
+  sendBlocked: boolean;
   providerName: string;
   onError: (msg: string) => void;
   onStop: () => void;
@@ -305,7 +320,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
   }
 
   function submit(modeOverride?: DeliveryMode) {
-    if (sending) return;
+    if (sending || sendBlocked) return;
     if (slash.handleLocal()) return;
     const hasContent = Boolean(draft.trim() || attach.readyTokens.length > 0);
     if (
@@ -318,6 +333,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
       return;
     }
     void onSubmitPayload({
+      submittedAt: Date.now(),
       rawDraft: draft,
       preview: formatPreview(draft),
       tokens: attach.readyTokens,
@@ -338,6 +354,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
           submit();
         }}
       >
+        {accountNotice}
         <ComposerAttachmentList
           attachments={attach.attachments}
           onRemove={attach.remove}
@@ -371,6 +388,8 @@ const NativeComposerForm = memo(function NativeComposerForm({
                     )
                   : !entry.cwd
                     ? tr("缺少工作目录，暂无法继续发送", "Working directory is required")
+                    : working && switchPending
+                      ? tr("写给下一轮，本轮完成后用所选账号发送…", "Queue for the selected account after this turn…")
                     : working && canControl
                       ? deliveryMode === "steer"
                         ? tr("输入实时引导消息，立即调整当前任务…", "Steer the active turn immediately…")
@@ -387,6 +406,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
             if (
               working &&
               canControl &&
+              !switchPending &&
               event.altKey &&
               !event.ctrlKey &&
               !event.metaKey &&
@@ -408,7 +428,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
             ) {
               event.preventDefault();
               const forceSteer =
-                working && canControl && (event.ctrlKey || event.metaKey);
+                working && canControl && !switchPending && (event.ctrlKey || event.metaKey);
               submit(forceSteer ? "steer" : undefined);
             }
           }}
@@ -445,7 +465,8 @@ const NativeComposerForm = memo(function NativeComposerForm({
             onChange={setModel}
             disabled={working || isComposerReadOnly}
           />
-          {working && canControl && (
+          {accountPicker}
+          {working && canControl && !switchPending && (
             <DeliveryModeToggle
               mode={deliveryMode}
               onChange={setDeliveryMode}
@@ -480,7 +501,7 @@ const NativeComposerForm = memo(function NativeComposerForm({
                 : tr("发送消息 (Enter)", "Send (Enter)")
             }
             disabled={
-              sending ||
+              sending || sendBlocked ||
               (working && !canControl) ||
               (!working && (controlBusy || hasPendingControl)) ||
               (!draft.trim() && attach.attachments.length === 0) ||
@@ -510,6 +531,8 @@ const NativeComposerForm = memo(function NativeComposerForm({
                 "本机历史只读 / 新建 Claude / Antigravity 会话请选择远程设备",
                 "Local history is read-only / Choose a remote host for new Claude / Antigravity sessions",
               )
+          : working && switchPending
+            ? tr("Enter 排队到下一轮 · 当前审批仍由原账号处理", "Enter to queue for the next account. Current approvals stay with this turn.")
           : isRemoteScopeActive
             ? tr(
                 "另一台 SCOPE 实例正在执行此会话 / 每 3 秒自动同步进展，完成后自动解锁",
@@ -593,6 +616,7 @@ export function NativeConversation({
     useState<NativePermission>(entry.provider === "claude" ? "auto" : "default");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [switchingProfile, setSwitchingProfile] = useState(false);
   const sendLockRef = useRef(false);
   const sendAttemptRef = useRef<{
     key: string;
@@ -612,14 +636,17 @@ export function NativeConversation({
     isLocalReadOnly &&
     entry.provider === "antigravity" &&
     localDesktopAgySupported;
-  const activeAgyProfile =
+  const currentAgyProfile =
     entry.provider === "antigravity"
-      ? conversation?.agyProfile || entry.profile || ""
+      ? conversation?.agyProfile ?? entry.agyProfile ?? entry.profile ?? ""
       : "";
+  const selectedAgyProfile = conversation?.agyNextProfile ?? currentAgyProfile;
+  const switchPending = conversation?.agyNextProfile !== undefined;
   const activeKey = conversation?.key || entry.key;
   const working =
     sending ||
     ACTIVE.includes(conversation?.status || "");
+  const activeAgyProfile = working ? currentAgyProfile : selectedAgyProfile;
   function updateOptimisticControls(updater: (prev: OptimisticControl[]) => OptimisticControl[]) {
     const next = updater(optimisticControlsRef.current);
     optimisticControlsRef.current = next;
@@ -683,6 +710,7 @@ export function NativeConversation({
     const controller = new AbortController();
     let lastEtag = "";
     let lastStatus = conversation?.status || "";
+    let queued = Boolean(conversation?.agyQueued && !conversation.agyQueued.error);
     let lastSteering = conversation?.steering || null;
     let consecutiveFailures = 0;
     const schedule = (delayMs: number) => {
@@ -714,7 +742,7 @@ export function NativeConversation({
         setReadError("");
         if (res.notModified) {
           if (res.etag) lastEtag = res.etag;
-          if (ACTIVE.includes(lastStatus)) {
+          if (ACTIVE.includes(lastStatus) || queued) {
             schedule(nextActiveInterval(lastStatus, lastSteering));
           }
           return;
@@ -722,6 +750,7 @@ export function NativeConversation({
         const value = res.data;
         if (res.etag) lastEtag = res.etag;
         lastStatus = value.status;
+        queued = Boolean(value.agyQueued && !value.agyQueued.error);
         lastSteering = value.steering || null;
         setConversation(value);
         if (!conversation) {
@@ -730,7 +759,7 @@ export function NativeConversation({
           setEffort(value.effort || "");
         }
         reconcileControl(value);
-        if (ACTIVE.includes(value.status)) {
+        if (ACTIVE.includes(value.status) || queued) {
           schedule(nextActiveInterval(value.status, value.steering));
         } else {
           onChanged();
@@ -1000,7 +1029,7 @@ export function NativeConversation({
       mode,
       prompt: preview,
       rawDraft,
-      createdAt: Date.now(),
+      createdAt: payload.submittedAt,
       inFlight: true,
     };
     updateOptimisticControls((prev) => [...prev, optimistic]);
@@ -1083,11 +1112,36 @@ export function NativeConversation({
     }
   }
   async function sendPayload(payload: ComposerSubmitPayload) {
-    if (sendLockRef.current || sending) return;
+    if (sendLockRef.current || sending || switchingProfile || conversation?.agyQueued) return;
     const { rawDraft, preview, tokens, modeOverride, clearAttachments } = payload;
     const hasContent = Boolean(rawDraft.trim() || tokens.length > 0);
     if (!hasContent || (working && !canControl) || isComposerReadOnly || !entry.cwd)
       return;
+    if (working && canControl && switchPending) {
+      if (tokens.length) {
+        setError(tr("换号排队暂支持文字，附件已保留，请在本轮完成后发送。", "Attachments are kept. Send them after this turn finishes."));
+        return;
+      }
+      sendLockRef.current = true;
+      setSending(true);
+      setError("");
+      try {
+        const next = await conversationRequest<Conversation>("/api/cli-conversations/agy-followup", {
+          id: resolveAttemptId(rawDraft, tokens), key: activeKey, turnId: latestTurnId,
+          profile: selectedAgyProfile, prompt: rawDraft,
+        });
+        setConversation(next);
+        setSessionDraft(entry.key, current => current === rawDraft ? "" : current);
+        sendAttemptRef.current = null;
+      } catch (cause) {
+        setError((cause as Error).message);
+      } finally {
+        sendLockRef.current = false;
+        setSending(false);
+        triggerPollRef.current?.(0);
+      }
+      return;
+    }
     if (working && canControl) {
       void sendLiveControl(modeOverride || deliveryMode, payload);
       return;
@@ -1101,8 +1155,7 @@ export function NativeConversation({
     setError("");
     // Instant mobile feedback: clear input and display user bubble before network roundtrip.
     setSessionDraft(entry.key, "");
-    clearAttachments();
-    setOptimisticTurn({ id: optId, prompt: preview, createdAt: Date.now() });
+    setOptimisticTurn({ id: optId, prompt: preview, createdAt: payload.submittedAt });
     toBottom();
     try {
       const result = await conversationRequest<Conversation>(
@@ -1115,10 +1168,11 @@ export function NativeConversation({
           model,
           effort,
           permissionMode,
-          ...(activeAgyProfile ? { agyProfile: activeAgyProfile } : {}),
+          ...(entry.provider === "antigravity" ? { agyProfile: activeAgyProfile, expectedEmail: selectedAccount?.email } : {}),
         },
       );
       sendAttemptRef.current = null;
+      if (tokens.length) clearAttachments();
       setConversation(result);
       if (Array.isArray(result.turns) && result.turns.length > 0) {
         setOptimisticTurn(null);
@@ -1126,6 +1180,7 @@ export function NativeConversation({
       onChanged();
     } catch (cause) {
       setOptimisticTurn(null);
+      triggerPollRef.current?.(0);
       if (prevDraft) setSessionDraft(entry.key, (cur) => (cur ? cur : prevDraft));
       setError((cause as Error).message);
     } finally {
@@ -1174,39 +1229,170 @@ export function NativeConversation({
   }, [serverSteering, optimisticControls]);
   const [providerQuotaState, setProviderQuotaState] = useState<{
     key: string;
-    quota: AccountQuota | null;
+    data: ProviderAuthStatusesResponse;
   } | null>(null);
+  const [quotaRevision, setQuotaRevision] = useState(0);
   const quotaScopeKey = !isLocalReadOnly
-    ? `${entry.host}:${entry.provider}:${activeAgyProfile}`
+    ? `${entry.host}:${entry.provider}`
     : "";
   useEffect(() => {
     if (!quotaScopeKey) return;
     const controller = new AbortController();
     fetch(
-      bridgeUrl(`/api/auth/providers?host=${encodeURIComponent(entry.host)}`),
+      bridgeUrl(`/api/auth/providers?host=${encodeURIComponent(entry.host)}${quotaRevision ? "&refresh=1" : ""}`),
       { signal: controller.signal, cache: "no-store" },
     )
       .then(async (response) => {
-        if (!response.ok) return;
+        if (!response.ok) throw new Error("读取账号失败");
         const data = await readJsonResponse<ProviderAuthStatusesResponse>(response);
         if (controller.signal.aborted) return;
-        const matchedAgy =
-          activeAgyProfile
-            ? data.antigravity?.profiles?.find(
-                (p) => p.profile === activeAgyProfile,
-              ) || data.antigravity
-            : data.antigravity;
-        const nextQuota =
-          entry.provider === "claude"
-            ? data.claude?.quota || null
-            : matchedAgy?.quota || null;
-        setProviderQuotaState({ key: quotaScopeKey, quota: nextQuota });
+        setProviderQuotaState({ key: quotaScopeKey, data });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (quotaRevision && !controller.signal.aborted) setError(tr("刷新账号失败，请重试", "Could not refresh accounts. Please retry."));
+      });
     return () => controller.abort();
-  }, [entry.host, entry.provider, activeAgyProfile, quotaScopeKey]);
-  const providerQuota =
-    providerQuotaState?.key === quotaScopeKey ? providerQuotaState.quota : null;
+  }, [entry.host, quotaScopeKey, quotaRevision, tr]);
+  const auth = providerQuotaState?.key === quotaScopeKey ? providerQuotaState.data : null;
+  const agy = auth?.antigravity;
+  const agyAccounts = agy ? [agy, ...(agy.profiles || [])] : [];
+  const currentAccount = agyAccounts.find((account) => (account.profile || "") === activeAgyProfile);
+  const providerQuota = entry.provider === "claude" ? auth?.claude?.quota : currentAccount?.quota;
+  const canSwitchProfile = (!working || canControl) && !loading && !isComposerReadOnly && !switchingProfile &&
+    !pendingControl && !controlBusy && !mergedQueue.length && !activeSteeringItem &&
+    (!entry.phase || entry.phase === "active");
+  const selectedAccount = agyAccounts.find((account) => (account.profile || "") === selectedAgyProfile);
+  const accountName = useAgyAccountName(entry.host);
+  const queuedAgy = conversation?.agyQueued;
+  const canUseAgy = entry.provider === "antigravity" && resolvedSessionId && !isLocalReadOnly;
+  const activeAccount = agyAccounts.find(a => (a.profile || "") === currentAgyProfile);
+  const currentName = accountName(activeAccount, activeAccount ? agyAccounts.indexOf(activeAccount) : -1);
+  const selectedName = accountName(selectedAccount, selectedAccount ? agyAccounts.indexOf(selectedAccount) : -1);
+  const previousLogin = working && conversation?.agyRunEmail && activeAccount?.email &&
+    conversation.agyRunEmail.toLowerCase() !== activeAccount.email.toLowerCase();
+  useEffect(() => {
+    if (!canUseAgy) return;
+    let last = Date.now();
+    const refresh = () => {
+      if (!document.hidden && Date.now() - last >= 15000) {
+        last = Date.now();
+        setQuotaRevision(n => n + 1);
+      }
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const interval = window.setInterval(refresh, 120000);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [canUseAgy, entry.host]);
+  async function switchProfile(profile: string) {
+    if (profile === ":manage") { onAccounts?.(); return; }
+    if (profile === ":refresh") {
+      setError("");
+      setQuotaRevision((revision) => revision + 1);
+      return;
+    }
+    if (!canSwitchProfile || sendLockRef.current || queuedAgy || profile === selectedAgyProfile) return;
+    setSwitchingProfile(true);
+    setError("");
+    try {
+      const next = await conversationRequest<Conversation>("/api/cli-conversations/agy-profile", {
+        key: activeKey, profile, expectedProfile: selectedAgyProfile, defer: working,
+        expectedEmail: agyAccounts.find(a => (a.profile || "") === profile)?.email,
+      });
+      setConversation(next);
+      onChanged();
+    } catch (cause) {
+      setError((cause as Error).message);
+      triggerPollRef.current?.(0);
+    } finally {
+      setSwitchingProfile(false);
+    }
+  }
+  async function withdrawAgyMessage() {
+    if (!queuedAgy || switchingProfile) return;
+    setSwitchingProfile(true);
+    try {
+      const next = await conversationRequest<Conversation>("/api/cli-conversations/agy-followup", {
+        key: activeKey, id: queuedAgy.id, cancel: true,
+      });
+      setSessionDraft(entry.key, draft => [queuedAgy.prompt, draft].filter(Boolean).join("\n\n"));
+      setConversation(next);
+      setError("");
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSwitchingProfile(false);
+      triggerPollRef.current?.(0);
+    }
+  }
+  const alternative = agyAccounts.filter(a => (a.profile || "") !== selectedAgyProfile && a.loggedIn &&
+    a.installed && a.email && !a.error && !a.verificationRequired && (agyRemaining(a) ?? 0) > 0)
+    .sort((a, b) => (agyRemaining(b) || 0) - (agyRemaining(a) || 0))[0];
+  const depleted = agyRemaining(selectedAccount) === 0;
+  const autoTarget = canUseAgy && depleted && canSwitchProfile && !switchPending && !queuedAgy &&
+    !previousLogin && alternative && selectedAccount?.email && alternative.email !== selectedAccount.email &&
+    !selectedAccount.quota?.groups?.some(group => (group.primary?.remainingPercent || 0) > 0)
+    ? alternative.profile || "" : undefined;
+  const autoSwitch = useAgyAutoSwitch(activeKey, autoTarget, profile => void switchProfile(profile));
+  const accountPicker = canUseAgy ? (
+    <ChoiceMenu
+      compact
+      className="agy-chat-account"
+      icon={switchingProfile ? <LoaderCircle size={14} className="is-spinning" /> : <UserRound size={14} />}
+      label={tr("选择本次对话的续聊账号", "Choose an account for this chat")}
+      value={selectedAgyProfile}
+      disabled={switchingProfile}
+      onChange={profile => {
+        if (profile !== ":auto") return void switchProfile(profile);
+        try { autoSwitch.toggle(); } catch { setError(tr("无法保存此浏览器的偏好", "Cannot save browser preferences")); }
+      }}
+      options={[
+        ...agyAccounts.map((account, index) => {
+          const profile = account.profile || "";
+          const remaining = agyRemaining(account);
+          const cancel = switchPending && profile === currentAgyProfile;
+          const unavailable = account.verificationRequired ? tr("需验证", "Verify")
+            : !account.installed || !account.loggedIn || account.error ? tr("未登录", "Sign in") : "";
+          const quota = remaining == null ? "" : tr(`余 ${remaining}%`, `${remaining}% left`);
+          const prefix = switchPending && working && profile === selectedAgyProfile ? tr("下轮 ", "Next ") : "";
+          return {
+            value: profile,
+            label: [prefix + accountName(account, index), unavailable || quota].filter(Boolean).join(" · "),
+            description: [maskAgyEmail(account.email), cancel && tr("取消切换", "Cancel switch"),
+              profile === currentAgyProfile && working && tr("本轮使用中", "Current turn")].filter(Boolean).join(" · "),
+            disabled: !canSwitchProfile || !!queuedAgy || (!cancel && Boolean(unavailable)),
+          };
+        }),
+        ...(!selectedAccount ? [{ value: selectedAgyProfile, label: tr("查看账号", "Accounts"), disabled: true }] : []),
+        { value: ":auto", label: autoSwitch.enabled ? tr("自动选备用账号 · 已开启", "Auto switch · On") : tr("自动选备用账号 · 关闭", "Auto switch · Off"),
+          description: tr("仅此对话，额度用尽后为下一轮选择，不重发消息", "This chat only, after quota runs out. No message replay.") },
+        { value: ":refresh", label: tr("刷新账号与额度", "Refresh accounts and quota") },
+        ...(onAccounts ? [{ value: ":manage", label: tr("登录与管理账号", "Sign in and manage accounts") }] : []),
+      ]}
+    />
+  ) : null;
+  const accountNotice = canUseAgy && (queuedAgy || switchPending || previousLogin || depleted) ? (
+    <div className="agy-chat-notice" role="status">
+      {queuedAgy ? <>
+        <span title={queuedAgy.prompt}>{queuedAgy.error || tr(`已排队 · ${selectedName}`, `Queued · ${selectedName}`)} · {queuedAgy.prompt.slice(0, 100)}</span>
+        <button type="button" disabled={switchingProfile} onClick={() => void withdrawAgyMessage()}>{tr("撤回到输入框", "Return to draft")}</button>
+      </> : previousLogin ? <span>{tr("登录已更换，本轮仍使用", "Login changed. This turn still uses")} {maskAgyEmail(conversation?.agyRunEmail)}</span>
+        : switchPending ? <>
+          <span>{working ? tr(`本轮 ${currentName} · 下轮 ${selectedName}，保留上下文`, `Current: ${currentName} · Next: ${selectedName}, same history`)
+            : tr(`将用 ${selectedName} 续聊，保留原对话`, `Continue with ${selectedName} and the same history`)}</span>
+          <button type="button" disabled={!canSwitchProfile} onClick={() => void switchProfile(currentAgyProfile)}>{tr("取消切换", "Cancel switch")}</button>
+        </> : <>
+          <span>{tr("当前账号有额度已用尽", "A quota on this account is exhausted")}</span>
+          {alternative && <button type="button" disabled={!canSwitchProfile} onClick={() => void switchProfile(alternative.profile || "")}>
+            {tr("换号继续", "Switch account")} · {accountName(alternative)}
+          </button>}
+        </>}
+    </div>
+  ) : null;
   const providerName = entry.provider === "claude" ? "Claude" : "Antigravity";
   const loadEarlierHistory = useCallback(
     () => older(nativeHistory.earlier),
@@ -1218,15 +1404,15 @@ export function NativeConversation({
         entryKey: entry.key,
         id: item.childId || item.agentId || item.id,
       }),
-    [entry.key],
+    [entry.key, setOpenSubagent],
   );
   const handleInspectSubagentId = useCallback(
     (subId: string) => setOpenSubagent({ entryKey: entry.key, id: subId }),
-    [entry.key],
+    [entry.key, setOpenSubagent],
   );
   const handleOpenSubagentDirectory = useCallback(
     () => setOpenSubagent({ entryKey: entry.key, id: null }),
-    [entry.key],
+    [entry.key, setOpenSubagent],
   );
   const handleContinueDraft = useCallback(
     (promptText: string) => setSessionDraft(entry.key, promptText),
@@ -1376,7 +1562,6 @@ export function NativeConversation({
             title={`${hostLabel(entry.host)} · ${entry.cwd || "未记录工作目录"}`}
           >
             {hostLabel(entry.host)}
-            {activeAgyProfile ? ` (${activeAgyProfile})` : ""}
             {" · "}
             {entry.cwd || "未记录工作目录"}
             {isLocalDesktopAgy
@@ -1519,7 +1704,7 @@ export function NativeConversation({
                 </span>
               </button>
             )}
-            {onAccounts && !isLocalReadOnly && (
+            {onAccounts && !isLocalReadOnly && (entry.provider !== "antigravity" || !resolvedSessionId) && (
               <button
                 type="button"
                 className="session-info-trigger"
@@ -1605,6 +1790,11 @@ export function NativeConversation({
                     </div>
                     <MessageCopyButton text={turn.text} align="start" />
                   </div>
+                )}
+                {turn.notLaunched && turn.prompt && !working && !isComposerReadOnly && (
+                  <button type="button" className="session-info-trigger" onClick={() =>
+                    setSessionDraft(entry.key, draft => draft === turn.prompt ? draft : [turn.prompt, draft].filter(Boolean).join("\n\n"))
+                  }>{tr("恢复未发送的消息", "Restore unsent message")}</button>
                 )}
                 {(turn.error || turn.errorCode) && (
                   <NativeErrorCard
@@ -1806,13 +1996,17 @@ export function NativeConversation({
           isExternalLocked={isExternalLocked}
           isRemoteScopeActive={isRemoteScopeActive}
           isComposerReadOnly={isComposerReadOnly}
+          sendBlocked={switchingProfile || Boolean(conversation?.agyQueued)}
+          switchPending={switchPending}
+          accountPicker={accountPicker}
+          accountNotice={accountNotice}
           working={working}
           canControl={canControl}
           sending={sending}
           controlBusy={controlBusy}
           hasPendingControl={Boolean(pendingControl)}
           conversationInteractive={Boolean(conversation?.interactive)}
-          deliveryMode={deliveryMode}
+          deliveryMode={switchPending ? "queue" : deliveryMode}
           setDeliveryMode={setDeliveryMode}
           permissionMode={permissionMode}
           setPermissionMode={setPermissionMode}

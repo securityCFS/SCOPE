@@ -3328,6 +3328,7 @@ const cliConversations = await new CliConversations({
   settings: effectiveProviderSettings,
   catalog: sessionCatalog,
   defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
+  providerAuth: (host, profile) => accountQuotas.readAgyLogin(host, profile),
   lookupSubagent: (query) => subagentServiceRef?.lookupChild?.(query) || null,
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
@@ -3335,8 +3336,6 @@ const cliConversations = await new CliConversations({
 const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands, defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "" });
 cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
-cliConversations.start();
-process.once("exit", () => cliConversations.stop());
 const handleMaintenance = maintenanceRoutes(maintenance);
 const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, checkedProfileSlug, findAgent, hostRuntimeConfig, jsonResponse, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, persistAppServerSessions, readInstalledModels, readJsonBody, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
 const localDialogue = localHistoryReader({ manager: appServerManager,
@@ -3369,6 +3368,8 @@ const accountQuotas = createAccountQuotaService({
   runSshCommand,
   providerSettings: effectiveProviderSettings,
 });
+cliConversations.start();
+process.once("exit", () => cliConversations.stop());
 const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
 const handleWorkbench = workbenchRoutes(workbench, { readJsonBody, jsonResponse });
 const handleDirectories = directoryRoutes({ local: (input, creating) => localDirectories(input, creating, localCodex.defaultCwd), getHost: alias => snapshot.hosts.find(host => host.alias === alias), run: runSshCommand, readJsonBody, jsonResponse, listScript: REMOTE_DIRECTORY_PROBE, shellQuote, cleanError: cleanSshError });

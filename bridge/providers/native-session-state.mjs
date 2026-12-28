@@ -11,7 +11,7 @@ export async function nativeGuardCommand(payload) {
   return `python3 -c ${shellQuote(`import base64,zlib;exec(zlib.decompress(base64.b64decode('${code}')))`)} ${shellQuote(arg)}`;
 }
 export function nativeSessionState(run) {
-  return async (host, sessionId, action, provider = "claude", { agyProfile = "" } = {}) => {
+  return async (host, sessionId, action, provider = "claude", { agyProfile = "", agyTargetProfile } = {}) => {
     const result = await run(
       host,
       await nativeGuardCommand({
@@ -19,6 +19,7 @@ export function nativeSessionState(run) {
         action,
         provider,
         ...(agyProfile ? { agyProfile } : {}),
+        ...(agyTargetProfile !== undefined ? { agyTargetProfile } : {}),
       }),
       "",
       15000,
