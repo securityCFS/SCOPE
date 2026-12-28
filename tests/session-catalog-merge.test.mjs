@@ -4,7 +4,10 @@ import {
   historyContainsAssistantMessage,
   historyContainsTurn,
   historyContainsUserPrompt,
+  mergeLiveTurnEvents,
+  mergeNativeHistory,
   splitHistoryForActiveSpool,
+  stableLiveEventKeys,
   visibleSpoolTurns,
 } from "../lib/native-history.js";
 import {
@@ -511,4 +514,90 @@ test("splitHistoryForActiveSpool prevents duplicate live replies and keeps just-
   const tailSplit = splitHistoryForActiveSpool(longRunningTail, [liveTurn]);
   assert.equal(tailSplit.trimmed, true);
   assert.deepEqual(tailSplit.messages, []);
+});
+
+test("mergeNativeHistory preserves earlier loaded messages and nextBefore cursor across sliding tail refreshes", () => {
+  const mk = (i, text = `msg-${i}`) => ({
+    id: `m-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    text,
+    createdAt: new Date(Date.parse("2026-12-28T01:00:00Z") + i * 1000).toISOString(),
+  });
+  const previous = {
+    messages: Array.from({ length: 120 }, (_, i) => mk(i)),
+    nextBefore: 4096,
+    limited: true,
+    version: "v1",
+  };
+  // New poll shifts 120-message tail window forward by 5 messages
+  const incoming = {
+    messages: Array.from({ length: 120 }, (_, i) => mk(i + 5)),
+    nextBefore: 8192,
+    limited: true,
+    version: "v2",
+  };
+  const merged = mergeNativeHistory(previous, incoming);
+  assert.equal(merged.messages.length, 125);
+  assert.equal(merged.messages[0].id, "m-0", "oldest already-loaded messages must not be evicted");
+  assert.equal(merged.messages.at(-1).id, "m-124");
+  assert.equal(merged.nextBefore, 4096, "earlier pagination cursor must be preserved");
+  assert.equal(merged.version, "v2");
+
+  // Works even for legacy messages without `id` (e.g. older remote probe.py)
+  const legacyPrev = {
+    messages: [
+      { role: "user", text: "继续", createdAt: "2026-12-28T01:00:00Z" },
+      { role: "assistant", text: "第一轮回复", createdAt: "2026-12-28T01:00:05Z" },
+      { role: "user", text: "继续", createdAt: "2026-12-28T01:01:00Z" },
+      { role: "assistant", text: "第二轮回复", createdAt: "2026-12-28T01:01:05Z" },
+    ],
+    version: "l1",
+  };
+  const legacyIncoming = {
+    messages: [
+      { role: "user", text: "继续", createdAt: "2026-12-28T01:01:00Z" },
+      { role: "assistant", text: "第二轮回复", createdAt: "2026-12-28T01:01:05Z" },
+      { role: "user", text: "第三轮问题", createdAt: "2026-12-28T01:02:00Z" },
+    ],
+    version: "l2",
+  };
+  const legacyMerged = mergeNativeHistory(legacyPrev, legacyIncoming);
+  assert.equal(legacyMerged.messages.length, 5);
+  assert.equal(legacyMerged.messages[1].text, "第一轮回复");
+  assert.equal(legacyMerged.messages[4].text, "第三轮问题");
+
+  // Explicit reset replaces history cleanly
+  const resetIncoming = { ...incoming, reset: true };
+  assert.equal(mergeNativeHistory(previous, resetIncoming), resetIncoming);
+});
+
+test("mergeLiveTurnEvents and stableLiveEventKeys prevent front-eviction jitter when active turns exceed 200 events", () => {
+  const mkEv = (i) => ({
+    kind: i === 0 ? "user" : i % 3 === 0 ? "assistant" : "tool",
+    id: i === 0 ? undefined : `ev-${i}`,
+    controlId: i === 0 ? "ctrl-u0" : undefined,
+    name: i % 3 === 0 || i === 0 ? undefined : "Bash",
+    at: 1_700_000_000_000 + i * 100,
+    text: `event-${i}`,
+  });
+  const prevEvents = Array.from({ length: 201 }, (_, i) => mkEv(i));
+  // Server compacts turn to [preservedUser(0), ...last 200 events (ev 2..201)]
+  const compactedIncoming = [mkEv(0), ...Array.from({ length: 200 }, (_, i) => mkEv(i + 2))];
+  const mergedTurns = mergeLiveTurnEvents(
+    [{ id: "t1", truncated: false, events: prevEvents }],
+    [{ id: "t1", truncated: true, events: compactedIncoming }],
+  );
+  assert.equal(mergedTurns[0].events.length, 202);
+  assert.equal(mergedTurns[0].events[0].controlId, "ctrl-u0");
+  assert.equal(mergedTurns[0].events[1].id, "ev-1", "ev-1 must not be evicted above the reader");
+  assert.equal(mergedTurns[0].events.at(-1).id, "ev-201");
+
+  // Keys stay position-independent even if an event is trimmed from the front
+  const fullKeys = stableLiveEventKeys(prevEvents.slice(0, 6));
+  const slicedKeys = stableLiveEventKeys(prevEvents.slice(2, 6));
+  assert.deepEqual(
+    slicedKeys,
+    fullKeys.slice(2),
+    "remaining live events must keep identical React keys regardless of front slicing",
+  );
 });

@@ -340,3 +340,169 @@ test("detached reading near bottom stays put on passive scroll events, keyboard 
     await act(() => root.unmount());
   }
 });
+
+test("reading anchor compensates layout shifts above viewport while ignoring growth below, and precision trackpad/near-bottom nudges stay detached", async () => {
+  let api;
+  function Harness(props) {
+    api = useNativeScroll(props);
+    return h(
+      "div",
+      { ref: api.scroll, onScroll: api.onScroll },
+      h(
+        "div",
+        { ref: api.content },
+        h("div", { id: "msg-1" }, "msg-1"),
+        h("div", { id: "msg-2" }, "msg-2"),
+        h("div", { id: "msg-3" }, "msg-3"),
+      ),
+    );
+  }
+  const root = createRoot(document.getElementById("root"));
+  const render = (extra = {}) =>
+    act(() =>
+      root.render(
+        h(Harness, {
+          history: { messages: ["m1", "m2", "m3"] },
+          turns: [{ id: "t1" }],
+          contentKey: "a1",
+          ready: true,
+          working: true,
+          ...extra,
+        }),
+      ),
+    );
+  try {
+    await render();
+    const viewport = document.querySelector("#root > div");
+    const msg1 = document.getElementById("msg-1");
+    const msg2 = document.getElementById("msg-2");
+    const msg3 = document.getElementById("msg-3");
+    let h1 = 600;
+    let h2 = 600;
+    let h3 = 800;
+    let top = 0;
+    const totalHeight = () => h1 + h2 + h3;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => totalHeight() },
+      clientHeight: { get: () => 400 },
+      scrollTop: {
+        get: () => top,
+        set: (value) => {
+          top = Math.max(0, Math.min(value, totalHeight() - 400));
+        },
+      },
+    });
+    viewport.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 400,
+      left: 0,
+      right: 800,
+      width: 800,
+      height: 400,
+    });
+    msg1.getBoundingClientRect = () => ({
+      top: 0 - top,
+      bottom: h1 - top,
+      left: 0,
+      right: 800,
+      width: 800,
+      height: h1,
+    });
+    msg2.getBoundingClientRect = () => ({
+      top: h1 - top,
+      bottom: h1 + h2 - top,
+      left: 0,
+      right: 800,
+      width: 800,
+      height: h2,
+    });
+    msg3.getBoundingClientRect = () => ({
+      top: h1 + h2 - top,
+      bottom: h1 + h2 + h3 - top,
+      left: 0,
+      right: 800,
+      width: 800,
+      height: h3,
+    });
+
+    // Initial sync scrolls to bottom (2000 - 400 = 1600)
+    await render({ contentKey: "a2" });
+    assert.equal(top, 1600);
+    assert.equal(api.atBottom, true);
+
+    // High-precision trackpad upward micro-wheel (deltaY = -1) MUST immediately detach follow!
+    const microWheelUp = new window.Event("wheel");
+    Object.defineProperty(microWheelUp, "deltaY", { value: -1 });
+    await act(() => viewport.dispatchEvent(microWheelUp));
+    assert.equal(
+      api.atBottom,
+      false,
+      "precision trackpad deltaY = -1 must immediately detach bottom-follow",
+    );
+
+    // User scrolls up to read msg-2 (top = 620 -> msg-2 starts at offset -20, visible to +580)
+    viewport.scrollTop = 620;
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    const msg2VisualTopBefore = msg2.getBoundingClientRect().top;
+    assert.equal(msg2VisualTopBefore, -20);
+
+    // Streaming output grows msg-3 BELOW msg-2 by +500px -> scrollTop MUST stay 620 (0px jump!)
+    h3 += 500;
+    await render({ contentKey: "a3" });
+    await act(() => resize());
+    assert.equal(top, 620, "streaming growth below reading anchor must not alter scrollTop");
+    assert.equal(msg2.getBoundingClientRect().top, msg2VisualTopBefore);
+    assert.equal(api.hasUnread, true);
+
+    // Async layout expansion ABOVE msg-2 (e.g., Mermaid/image loads in msg-1: +150px)
+    // Reading anchor compensates scrollTop (+150) so msg-2 stays at EXACT visual offset -20!
+    h1 += 150;
+    await act(() => resize());
+    assert.equal(top, 770, "expansion above viewport must be compensated in scrollTop");
+    assert.equal(
+      msg2.getBoundingClientRect().top,
+      msg2VisualTopBefore,
+      "anchored reading element must keep exact 0px visual offset after expansion above",
+    );
+    assert.equal(api.atBottom, false, "programmatic anchor compensation must not re-attach follow");
+
+    // Layout shrinkage ABOVE msg-2 (-90px) -> compensated by -90 so msg-2 stays at exact offset -20!
+    h1 -= 90;
+    await render({ contentKey: "a4" });
+    assert.equal(top, 680);
+    assert.equal(msg2.getBoundingClientRect().top, msg2VisualTopBefore);
+
+    // Downward nudge to 50px above bottom (outside 24px re-attach zone) MUST stay detached!
+    const wheelDown = new window.Event("wheel");
+    Object.defineProperty(wheelDown, "deltaY", { value: 40 });
+    await act(() => viewport.dispatchEvent(wheelDown));
+    viewport.scrollTop = totalHeight() - 400 - 50;
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    assert.equal(
+      api.atBottom,
+      false,
+      "nudging downward at 50px from bottom must not prematurely snap to bottom-follow",
+    );
+
+    // Scrolling all the way to within 20px of bottom re-attaches cleanly
+    viewport.scrollTop = totalHeight() - 400 - 20;
+    await act(() => viewport.dispatchEvent(new window.Event("scroll")));
+    assert.equal(api.atBottom, true);
+
+    // Clicking scrollbar track above the bottom thumb immediately detaches follow
+    const trackClick = new window.Event("pointerdown");
+    Object.defineProperties(trackClick, {
+      pointerType: { value: "mouse" },
+      clientX: { value: 792 },
+      clientY: { value: 120 },
+    });
+    await act(() => viewport.dispatchEvent(trackClick));
+    assert.equal(
+      api.atBottom,
+      false,
+      "clicking scrollbar track above bottom must immediately detach follow",
+    );
+  } finally {
+    await act(() => root.unmount());
+  }
+});

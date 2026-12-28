@@ -15,6 +15,7 @@ import { CopyablePre } from "@/components/copyable-pre";
 import { MessageCopyButton } from "@/components/message-copy-button";
 import { MarkdownBody } from "@/features/workspace/shared";
 import { useLocale } from "@/lib/i18n";
+import { stableLiveEventKeys } from "@/lib/native-history";
 import {
   parsePeerInquiryEnvelope,
   peerCoordToolAction,
@@ -183,16 +184,18 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
     }
     return { byKey, byRole };
   }, [subagents]);
+  const eventKeys = useMemo(() => stableLiveEventKeys(events), [events]);
   return (
     <>
       {events.map((event, index) => {
+        const eventKey = eventKeys[index] || String(index);
         if (event.kind === "tool_result") return null;
         if (event.kind === "thinking") {
           const text = String(event.text || "").trim();
           if (!text) return null;
           const preview = text.split(/\r?\n/).find((ln) => ln.trim()) || "";
           return (
-            <details className="native-tool-event is-thinking" key={index}>
+            <details className="native-tool-event is-thinking" key={eventKey}>
               <summary>
                 <Brain size={13} />
                 <strong>{tr("思考过程", "Thinking")}</strong>
@@ -210,7 +213,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
           const text = String(event.text || "").trim();
           if (!text) return null;
           return (
-            <details className="native-tool-event is-plan" key={index} open>
+            <details className="native-tool-event is-plan" key={eventKey} open>
               <summary>
                 <ListChecks size={13} />
                 <strong>{tr("执行计划", "Plan")}</strong>
@@ -237,7 +240,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             if (!prefs.showInteractions) return null;
             return (
               <PeerToolInteractionCard
-                key={`${index}:peer:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                key={`${eventKey}:peer:${prefs.autoExpandInteractions ? "1" : "0"}`}
                 action={peerAction}
                 args={toolArgs}
                 output={resultText || extractAcpOutputText(inp?.content)}
@@ -312,7 +315,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
               return (
                 <details
                   className="agent-interaction-card is-outbound"
-                  key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                  key={`${eventKey}:${prefs.autoExpandInteractions ? "1" : "0"}`}
                   open={prefs.autoExpandInteractions}
                 >
                   <summary>
@@ -380,7 +383,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             return (
               <details
                 className="agent-interaction-card is-outbound"
-                key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                key={`${eventKey}:${prefs.autoExpandInteractions ? "1" : "0"}`}
                 open={prefs.autoExpandInteractions}
               >
                 <summary>
@@ -446,7 +449,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             return (
               <details
                 className="agent-interaction-card is-inbound"
-                key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                key={`${eventKey}:${prefs.autoExpandInteractions ? "1" : "0"}`}
                 open={prefs.autoExpandInteractions}
               >
                 <summary>
@@ -508,7 +511,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
             return (
               <details
                 className="agent-interaction-card is-inbound"
-                key={`${index}:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                key={`${eventKey}:${prefs.autoExpandInteractions ? "1" : "0"}`}
                 open={prefs.autoExpandInteractions}
               >
                 <summary>
@@ -587,7 +590,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
               : "";
 
           return (
-            <details className="native-tool-event" key={index}>
+            <details className="native-tool-event" key={eventKey}>
               <summary>
                 {isCommand ? <Terminal size={13} /> : <Wrench size={13} />}
                 <span className="native-tool-title" title={event.name || summaryTitle}>
@@ -618,7 +621,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
         }
         if (event.kind === "permission")
           return (
-            <p className="native-note" key={index}>
+            <p className="native-note" key={eventKey}>
               {event.text}
             </p>
           );
@@ -630,7 +633,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
           return (
             <div
               className={`native-live-notice is-${event.kind === "error" ? "error" : "warning"}`}
-              key={index}
+              key={eventKey}
               role={event.kind === "error" ? "alert" : "status"}
             >
               <span>{event.text}</span>
@@ -647,7 +650,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
           if (peerInquiry) {
             return (
               <PeerInquiryEnvelopeCard
-                key={`${index}:peer-in:${prefs.autoExpandInteractions ? "1" : "0"}`}
+                key={`${eventKey}:peer-in:${prefs.autoExpandInteractions ? "1" : "0"}`}
                 inquiry={peerInquiry}
                 host={host}
                 cwd={cwd}
@@ -658,7 +661,7 @@ export const NativeLiveEvents = memo(function NativeLiveEvents({
         }
         return (
           <div
-            key={index}
+            key={eventKey}
             className={`native-message-block ${event.kind === "user" ? "is-user" : "is-assistant"}`}
           >
             <div

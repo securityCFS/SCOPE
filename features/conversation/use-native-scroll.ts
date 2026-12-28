@@ -7,9 +7,14 @@ import {
   useState,
   type UIEvent,
 } from "react";
-
-const BOTTOM_THRESHOLD_PX = 80;
-const UPWARD_INTENT_COOLDOWN_MS = 400;
+import {
+  SCROLL_BOTTOM_FOLLOW_PX,
+  SCROLL_REATTACH_PX,
+  UPWARD_INTENT_COOLDOWN_MS,
+  captureReadingAnchor,
+  compensateReadingAnchor,
+  type ReadingAnchor,
+} from "../../lib/scroll-anchor.js";
 
 function prefersReducedMotion(): boolean {
   return (
@@ -21,7 +26,8 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Follow the latest messages until the reader deliberately scrolls into history.
- * Touch- and wheel-aware so active finger/scrollbar drags NEVER fight auto-scroll.
+ * Touch-, trackpad-, scrollbar-, and wheel-aware so reading above NEVER jumps
+ * when new output streams below or layout shifts occur above the viewport.
  */
 export function useNativeScroll({
   history,
@@ -44,7 +50,10 @@ export function useNativeScroll({
   const lastScrollTop = useRef(0);
   const lastSyncedHeight = useRef(0);
   const interacting = useRef(false);
+  const smoothScrolling = useRef(false);
+  const programmaticScrollTop = useRef<number | null>(null);
   const lastUpwardIntentAt = useRef(0);
+  const readingAnchor = useRef<ReadingAnchor | null>(null);
   const prevContentRef = useRef<{ history: unknown; turns: unknown }>({
     history,
     turns,
@@ -77,29 +86,51 @@ export function useNativeScroll({
     historyRef.current = history;
   }, [history]);
 
+  const markProgrammaticScroll = useCallback((element: HTMLDivElement) => {
+    lastScrollTop.current = element.scrollTop;
+    programmaticScrollTop.current = element.scrollTop;
+  }, []);
+
+  const holdReadingViewport = useCallback(() => {
+    const element = scroll.current;
+    if (!element || follow.current || interacting.current || anchor.current) {
+      return;
+    }
+    const result = compensateReadingAnchor(element, readingAnchor.current);
+    if (result.adjusted) {
+      markProgrammaticScroll(element);
+    }
+    if (!result.connected) {
+      readingAnchor.current = captureReadingAnchor(element, content.current);
+    }
+  }, [markProgrammaticScroll]);
+
   const syncToBottom = useCallback(
     (smooth = false) => {
       const element = scroll.current;
       if (!element) return;
+      readingAnchor.current = null;
       if (
         smooth &&
         typeof element.scrollTo === "function" &&
         !prefersReducedMotion()
       ) {
+        smoothScrolling.current = true;
         element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
       } else {
+        smoothScrolling.current = false;
         element.scrollTop = element.scrollHeight;
       }
-      lastScrollTop.current = element.scrollTop;
+      markProgrammaticScroll(element);
       lastSyncedHeight.current = element.scrollHeight;
       updateAtBottom(true);
       updateHasUnread(false);
     },
-    [updateAtBottom, updateHasUnread],
+    [markProgrammaticScroll, updateAtBottom, updateHasUnread],
   );
 
   // Passive touch, pointer, wheel, and keyboard listeners prevent auto-scroll
-  // from fighting the user's finger, wheel, keyboard, or scrollbar drag.
+  // from fighting the user's finger, trackpad, wheel, keyboard, or scrollbar drag.
   useEffect(() => {
     const element = scroll.current;
     if (!element || typeof element.addEventListener !== "function") return;
@@ -108,9 +139,16 @@ export function useNativeScroll({
 
     const detachFollow = () => {
       lastUpwardIntentAt.current = Date.now();
-      if (!settled.current) return;
+      programmaticScrollTop.current = null;
       if (element.scrollHeight <= element.clientHeight + 2) return;
+      if (smoothScrolling.current) {
+        smoothScrolling.current = false;
+        // Cancel any in-flight smooth scroll immediately so it stops pushing downward.
+        element.scrollTop = element.scrollTop;
+        lastScrollTop.current = element.scrollTop;
+      }
       follow.current = false;
+      readingAnchor.current = captureReadingAnchor(element, content.current);
       updateAtBottom(false);
     };
 
@@ -125,7 +163,7 @@ export function useNativeScroll({
       if (event.touches.length !== 1) return;
       const dy = event.touches[0].clientY - touchStartY;
       // Finger dragging downward means scrolling UP into message history
-      if (dy > 10) {
+      if (dy > 4) {
         detachFollow();
       } else if (dy < -10) {
         lastUpwardIntentAt.current = 0;
@@ -134,14 +172,20 @@ export function useNativeScroll({
 
     const onTouchEnd = () => {
       interacting.current = false;
+      if (!follow.current) {
+        readingAnchor.current = captureReadingAnchor(element, content.current);
+      }
     };
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === "mouse") {
-        // Detect scrollbar thumb grabs on right edge without interfering with clicks
+        // Detect scrollbar thumb grabs / track clicks on right edge without interfering with clicks
         const rect = element.getBoundingClientRect();
         if (event.clientX >= rect.right - 22) {
           interacting.current = true;
+          if (event.clientY < rect.bottom - 36) {
+            detachFollow();
+          }
         }
       } else {
         interacting.current = true;
@@ -150,12 +194,17 @@ export function useNativeScroll({
 
     const onPointerEnd = () => {
       interacting.current = false;
+      if (!follow.current) {
+        readingAnchor.current = captureReadingAnchor(element, content.current);
+      }
     };
 
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2) {
+      programmaticScrollTop.current = null;
+      // Catch high-precision trackpad micro-scrolls (deltaY = -0.5..-2) as well as mouse notches.
+      if (event.deltaY < 0) {
         detachFollow();
-      } else if (event.deltaY > 2) {
+      } else if (event.deltaY > 0) {
         lastUpwardIntentAt.current = 0;
       }
     };
@@ -204,9 +253,10 @@ export function useNativeScroll({
       if (anchor.current.history !== history) {
         element.scrollTop =
           anchor.current.top + element.scrollHeight - anchor.current.height;
-        lastScrollTop.current = element.scrollTop;
+        markProgrammaticScroll(element);
         lastSyncedHeight.current = element.scrollHeight;
         anchor.current = null;
+        readingAnchor.current = captureReadingAnchor(element, content.current);
       }
       return;
     }
@@ -218,6 +268,19 @@ export function useNativeScroll({
     prevContentKeyRef.current = contentKey;
     prevContentRef.current = { history, turns };
     if (follow.current && !interacting.current) {
+      if (smoothScrolling.current) {
+        const dist =
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (dist <= 4) {
+          smoothScrolling.current = false;
+        } else {
+          if (contentChanged && typeof element.scrollTo === "function") {
+            element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+          }
+          lastSyncedHeight.current = element.scrollHeight;
+          return;
+        }
+      }
       const distanceFromBottom =
         element.scrollHeight - element.scrollTop - element.clientHeight;
       const needsSync =
@@ -244,22 +307,42 @@ export function useNativeScroll({
         }
       };
     }
-    if (!follow.current && settled.current && contentChanged) {
-      updateHasUnread(true);
+    if (!follow.current) {
+      holdReadingViewport();
+      if (settled.current && contentChanged) {
+        updateHasUnread(true);
+      }
     }
-  }, [history, turns, contentKey, ready, working, syncToBottom, updateHasUnread]);
+  }, [
+    history,
+    turns,
+    contentKey,
+    ready,
+    working,
+    syncToBottom,
+    updateHasUnread,
+    holdReadingViewport,
+    markProgrammaticScroll,
+  ]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
       const element = scroll.current;
-      if (
-        !element ||
-        !settled.current ||
-        !follow.current ||
-        anchor.current ||
-        interacting.current
-      ) {
+      if (!element || !settled.current || anchor.current || interacting.current) {
         return;
+      }
+      if (!follow.current) {
+        holdReadingViewport();
+        return;
+      }
+      if (smoothScrolling.current) {
+        const dist =
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (dist <= 4) {
+          smoothScrolling.current = false;
+        } else {
+          return;
+        }
       }
       const distanceFromBottom =
         element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -273,21 +356,35 @@ export function useNativeScroll({
     if (content.current) observer.observe(content.current);
     if (scroll.current) observer.observe(scroll.current);
     return () => observer.disconnect();
-  }, [syncToBottom]);
+  }, [syncToBottom, holdReadingViewport]);
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
     if (!settled.current) return;
     const element = event.currentTarget;
+    if (programmaticScrollTop.current !== null) {
+      const expected = programmaticScrollTop.current;
+      programmaticScrollTop.current = null;
+      if (Math.abs(element.scrollTop - expected) <= 1) {
+        lastScrollTop.current = element.scrollTop;
+        return;
+      }
+    }
     const distanceFromBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight;
-    const nearBottom = distanceFromBottom < BOTTOM_THRESHOLD_PX;
+    if (smoothScrolling.current && distanceFromBottom <= 4) {
+      smoothScrolling.current = false;
+    }
+    const nearBottom = distanceFromBottom < SCROLL_BOTTOM_FOLLOW_PX;
+    const atReattachZone = distanceFromBottom <= SCROLL_REATTACH_PX;
     const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
     const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
     const recentUpwardIntent =
       Date.now() - lastUpwardIntentAt.current < UPWARD_INTENT_COOLDOWN_MS;
 
     if (scrolledUp) {
+      smoothScrolling.current = false;
       follow.current = false;
+      readingAnchor.current = captureReadingAnchor(element, content.current);
       updateAtBottom(false);
     } else if (follow.current) {
       // Already following bottom; async layout expansion without upward motion stays pinned.
@@ -295,12 +392,15 @@ export function useNativeScroll({
         updateAtBottom(true);
         updateHasUnread(false);
       }
-    } else if (nearBottom && scrolledDown && !recentUpwardIntent) {
-      // Only re-attach follow when the reader explicitly scrolls downward back to bottom.
+    } else if (atReattachZone && scrolledDown && !recentUpwardIntent) {
+      // Only re-attach follow when the reader explicitly scrolls all the way back to bottom.
       lastUpwardIntentAt.current = 0;
       follow.current = true;
+      readingAnchor.current = null;
       updateAtBottom(true);
       updateHasUnread(false);
+    } else {
+      readingAnchor.current = captureReadingAnchor(element, content.current);
     }
     lastScrollTop.current = element.scrollTop;
   }
@@ -310,6 +410,7 @@ export function useNativeScroll({
       lastUpwardIntentAt.current = 0;
       follow.current = true;
       anchor.current = null;
+      readingAnchor.current = null;
       didInitialSync.current = true;
       syncToBottom(smooth);
     },
@@ -325,6 +426,7 @@ export function useNativeScroll({
           top: element.scrollTop,
           history: historyRef.current,
         };
+      smoothScrolling.current = false;
       follow.current = false;
       updateAtBottom(false);
       try {
@@ -332,6 +434,12 @@ export function useNativeScroll({
       } finally {
         requestAnimationFrame(() => {
           anchor.current = null;
+          if (scroll.current && !follow.current) {
+            readingAnchor.current = captureReadingAnchor(
+              scroll.current,
+              content.current,
+            );
+          }
         });
       }
     },

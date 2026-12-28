@@ -1,6 +1,7 @@
 """Read metadata for native CLI histories. No agent process is started."""
 import base64
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1267,8 +1268,19 @@ elif config.get("operation") == "dialogue":
     current_task = ""
     turn_index = 0
     max_tail = 24_000_000 if provider == "claude" else 2_000_000
+    seen_msg_ids = {}
 
-    def emit_claude_agent_message(raw_str, ts_val):
+    def stable_msg_id(prefix, raw_uid="", ts_val="", fallback_text=""):
+        base = str(raw_uid or "").strip()
+        if not base:
+            sig = f"{ts_val}|{str(fallback_text or '')[:120]}"
+            base = hashlib.sha1(sig.encode("utf-8", "ignore")).hexdigest()[:12]
+        key = f"{prefix}-{base}"
+        occ = seen_msg_ids.get(key, 0)
+        seen_msg_ids[key] = occ + 1
+        return key if occ == 0 else f"{key}-{occ}"
+
+    def emit_claude_agent_message(raw_str, ts_val, row_uid=""):
         parsed = parse_claude_agent_message(raw_str)
         if not parsed:
             return False
@@ -1280,7 +1292,7 @@ elif config.get("operation") == "dialogue":
         peer_name = matched.get("role") if matched else parsed["from"]
         sub_id = (matched.get("agentId") or matched.get("id")) if matched else ""
         messages.append({
-            "id": f"agent-in-{len(messages)}-{parsed['from'][:16]}",
+            "id": stable_msg_id("agent-in", row_uid or parsed["from"][:16], ts_val or "", parsed["text"]),
             "role": "agent_interaction",
             "direction": "inbound",
             "interactionKind": parsed["kind"],
@@ -1346,15 +1358,16 @@ elif config.get("operation") == "dialogue":
         if provider == "claude" and isinstance(row.get("sessionId"), str) and row.get("sessionId"):
             session_id = row["sessionId"]
         ts = row.get("timestamp")
+        row_uid = str(row.get("uuid") or "")
         rtype = row.get("type")
         if provider == "claude":
             if rtype == "queue-operation" and row.get("operation") == "enqueue":
-                emit_claude_agent_message(row.get("content"), ts)
+                emit_claude_agent_message(row.get("content"), ts, row_uid)
                 continue
             if rtype == "attachment":
                 att = row.get("attachment")
                 if isinstance(att, dict) and att.get("type") == "queued_command":
-                    emit_claude_agent_message(att.get("prompt"), ts)
+                    emit_claude_agent_message(att.get("prompt"), ts, row_uid)
                 continue
             if rtype == "system" and row.get("subtype") in ("api_error", "api_retry", "error"):
                 raw_err = row.get("error") or row.get("cause") or row.get("message") or ""
@@ -1365,7 +1378,7 @@ elif config.get("operation") == "dialogue":
                 attempt_label = f"（第 {attempt}/{max_r} 次重试）" if attempt and max_r else (f"（第 {attempt} 次重试）" if attempt else "")
                 summary = f"Claude 接口异常{attempt_label}：{raw_str[:220]}" if raw_str else f"Claude 接口异常{attempt_label}"
                 err_item = {
-                    "id": f"sys-err-{len(messages)}",
+                    "id": stable_msg_id("sys-err", row_uid, ts or "", raw_str),
                     "role": "error",
                     "errorCode": err_code,
                     "text": summary,
@@ -1385,14 +1398,14 @@ elif config.get("operation") == "dialogue":
         value = text(content)
         if role == "user":
             if provider == "claude":
-                if value and emit_claude_agent_message(value, ts):
+                if value and emit_claude_agent_message(value, ts, row_uid):
                     continue
                 if value:
                     notif = parse_claude_task_notification(value)
                     if notif:
                         matched = subs_by_tool.get(notif["toolUseId"]) if notif.get("toolUseId") else None
                         messages.append({
-                            "id": f"task-notif-{len(messages)}-{notif['taskId'] or notif['toolUseId']}",
+                            "id": stable_msg_id("task-notif", notif["taskId"] or notif["toolUseId"] or row_uid, ts or "", notif["text"]),
                             "role": "agent_interaction",
                             "direction": "inbound",
                             "interactionKind": "notification",
@@ -1426,7 +1439,7 @@ elif config.get("operation") == "dialogue":
                         peer_name = matched.get("role") or "Subagent"
                         first_ln = next((ln.strip().lstrip("#*- ").strip() for ln in out_txt.splitlines() if ln.strip()), "")[:110]
                         messages.append({
-                            "id": f"agent-res-{len(messages)}-{tid[:16]}",
+                            "id": stable_msg_id("agent-res", tid or row_uid, ts or "", out_txt),
                             "role": "agent_interaction",
                             "direction": "inbound",
                             "interactionKind": "handback",
@@ -1442,7 +1455,12 @@ elif config.get("operation") == "dialogue":
                 if provider == "claude" and not row.get("isMeta") and not value.lstrip().startswith("<"):
                     turn_index += 1
                     current_task = value.strip().splitlines()[0][:90]
-                messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
+                messages.append({
+                    "id": stable_msg_id("u", row_uid, ts or "", value),
+                    "role": role,
+                    "text": value[:30_000],
+                    **({"createdAt": ts} if ts else {}),
+                })
         elif role == "assistant":
             is_claude_synthetic = provider == "claude" and str(message.get("model") or "") == "<synthetic>"
             is_claude_api_err = provider == "claude" and bool(
@@ -1458,7 +1476,7 @@ elif config.get("operation") == "dialogue":
                 raw_detail = "\n".join(p for p in (value, api_err_val) if p).strip()
                 err_code = classify_claude_history_error(raw_detail, api_error=api_err_val, stop_reason=stop_r, stop_details=stop_d)
                 messages.append({
-                    "id": f"claude-err-{len(messages)}",
+                    "id": stable_msg_id("claude-err", row_uid or str(message.get("id") or ""), ts or "", value or api_err_val),
                     "role": "error",
                     "errorCode": err_code,
                     "text": (value or api_err_val or "Claude 接口返回错误")[:4000],
@@ -1473,7 +1491,12 @@ elif config.get("operation") == "dialogue":
                 while messages and messages[-1].get("role") == "error" and str(messages[-1].get("id") or "").startswith("sys-err-"):
                     messages.pop()
                 if value:
-                    messages.append({"role": role, "text": value[:30_000], **({"createdAt": ts} if ts else {})})
+                    messages.append({
+                        "id": stable_msg_id("a", row_uid or str(message.get("id") or ""), ts or "", value),
+                        "role": role,
+                        "text": value[:30_000],
+                        **({"createdAt": ts} if ts else {}),
+                    })
             if provider == "claude" and isinstance(content, list):
                 spawned = []
                 outbound_msgs = []
@@ -1491,7 +1514,7 @@ elif config.get("operation") == "dialogue":
                         if to_target or msg_body:
                             matched = subs_by_agent.get(to_target) or subs_by_agent.get(f"agent-{to_target}")
                             outbound_msgs.append({
-                                "id": f"agent-out-{len(messages)}-{tid or len(outbound_msgs)}",
+                                "id": stable_msg_id("agent-out", tid or row_uid, ts or "", msg_body),
                                 "role": "agent_interaction",
                                 "direction": "outbound",
                                 "interactionKind": "message",
@@ -1513,7 +1536,7 @@ elif config.get("operation") == "dialogue":
                         prov_label = "Codex · GPT" if x_provider == "codex" else ("Claude Code" if x_provider == "claude" else "Antigravity")
                         iso_label = "Worktree" if x_iso == "worktree" else ("Shared" if x_iso == "shared" else "只读")
                         outbound_msgs.append({
-                            "id": f"xsub-spawn-{len(messages)}-{tid or len(outbound_msgs)}",
+                            "id": stable_msg_id("xsub-spawn", tid or xsub_id or row_uid, ts or "", x_prompt),
                             "role": "agent_interaction",
                             "direction": "outbound",
                             "interactionKind": "spawn",
@@ -1600,8 +1623,9 @@ elif config.get("operation") == "dialogue":
                                 messages[-1]["subagents"].append(sp)
                                 existing_ids.add(k)
                     else:
+                        first_sub_key = spawned[0].get("toolUseId") or spawned[0].get("id") or str(turn_index)
                         messages.append({
-                            "id": f"subgrp-{turn_index}-{spawned[0].get('id', '')}",
+                            "id": stable_msg_id("subgrp", first_sub_key, ts or "", current_task),
                             "role": "subagent_group",
                             "text": "",
                             "taskTitle": current_task,

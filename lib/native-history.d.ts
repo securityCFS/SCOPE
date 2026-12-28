@@ -54,3 +54,41 @@ export function visibleSpoolTurns<T extends SpoolTurnEntry>(
   messages: NativeHistoryEntry[],
   turns: T[],
 ): T[];
+
+export function mergeNativeHistory<
+  H extends {
+    messages: NativeHistoryEntry[];
+    limited?: boolean;
+    nextBefore?: number | null;
+    reset?: boolean;
+    summaryOnly?: boolean;
+  },
+>(previous: H | null, incoming: H): H;
+
+export function mergeLiveTurnEvents<
+  T extends {
+    id: string;
+    truncated?: boolean;
+    events?: Array<{
+      kind?: string;
+      at?: number;
+      id?: string;
+      controlId?: string;
+      childId?: string;
+      name?: string;
+      text?: string;
+    }>;
+  },
+>(previousTurns: T[] | undefined, incomingTurns: T[]): T[];
+
+export function stableLiveEventKeys(
+  events: Array<{
+    kind?: string;
+    at?: number;
+    id?: string;
+    controlId?: string;
+    childId?: string;
+    name?: string;
+    text?: string;
+  }>,
+): string[];

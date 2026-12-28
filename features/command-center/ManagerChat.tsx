@@ -98,13 +98,14 @@ export function ManagerChat({
     };
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 1) return;
-      if (event.touches[0].clientY - touchStartY > 10 && follow.current) detach();
+      if (event.touches[0].clientY - touchStartY > 4 && follow.current) detach();
     };
     const onTouchEnd = () => {
       interacting.current = false;
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2 && follow.current) detach();
+      if (event.deltaY < 0 && follow.current) detach();
+      else if (event.deltaY > 0) lastUpwardIntentAt.current = 0;
     };
     element.addEventListener("touchstart", onTouchStart, { passive: true });
     element.addEventListener("touchmove", onTouchMove, { passive: true });
@@ -251,21 +252,23 @@ export function ManagerChat({
         aria-label="总调度对话"
         onScroll={(event) => {
           const element = event.currentTarget;
-          const nearBottom =
-            element.scrollHeight - element.scrollTop - element.clientHeight <
-            80;
+          const distanceFromBottom =
+            element.scrollHeight - element.scrollTop - element.clientHeight;
+          const nearBottom = distanceFromBottom < 80;
+          const atReattachZone = distanceFromBottom <= 24;
           const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
           const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
-          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 260;
+          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 450;
           if (scrolledUp) {
             follow.current = false;
             setAtBottom(false);
-          } else if (nearBottom && scrolledDown) {
+          } else if (follow.current) {
+            if (nearBottom) {
+              setAtBottom(true);
+              setNewBelow(false);
+            }
+          } else if (atReattachZone && scrolledDown && !recentUpwardIntent) {
             lastUpwardIntentAt.current = 0;
-            follow.current = true;
-            setAtBottom(true);
-            setNewBelow(false);
-          } else if (nearBottom && !interacting.current && !recentUpwardIntent) {
             follow.current = true;
             setAtBottom(true);
             setNewBelow(false);

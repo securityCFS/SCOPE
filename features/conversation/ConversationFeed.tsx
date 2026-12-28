@@ -21,6 +21,14 @@ import { MarkdownBody } from "@/features/workspace/shared";
 import type { DialogueEvent, Rollout } from "@/features/workspace/types";
 import { useLocale } from "@/lib/i18n";
 import {
+  SCROLL_BOTTOM_FOLLOW_PX,
+  SCROLL_REATTACH_PX,
+  UPWARD_INTENT_COOLDOWN_MS,
+  captureReadingAnchor,
+  compensateReadingAnchor,
+  type ReadingAnchor,
+} from "../../lib/scroll-anchor.js";
+import {
   parsePeerInquiryEnvelope,
   peerCoordToolAction,
 } from "@/lib/peer-coordination";
@@ -358,11 +366,14 @@ export const ConversationFeed = memo(function ConversationFeed({
   const follow = useRef(true);
   const didInitialSync = useRef(false);
   const interacting = useRef(false);
+  const smoothScrolling = useRef(false);
+  const programmaticScrollTop = useRef<number | null>(null);
   const lastUpwardIntentAt = useRef(0);
   const lastScrollTop = useRef(0);
   const lastSyncedHeight = useRef(0);
   const lastSentAt = useRef<number | undefined>(undefined);
   const prevContentKey = useRef("");
+  const readingAnchor = useRef<ReadingAnchor | null>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [newBelow, setNewBelow] = useState(false);
@@ -391,19 +402,41 @@ export const ConversationFeed = memo(function ConversationFeed({
     ].join("|");
   }, [events, showOptimisticUser, optimisticPrompt?.sentAt]);
 
+  function markProgrammaticScroll(element: HTMLDivElement) {
+    lastScrollTop.current = element.scrollTop;
+    programmaticScrollTop.current = element.scrollTop;
+  }
+
+  function holdReadingViewport() {
+    const element = scroll.current;
+    if (!element || follow.current || interacting.current || anchor.current) {
+      return;
+    }
+    const result = compensateReadingAnchor(element, readingAnchor.current);
+    if (result.adjusted) {
+      markProgrammaticScroll(element);
+    }
+    if (!result.connected) {
+      readingAnchor.current = captureReadingAnchor(element, content.current);
+    }
+  }
+
   function toBottom(smooth = false) {
     const element = scroll.current;
+    readingAnchor.current = null;
     if (element) {
       const reducedMotion =
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (smooth && typeof element.scrollTo === "function" && !reducedMotion) {
+        smoothScrolling.current = true;
         element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
       } else {
+        smoothScrolling.current = false;
         element.scrollTop = element.scrollHeight;
       }
-      lastScrollTop.current = element.scrollTop;
+      markProgrammaticScroll(element);
       lastSyncedHeight.current = element.scrollHeight;
     }
     lastUpwardIntentAt.current = 0;
@@ -420,8 +453,15 @@ export const ConversationFeed = memo(function ConversationFeed({
 
     const detachFollow = () => {
       lastUpwardIntentAt.current = Date.now();
+      programmaticScrollTop.current = null;
       if (element.scrollHeight <= element.clientHeight + 2) return;
+      if (smoothScrolling.current) {
+        smoothScrolling.current = false;
+        element.scrollTop = element.scrollTop;
+        lastScrollTop.current = element.scrollTop;
+      }
       follow.current = false;
+      readingAnchor.current = captureReadingAnchor(element, content.current);
       setAtBottom(false);
     };
 
@@ -432,7 +472,7 @@ export const ConversationFeed = memo(function ConversationFeed({
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 1) return;
       const dy = event.touches[0].clientY - touchStartY;
-      if (dy > 10) {
+      if (dy > 4) {
         detachFollow();
       } else if (dy < -10) {
         lastUpwardIntentAt.current = 0;
@@ -440,22 +480,34 @@ export const ConversationFeed = memo(function ConversationFeed({
     };
     const onTouchEnd = () => {
       interacting.current = false;
+      if (!follow.current) {
+        readingAnchor.current = captureReadingAnchor(element, content.current);
+      }
     };
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === "mouse") {
         const rect = element.getBoundingClientRect();
-        if (event.clientX >= rect.right - 22) interacting.current = true;
+        if (event.clientX >= rect.right - 22) {
+          interacting.current = true;
+          if (event.clientY < rect.bottom - 36) {
+            detachFollow();
+          }
+        }
       } else {
         interacting.current = true;
       }
     };
     const onPointerEnd = () => {
       interacting.current = false;
+      if (!follow.current) {
+        readingAnchor.current = captureReadingAnchor(element, content.current);
+      }
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2) {
+      programmaticScrollTop.current = null;
+      if (event.deltaY < 0) {
         detachFollow();
-      } else if (event.deltaY > 2) {
+      } else if (event.deltaY > 0) {
         lastUpwardIntentAt.current = 0;
       }
     };
@@ -499,15 +551,29 @@ export const ConversationFeed = memo(function ConversationFeed({
     if (anchor.current) {
       element.scrollTop =
         anchor.current.top + element.scrollHeight - anchor.current.height;
-      lastScrollTop.current = element.scrollTop;
+      markProgrammaticScroll(element);
       lastSyncedHeight.current = element.scrollHeight;
       anchor.current = null;
+      readingAnchor.current = captureReadingAnchor(element, content.current);
       prevContentKey.current = contentKey;
       return;
     }
     const contentChanged = prevContentKey.current !== contentKey;
     prevContentKey.current = contentKey;
     if (follow.current && !interacting.current) {
+      if (smoothScrolling.current) {
+        const dist =
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (dist <= 4) {
+          smoothScrolling.current = false;
+        } else {
+          if (contentChanged && typeof element.scrollTo === "function") {
+            element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+          }
+          lastSyncedHeight.current = element.scrollHeight;
+          return;
+        }
+      }
       const distanceFromBottom =
         element.scrollHeight - element.scrollTop - element.clientHeight;
       if (
@@ -518,23 +584,34 @@ export const ConversationFeed = memo(function ConversationFeed({
       ) {
         didInitialSync.current = true;
         element.scrollTop = element.scrollHeight;
-        lastScrollTop.current = element.scrollTop;
+        markProgrammaticScroll(element);
         lastSyncedHeight.current = element.scrollHeight;
       }
-    } else if (!follow.current && contentChanged) {
-      setNewBelow(true);
+    } else if (!follow.current) {
+      holdReadingViewport();
+      if (contentChanged) {
+        setNewBelow(true);
+      }
     }
   }, [contentKey, working]);
   useEffect(() => {
     const observer = new ResizeObserver(() => {
       const element = scroll.current;
-      if (
-        !element ||
-        !follow.current ||
-        interacting.current ||
-        anchor.current
-      ) {
+      if (!element || interacting.current || anchor.current) {
         return;
+      }
+      if (!follow.current) {
+        holdReadingViewport();
+        return;
+      }
+      if (smoothScrolling.current) {
+        const dist =
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (dist <= 4) {
+          smoothScrolling.current = false;
+        } else {
+          return;
+        }
       }
       const distanceFromBottom =
         element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -543,7 +620,7 @@ export const ConversationFeed = memo(function ConversationFeed({
         distanceFromBottom > 2
       ) {
         element.scrollTop = element.scrollHeight;
-        lastScrollTop.current = element.scrollTop;
+        markProgrammaticScroll(element);
         lastSyncedHeight.current = element.scrollHeight;
       }
     });
@@ -554,10 +631,12 @@ export const ConversationFeed = memo(function ConversationFeed({
     if (!sentAt || sentAt === lastSentAt.current || !scroll.current) return;
     lastSentAt.current = sentAt;
     lastUpwardIntentAt.current = 0;
+    smoothScrolling.current = false;
     follow.current = true;
+    readingAnchor.current = null;
     didInitialSync.current = true;
     scroll.current.scrollTop = scroll.current.scrollHeight;
-    lastScrollTop.current = scroll.current.scrollTop;
+    markProgrammaticScroll(scroll.current);
     lastSyncedHeight.current = scroll.current.scrollHeight;
     setAtBottom(true);
     setNewBelow(false);
@@ -566,11 +645,18 @@ export const ConversationFeed = memo(function ConversationFeed({
     const element = scroll.current;
     if (element)
       anchor.current = { height: element.scrollHeight, top: element.scrollTop };
+    smoothScrolling.current = false;
     follow.current = false;
     setAtBottom(false);
     await onOlder();
     requestAnimationFrame(() => {
       anchor.current = null;
+      if (scroll.current && !follow.current) {
+        readingAnchor.current = captureReadingAnchor(
+          scroll.current,
+          content.current,
+        );
+      }
     });
   }
   return (
@@ -581,25 +667,49 @@ export const ConversationFeed = memo(function ConversationFeed({
         aria-label="会话消息"
         onScroll={(event) => {
           const element = event.currentTarget;
-          const nearBottom =
-            element.scrollHeight - element.scrollTop - element.clientHeight <
-            80;
+          if (programmaticScrollTop.current !== null) {
+            const expected = programmaticScrollTop.current;
+            programmaticScrollTop.current = null;
+            if (Math.abs(element.scrollTop - expected) <= 1) {
+              lastScrollTop.current = element.scrollTop;
+              return;
+            }
+          }
+          const distanceFromBottom =
+            element.scrollHeight - element.scrollTop - element.clientHeight;
+          if (smoothScrolling.current && distanceFromBottom <= 4) {
+            smoothScrolling.current = false;
+          }
+          const nearBottom = distanceFromBottom < SCROLL_BOTTOM_FOLLOW_PX;
+          const atReattachZone = distanceFromBottom <= SCROLL_REATTACH_PX;
           const scrolledUp = element.scrollTop < lastScrollTop.current - 0.5;
           const scrolledDown = element.scrollTop > lastScrollTop.current + 0.5;
-          const recentUpwardIntent = Date.now() - lastUpwardIntentAt.current < 400;
+          const recentUpwardIntent =
+            Date.now() - lastUpwardIntentAt.current < UPWARD_INTENT_COOLDOWN_MS;
           if (scrolledUp) {
+            smoothScrolling.current = false;
             follow.current = false;
+            readingAnchor.current = captureReadingAnchor(
+              element,
+              content.current,
+            );
             setAtBottom(false);
           } else if (follow.current) {
             if (nearBottom) {
               setAtBottom(true);
               setNewBelow(false);
             }
-          } else if (nearBottom && scrolledDown && !recentUpwardIntent) {
+          } else if (atReattachZone && scrolledDown && !recentUpwardIntent) {
             lastUpwardIntentAt.current = 0;
             follow.current = true;
+            readingAnchor.current = null;
             setAtBottom(true);
             setNewBelow(false);
+          } else {
+            readingAnchor.current = captureReadingAnchor(
+              element,
+              content.current,
+            );
           }
           lastScrollTop.current = element.scrollTop;
         }}

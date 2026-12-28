@@ -5,6 +5,7 @@ import {
   historyContainsAssistantMessage,
   historyContainsUserPrompt,
   historyContainsUserTurn,
+  mergeLiveTurnEvents,
   splitHistoryForActiveSpool,
   visibleSpoolTurns,
 } from "@/lib/native-history";
@@ -563,7 +564,18 @@ export function NativeConversation({
   onAccounts?: () => void;
   onSwitchSession?: (target: HandoffTargetResult, isNew?: boolean) => void;
 }) {
-  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [conversation, setConversationState] = useState<Conversation | null>(null);
+  const setConversation = useCallback((next: Conversation | null) => {
+    if (!next) {
+      setConversationState(null);
+      return;
+    }
+    setConversationState((prev) => {
+      if (!prev || prev.key !== next.key) return next;
+      const mergedTurns = mergeLiveTurnEvents(prev.turns, next.turns);
+      return mergedTurns === next.turns ? next : { ...next, turns: mergedTurns };
+    });
+  }, []);
 
   const [pendingControl, setPendingControl] = useState<{ id: string; prompt?: string } | null>(null);
   const pendingControlRef = useRef<{ id: string; prompt?: string } | null>(null);

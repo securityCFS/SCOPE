@@ -1,5 +1,6 @@
 "use client";
 import type { SubagentWorkflowStep } from "@/components/subagent-workflow-drawer";
+import { mergeNativeHistory } from "@/lib/native-history";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   conversationRequest,
@@ -168,30 +169,7 @@ export function useNativeHistory(
           if (request !== state.generation || controller.signal.aborted) return;
           state.failures = 0;
           setHistory((previous) => {
-            const sameVersionOrMessages =
-              value.version && previous?.version
-                ? previous.version === value.version
-                : Boolean(previous) &&
-                  historyMessagesUnchanged(previous!.messages, value.messages);
-            if (
-              before === undefined &&
-              previous &&
-              sameVersionOrMessages &&
-              !value.reset &&
-              previous.messages.length === value.messages.length &&
-              (previous.totalSubagents || 0) === (value.totalSubagents || 0) &&
-              previous.nextBefore === value.nextBefore &&
-              previous.summaryOnly === value.summaryOnly &&
-              JSON.stringify(previous.subagents || []) ===
-                JSON.stringify(value.subagents || []) &&
-              JSON.stringify(previous.externalLock || null) ===
-                JSON.stringify(value.externalLock || null) &&
-              JSON.stringify(previous.scopeRun || null) ===
-                JSON.stringify(value.scopeRun || null)
-            ) {
-              return previous;
-            }
-            const next =
+            const candidate =
               before !== undefined &&
               previous &&
               !value.reset &&
@@ -201,9 +179,34 @@ export function useNativeHistory(
                     limited: previous.limited || value.limited,
                     messages: [...value.messages, ...previous.messages],
                   }
-                : value;
-            historyRef.current = next;
-            return next;
+                : before === undefined
+                  ? mergeNativeHistory(previous, value)
+                  : value;
+            const sameVersionOrMessages =
+              candidate.version && previous?.version
+                ? previous.version === candidate.version
+                : Boolean(previous) &&
+                  historyMessagesUnchanged(previous!.messages, candidate.messages);
+            if (
+              before === undefined &&
+              previous &&
+              sameVersionOrMessages &&
+              !candidate.reset &&
+              previous.messages.length === candidate.messages.length &&
+              (previous.totalSubagents || 0) === (candidate.totalSubagents || 0) &&
+              previous.nextBefore === candidate.nextBefore &&
+              previous.summaryOnly === candidate.summaryOnly &&
+              JSON.stringify(previous.subagents || []) ===
+                JSON.stringify(candidate.subagents || []) &&
+              JSON.stringify(previous.externalLock || null) ===
+                JSON.stringify(candidate.externalLock || null) &&
+              JSON.stringify(previous.scopeRun || null) ===
+                JSON.stringify(candidate.scopeRun || null)
+            ) {
+              return previous;
+            }
+            historyRef.current = candidate;
+            return candidate;
           });
           setError("");
         })
