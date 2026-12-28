@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { LOCAL_HOST, workingDirectory } from "../../lib/execution-host.js";
+import { inferCrossModelSubagentOf } from "../../lib/subagent-detect.js";
 import {
   formatUserPromptPreview,
   normalizeTurnAttachments,
@@ -176,11 +177,14 @@ export class CliConversations {
     return this.writes;
   }
   entries() {
-    return [...this.sessions.values()].map(({ key, host, provider, sessionId, cwd, title, model, status, updatedAt, phase, subagents, agyProfile }) => {
+    return [...this.sessions.values()].map((session) => {
+      const { key, host, provider, sessionId, cwd, title, model, status, updatedAt, phase, subagents, agyProfile } = session;
       const subagentOf =
-        typeof this.lookupSubagent === "function"
+        (typeof this.lookupSubagent === "function"
           ? this.lookupSubagent({ key, host, provider, sessionId: sessionId || "" })
-          : null;
+          : null) ||
+        session.subagentOf ||
+        inferCrossModelSubagentOf({ cwd, title });
       return {
         key,
         host,
@@ -366,12 +370,31 @@ export class CliConversations {
     const displayPrompt = formatUserPromptPreview(rawPrompt, attachments);
     const effectivePrompt = renderInstructionWithAttachments(rawPrompt, attachments);
     const createdFresh = !session;
+    const explicitSubagentOf =
+      body.subagentOf && typeof body.subagentOf === "object"
+        ? body.subagentOf
+        : inferCrossModelSubagentOf({ cwd, prompt: rawPrompt });
     if (!session) {
       const key = existing?.key || `cli:${randomUUID()}`;
-      session = { key, host, cwd, provider, sessionId: existing?.sessionId || null, ...(agyProfile ? { agyProfile } : {}), title: (rawPrompt || attachments.map((a) => a.name).join(", ")).slice(0, 120), turns: [] };
+      session = {
+        key,
+        host,
+        cwd,
+        provider,
+        sessionId: existing?.sessionId || null,
+        ...(agyProfile ? { agyProfile } : {}),
+        ...(explicitSubagentOf ? { subagentOf: explicitSubagentOf } : {}),
+        title: (rawPrompt || attachments.map((a) => a.name).join(", ")).slice(0, 120),
+        turns: [],
+      };
       this.sessions.set(key, session);
-    } else if (agyProfile && !session.agyProfile) {
-      session.agyProfile = agyProfile;
+    } else {
+      if (agyProfile && !session.agyProfile) {
+        session.agyProfile = agyProfile;
+      }
+      if (explicitSubagentOf && !session.subagentOf) {
+        session.subagentOf = explicitSubagentOf;
+      }
     }
     const activeAdapter = localAdapter || this.adapter;
     const task = {
@@ -660,5 +683,50 @@ export class CliConversations {
         compactSessionTurns(session);
       }
     } catch (error) { session.turns.at(-1).error = `读取进度失败：${error.message}`; }
+  }
+  async pruneFinished({
+    keys = [],
+    sessions = [],
+    markerSessionSet = null,
+    removeWorktreePaths = false,
+  } = {}) {
+    const keySet = new Set([...keys].filter(Boolean));
+    const sidSet = new Set(
+      [...sessions]
+        .filter((item) => item?.provider && item?.sessionId)
+        .map((item) => `${item.host || LOCAL_HOST}|${item.provider}|${item.sessionId}`),
+    );
+    const removedKeys = [];
+    for (const [key, session] of this.sessions.entries()) {
+      if (!session) continue;
+      if (
+        this.launchingKeys.has(key) ||
+        ["launching", "running", "waiting_permission", "stopping", "finishing"].includes(session.status) ||
+        (session.agyQueued && !session.agyQueued.error)
+      ) {
+        continue;
+      }
+      const sidKey =
+        session.provider && session.sessionId
+          ? `${session.host || LOCAL_HOST}|${session.provider}|${session.sessionId}`
+          : "";
+      const cwdNorm = String(session.cwd || "").replace(/\\/g, "/");
+      const isWorktreeSession =
+        removeWorktreePaths &&
+        (cwdNorm.includes("/.local/state/scope/subagent-worktrees/") ||
+          cwdNorm.endsWith("/.local/state/scope/subagent-worktrees"));
+      const matched =
+        keySet.has(key) ||
+        (sidKey && sidSet.has(sidKey)) ||
+        (sidKey && markerSessionSet instanceof Set && markerSessionSet.has(sidKey)) ||
+        isWorktreeSession;
+      if (!matched) continue;
+      this.sessions.delete(key);
+      removedKeys.push(key);
+    }
+    if (removedKeys.length > 0) {
+      await this.save();
+    }
+    return { removed: removedKeys.length, removedKeys };
   }
 }

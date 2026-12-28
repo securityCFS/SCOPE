@@ -4,6 +4,7 @@ import { Bot, List, Pencil, RefreshCw, Save, Sliders, User } from "lucide-react"
 import { ChoiceMenu } from "@/components/choice-menu";
 import { SubagentDisplayToggles } from "@/components/subagent-display-toggles";
 import { PeerCoordinationCard } from "@/features/settings/PeerCoordinationCard";
+import { SubagentHistoryCard } from "@/features/settings/SubagentHistoryCard";
 import { TrustedDevicesCard } from "@/features/settings/TrustedDevicesCard";
 import type { WorkbenchConfig, WorkbenchState } from "@/features/command-center/types";
 import type { Host, ModelOption } from "@/features/workspace/types";
@@ -488,6 +489,8 @@ export function GeneralSettingsTab({
         </div>
         <SubagentDisplayToggles variant="settings" />
       </div>
+
+      <SubagentHistoryCard />
 
       <PeerCoordinationCard />
 

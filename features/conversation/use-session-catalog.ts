@@ -8,6 +8,7 @@ import { projectIdentity } from "@/lib/projects";
 import { readJsonResponse } from "@/lib/http-json";
 import { activityTime, recentProjects } from "@/lib/session-activity";
 import { mergeCatalogEntries } from "@/lib/session-catalog-merge";
+import { isCrossModelSubagentEntry } from "@/lib/subagent-detect";
 
 import type { ExternalLockInfo, ScopeRunInfo } from "./use-native-history";
 
@@ -280,11 +281,7 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     const codexSessions = new Map(result.flatMap(project => project.sessions.filter(session => session.sessionId).map(session => [JSON.stringify([project.host, session.sessionId]), session] as const)));
     const crossSubCountByParentKey = new Map<string, number>();
     const crossSubCountByParentSid = new Map<string, number>();
-    const isSubagentEntry = (item: CatalogEntry) => {
-      if (item.subagentOf) return true;
-      const normCwd = String(item.cwd || "").replace(/\\/g, "/");
-      return normCwd.includes("/.local/state/scope/subagent-worktrees/");
-    };
+    const isSubagentEntry = (item: CatalogEntry) => isCrossModelSubagentEntry(item);
     for (const entry of combined) {
       if (!isSubagentEntry(entry)) continue;
       const isLive =
@@ -358,8 +355,29 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     return undefined;
   }
   async function select(key: string, isCurrent = () => true) {
-    const entry = findEntryByKeyOrIdentity(key);
+    let entry = findEntryByKeyOrIdentity(key);
     if (!entry) { selectNativeEntry(null); return false; }
+    if (isCrossModelSubagentEntry(entry)) {
+      const parentKey = entry.subagentOf?.parentKey || "";
+      const parentSid = entry.subagentOf?.parentSessionId || "";
+      const parentProvider = entry.subagentOf?.parentProvider || "";
+      const parentEntry =
+        (parentKey ? findEntryByKeyOrIdentity(parentKey) : undefined) ||
+        (parentSid
+          ? combined.find(
+              (item) =>
+                !isCrossModelSubagentEntry(item) &&
+                item.host === entry!.host &&
+                item.sessionId === parentSid &&
+                (!parentProvider || item.provider === parentProvider),
+            )
+          : undefined);
+      if (!parentEntry) {
+        selectNativeEntry(null);
+        return false;
+      }
+      entry = parentEntry;
+    }
     if (entry.provider !== "codex") { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); selectNativeEntry(entry); workspace.setSelectedAgentId(null); return true; }
     try {
       const { agent } = await conversationRequest<{ agent: Agent }>("/api/session-catalog/select", { key: entry.key });
@@ -372,21 +390,47 @@ export function useSessionCatalog(workspace: WorkspaceController) {
   }
   async function scan() { await conversationRequest("/api/session-catalog/scan", {}); await refresh(); }
   function created(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); managedEtag.current = ""; lastManagedJson.current = ""; setManaged((value) => [...value.filter((item) => item.key !== entry.key), { ...entry, managed: true }]); selectNativeEntry({ ...entry, managed: true }); workspace.setSelectedAgentId(null); void refresh(); }
-  function openEntry(entry: CatalogEntry) { workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); selectNativeEntry(entry); workspace.setSelectedAgentId(null); }
+  function openEntry(entry: CatalogEntry) {
+    if (isCrossModelSubagentEntry(entry)) return;
+    workspace.setHostFilter(entry.host); workspace.setCwdFilter(entry.cwd || "all"); selectNativeEntry(entry); workspace.setSelectedAgentId(null);
+  }
   const currentSelection = useMemo(() => {
     if (!selected) return null;
+    let resolved: CatalogEntry = selected;
     const direct = combined.find((entry) => entry.key === selected.key);
-    if (direct) return direct;
-    if (selected.sessionId) {
+    if (direct) {
+      resolved = direct;
+    } else if (selected.sessionId) {
       const bySid = combined.find(
         (entry) =>
           entry.host === selected.host &&
           entry.provider === selected.provider &&
           entry.sessionId === selected.sessionId,
       );
-      if (bySid) return bySid;
+      if (bySid) resolved = bySid;
     }
-    return selected;
+    if (isCrossModelSubagentEntry(resolved)) {
+      const parentKey = resolved.subagentOf?.parentKey || "";
+      const parentSid = resolved.subagentOf?.parentSessionId || "";
+      const parentProvider = resolved.subagentOf?.parentProvider || "";
+      const parentEntry =
+        (parentKey
+          ? combined.find(
+              (item) => item.key === parentKey && !isCrossModelSubagentEntry(item),
+            )
+          : undefined) ||
+        (parentSid
+          ? combined.find(
+              (item) =>
+                !isCrossModelSubagentEntry(item) &&
+                item.host === resolved.host &&
+                item.sessionId === parentSid &&
+                (!parentProvider || item.provider === parentProvider),
+            )
+          : undefined);
+      return parentEntry && parentEntry.provider !== "codex" ? parentEntry : null;
+    }
+    return resolved;
   }, [selected, combined]);
   useEffect(() => {
     selectedRef.current = currentSelection;
@@ -403,7 +447,13 @@ export function useSessionCatalog(workspace: WorkspaceController) {
     finally { setArchiveBusy(false); }
   }
   const nativeArchives = useMemo(
-    () => combined.filter(entry => ["claude", "antigravity"].includes(entry.provider) && ["archived", "deleted"].includes(entry.phase || "")),
+    () =>
+      combined.filter(
+        (entry) =>
+          !isCrossModelSubagentEntry(entry) &&
+          ["claude", "antigravity"].includes(entry.provider) &&
+          ["archived", "deleted"].includes(entry.phase || ""),
+      ),
     [combined],
   );
   const clear = useCallback(() => selectNativeEntry(null), [selectNativeEntry]);

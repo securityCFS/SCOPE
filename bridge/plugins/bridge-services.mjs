@@ -478,6 +478,7 @@ export function createBridgePluginServices({
       permissionMode = "",
       agyProfile = undefined,
       subagentDepth = 0,
+      subagentOf = null,
     }) {
       if (provider === "claude" || provider === "antigravity") {
         const created = await cliConversations.send({
@@ -490,6 +491,7 @@ export function createBridgePluginServices({
           permissionMode: permissionMode || (provider === "claude" ? "auto" : "default"),
           ...(provider === "antigravity" && agyProfile !== undefined ? { agyProfile } : {}),
           ...(subagentDepth > 0 ? { subagentDepth } : {}),
+          ...(subagentOf ? { subagentOf } : {}),
         });
         notifyClients?.();
         return {

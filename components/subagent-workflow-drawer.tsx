@@ -113,6 +113,18 @@ export type CrossModelDrawerActions = {
   onCancel: (cleanupWorktree: boolean) => Promise<void> | void;
 };
 
+export type SubagentHistoryCleanupActions = {
+  finishedCount: number;
+  uncleanedWorktreeCount: number;
+  busy: boolean;
+  notice: { kind: "ok" | "error"; text: string } | null;
+  onCleanup: (opts: {
+    cleanupWorktrees: boolean;
+    forceDirtyWorktrees: boolean;
+  }) => Promise<unknown> | void;
+  onRemoveOne: (id: string) => Promise<{ removedCount?: number } | null | void> | void;
+};
+
 type StepFilter = "all" | "dialogue" | "tools" | "thinking" | "errors";
 
 function formatTime(ts?: string | number | null): string {
@@ -188,6 +200,7 @@ export function SubagentWorkflowDrawer({
   activeSpawnDepth,
   activeRole,
   crossModel,
+  historyCleanup,
 }: {
   open: boolean;
   providerLabel: string;
@@ -213,6 +226,7 @@ export function SubagentWorkflowDrawer({
   activeSpawnDepth?: number | null;
   activeRole?: string;
   crossModel?: CrossModelDrawerActions | null;
+  historyCleanup?: SubagentHistoryCleanupActions | null;
 }) {
   const { tr } = useLocale();
   const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
@@ -237,6 +251,9 @@ export function SubagentWorkflowDrawer({
   const [expandAll, setExpandAll] = useState(false);
   const [dirQuery, setDirQuery] = useState("");
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupWorktrees, setCleanupWorktrees] = useState(true);
+  const [forceDirtyWorktrees, setForceDirtyWorktrees] = useState(false);
   const [detailTab, setDetailTab] = useState<"workflow" | "diff">("workflow");
   const [steerInput, setSteerInput] = useState("");
 
@@ -431,6 +448,25 @@ export function SubagentWorkflowDrawer({
                 </div>
               </div>
               <div className="subagent-drawer-actions">
+                {historyCleanup && historyCleanup.finishedCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="subagent-drawer-cleanup-btn"
+                    className={`subagent-drawer-icon-btn${cleanupOpen ? " is-active" : ""}`}
+                    disabled={historyCleanup.busy}
+                    onClick={() => setCleanupOpen((v) => !v)}
+                    title={tr(
+                      "清理本会话已结束的跨模型历史子代理",
+                      "Clean up finished cross-model subagents in this session",
+                    )}
+                  >
+                    <Trash2 size={13} />
+                    {tr(
+                      `清理历史 (${historyCleanup.finishedCount})`,
+                      `Clean history (${historyCleanup.finishedCount})`,
+                    )}
+                  </button>
+                )}
                 {prefsToggleButton}
                 <button
                   type="button"
@@ -443,8 +479,99 @@ export function SubagentWorkflowDrawer({
               </div>
             </header>
             {prefsPanel}
+            {cleanupOpen && historyCleanup && historyCleanup.finishedCount > 0 && (
+              <div className="subagent-cleanup-bar" data-testid="subagent-drawer-cleanup-bar">
+                <div className="subagent-cleanup-copy">
+                  <strong>
+                    {tr(
+                      `将清理当前会话中 ${historyCleanup.finishedCount} 条已结束的跨模型子代理记录`,
+                      `Clean ${historyCleanup.finishedCount} finished cross-model subagent record(s) in this session`,
+                    )}
+                  </strong>
+                  <span>
+                    {tr(
+                      "运行中/等待审批的子代理不受影响；底层会话标记保留，不会回流到侧边栏。",
+                      "Active subagents stay untouched; native transcripts remain hidden from the main sidebar.",
+                    )}
+                  </span>
+                </div>
+                {historyCleanup.uncleanedWorktreeCount > 0 && (
+                  <div className="subagent-cleanup-options">
+                    <label className="subagent-cleanup-check">
+                      <input
+                        type="checkbox"
+                        checked={cleanupWorktrees}
+                        onChange={(e) => {
+                          setCleanupWorktrees(e.target.checked);
+                          if (!e.target.checked) setForceDirtyWorktrees(false);
+                        }}
+                      />
+                      <span>
+                        {tr(
+                          `同时清理空闲 Worktree（共 ${historyCleanup.uncleanedWorktreeCount} 个，默认保护含未合并改动或被活跃子代理占用的目录）`,
+                          `Also remove clean worktrees (${historyCleanup.uncleanedWorktreeCount} total; dirty/in-use worktrees protected by default)`,
+                        )}
+                      </span>
+                    </label>
+                    {cleanupWorktrees && (
+                      <label className="subagent-cleanup-check is-warn">
+                        <input
+                          type="checkbox"
+                          checked={forceDirtyWorktrees}
+                          onChange={(e) => setForceDirtyWorktrees(e.target.checked)}
+                        />
+                        <span>
+                          {tr(
+                            "强制清理含未合并/未跟踪文件的 Worktree（仍会保护被活跃子代理占用的目录）",
+                            "Force-remove dirty/unmerged worktrees (in-use worktrees remain protected)",
+                          )}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
+                <div className="subagent-cleanup-actions">
+                  <button
+                    type="button"
+                    className="subagent-drawer-icon-btn is-danger"
+                    disabled={historyCleanup.busy}
+                    onClick={async () => {
+                      await historyCleanup.onCleanup({
+                        cleanupWorktrees,
+                        forceDirtyWorktrees,
+                      });
+                      setCleanupOpen(false);
+                      setForceDirtyWorktrees(false);
+                    }}
+                  >
+                    {historyCleanup.busy ? (
+                      <LoaderCircle size={12} className="is-spinning" />
+                    ) : (
+                      <Trash2 size={12} />
+                    )}
+                    {tr("确认清理", "Confirm cleanup")}
+                  </button>
+                  <button
+                    type="button"
+                    className="subagent-drawer-icon-btn"
+                    disabled={historyCleanup.busy}
+                    onClick={() => setCleanupOpen(false)}
+                  >
+                    {tr("取消", "Cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="subagent-drawer-body">
+              {historyCleanup?.notice && (
+                <div
+                  className={`subagent-drawer-banner${historyCleanup.notice.kind === "error" ? " is-error" : ""}`}
+                  style={{ marginBottom: 12 }}
+                >
+                  <span>{historyCleanup.notice.text}</span>
+                </div>
+              )}
               {items.length >= 6 && (
                 <label className="subagent-dir-search">
                   <Search size={14} />
@@ -496,9 +623,12 @@ export function SubagentWorkflowDrawer({
                     {group.items.map((item) => {
                       const itemWorking =
                         item.status === "working" || item.status === "running";
-                      return (
+                      const canRemove = Boolean(
+                        item.crossModel && !itemWorking && historyCleanup?.onRemoveOne,
+                      );
+                      const card = (
                         <button
-                          key={item.id}
+                          key={canRemove ? undefined : item.id}
                           type="button"
                           className={`subagent-dir-card${itemWorking ? " is-working" : ""}`}
                           onClick={() => selectSubagent(item.id)}
@@ -575,6 +705,25 @@ export function SubagentWorkflowDrawer({
                           <ChevronRight size={15} />
                         </button>
                       );
+                      if (!canRemove) return card;
+                      return (
+                        <div key={item.id} className="subagent-dir-card-row">
+                          {card}
+                          <button
+                            type="button"
+                            className="subagent-dir-card-delete"
+                            disabled={historyCleanup?.busy}
+                            title={tr("移除此历史子代理记录", "Remove historical subagent record")}
+                            aria-label={tr(
+                              `移除历史子代理 ${item.role || item.label}`,
+                              `Remove subagent ${item.role || item.label}`,
+                            )}
+                            onClick={() => void historyCleanup?.onRemoveOne(item.id)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      );
                     })}
                   </div>
                 ))
@@ -640,6 +789,23 @@ export function SubagentWorkflowDrawer({
                 </div>
               </div>
               <div className="subagent-drawer-actions">
+                {crossModel && !isWorking && selectedId && historyCleanup?.onRemoveOne && (
+                  <button
+                    type="button"
+                    className="subagent-drawer-icon-btn"
+                    disabled={historyCleanup.busy}
+                    onClick={async () => {
+                      const res = await historyCleanup.onRemoveOne(selectedId);
+                      if (!res || (typeof res.removedCount === "number" && res.removedCount > 0)) {
+                        selectSubagent(null);
+                      }
+                    }}
+                    title={tr("移除此历史子代理记录", "Remove this historical subagent record")}
+                  >
+                    <Trash2 size={13} />
+                    {tr("移除", "Remove")}
+                  </button>
+                )}
                 {prefsToggleButton}
                 <button
                   type="button"

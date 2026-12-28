@@ -44,6 +44,23 @@ export function subagentRoutes(
         });
         return true;
       }
+      if (url.pathname === "/api/subagents/summary" && request.method === "GET") {
+        response.setHeader("Cache-Control", "no-store");
+        const summary = await service.summary({
+          host: url.searchParams.get("host") || "",
+          parentKey: url.searchParams.get("parentKey") || "",
+          parentSessionId: url.searchParams.get("parentSessionId") || "",
+          parentProvider: url.searchParams.get("parentProvider") || "",
+        });
+        jsonResponse(response, 200, summary);
+        return true;
+      }
+      if (url.pathname === "/api/subagents/cleanup" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const result = await service.cleanup(body);
+        jsonResponse(response, 200, result);
+        return true;
+      }
       if (url.pathname === "/api/subagents/models" && request.method === "GET") {
         response.setHeader("Cache-Control", "no-store");
         const catalog = await service.listModels({
@@ -81,6 +98,22 @@ export function subagentRoutes(
       if (!action && request.method === "GET") {
         response.setHeader("Cache-Control", "no-store");
         jsonResponse(response, 200, { subagent: await service.get(subagentId) });
+        return true;
+      }
+      if (!action && request.method === "DELETE") {
+        const cleanupWorktrees = url.searchParams.get("cleanupWorktrees") !== "0";
+        const forceDirtyWorktrees =
+          url.searchParams.get("forceDirtyWorktrees") === "1" ||
+          url.searchParams.get("forceDirtyWorktrees") === "true";
+        const keepDirtyWorktreeRecords =
+          url.searchParams.get("keepDirtyWorktreeRecords") !== "0";
+        const result = await service.cleanup({
+          subagentId,
+          cleanupWorktrees,
+          forceDirtyWorktrees,
+          keepDirtyWorktreeRecords,
+        });
+        jsonResponse(response, 200, result);
         return true;
       }
       if (action === "workflow" && request.method === "GET") {

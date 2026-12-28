@@ -13,6 +13,7 @@ import {
 import { activityTime } from "../../lib/session-activity.js";
 import { catalogKey } from "../session-catalog/catalog.mjs";
 import { isSubagentWorktreePath } from "../subagents/service.mjs";
+import { isCrossModelSubagentEntry } from "../../lib/subagent-detect.js";
 
 const RUNNING_STATUSES = new Set([
   "launching",
@@ -225,7 +226,7 @@ export class PeerCoordinationService {
       const remoteScopeActive = Boolean(entry.scopeRun?.active);
       const externalLocked = Boolean(entry.externalLock?.locked);
       const archived = ["archived", "deleted"].includes(entry.phase || "");
-      const isSubagent = Boolean(entry.subagentOf) || isSubagentWorktreePath(entry.cwd);
+      const isSubagent = isCrossModelSubagentEntry(entry);
       upsert({
         key: entry.key,
         host: entry.host,
@@ -272,7 +273,7 @@ export class PeerCoordinationService {
             ? "生成回复中"
             : "";
       const archived = ["archived", "deleted"].includes(entry.phase || "");
-      const isSubagent = Boolean(entry.subagentOf) || isSubagentWorktreePath(entry.cwd);
+      const isSubagent = isCrossModelSubagentEntry(entry);
       const isCliResident = Boolean(locallyRunning || session?.job?.resident);
       upsert({
         key: entry.key,
@@ -310,7 +311,7 @@ export class PeerCoordinationService {
       for (const agent of hostObj.agents || []) {
         const sid = agent.rollout?.id;
         if (!sid) continue;
-        const isSubagent = Boolean(agent.rollout?.isSubagent) || isSubagentWorktreePath(agent.cwd || agent.rollout?.cwd);
+        const isSubagent = Boolean(agent.rollout?.isSubagent) || isCrossModelSubagentEntry(agent);
         const rec = managedCodexByKey.get(`${hostObj.alias}\0${sid}`);
         const connected = Boolean(
           rec || this.appServerManager?.isConnected?.(hostObj.alias, sid),

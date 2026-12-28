@@ -318,9 +318,39 @@ def detect_scope_subagent_markers():
         }
     return markers
 
+CROSS_MODEL_SUBAGENT_HEADER = "[SCOPE 跨模型 Subagent 委派]"
+
 def _is_subagent_worktree_cwd(cwd):
     norm = str(cwd or "").replace("\\", "/")
     return "/.local/state/scope/subagent-worktrees/" in norm or norm.endswith("/.local/state/scope/subagent-worktrees")
+
+def _infer_cross_model_subagent_from_text(*texts, cwd=""):
+    matched = ""
+    for text in texts:
+        s = str(text or "").lstrip()
+        if s.startswith(CROSS_MODEL_SUBAGENT_HEADER):
+            matched = s
+            break
+    is_wt = _is_subagent_worktree_cwd(cwd)
+    if not matched and not is_wt:
+        return None
+    meta = {"isolation": "worktree" if is_wt else "readonly"}
+    if matched:
+        role_m = re.search(r"角色[：:]\s*([^\n\r]+?)(?:\s+父会话来源[：:]|\s*$)", matched)
+        if role_m:
+            meta["role"] = role_m.group(1).strip()[:100]
+        parent_m = re.search(r"父会话来源[：:]\s*([a-zA-Z0-9_-]+)", matched)
+        if parent_m:
+            meta["parentProvider"] = parent_m.group(1).strip().lower()
+        if is_wt or re.search(r"隔离模式[：:]\s*独立\s*Git\s*Worktree", matched, re.IGNORECASE):
+            meta["isolation"] = "worktree"
+        elif re.search(r"隔离模式[：:]\s*共享目录", matched):
+            meta["isolation"] = "shared"
+        elif re.search(r"隔离模式[：:]\s*只读", matched):
+            meta["isolation"] = "readonly"
+    if is_wt:
+        meta["worktreePath"] = str(cwd or "")
+    return meta
 
 def detect_scope_active_runs(target_provider=None, target_sid=None):
     """Detect live SCOPE-managed Claude/Antigravity runs on this host from shared disk state."""
@@ -1725,8 +1755,14 @@ else:
         sub_marker = subagent_markers.get((item.get("provider"), item.get("sessionId")))
         if sub_marker:
             item["subagentOf"] = sub_marker
-        elif _is_subagent_worktree_cwd(item.get("cwd")):
-            item["subagentOf"] = {"isolation": "worktree"}
+        else:
+            inferred_sub = _infer_cross_model_subagent_from_text(
+                item.get("title"),
+                item.get("preview"),
+                cwd=item.get("cwd"),
+            )
+            if inferred_sub:
+                item["subagentOf"] = inferred_sub
         if item["provider"] in ("claude", "antigravity"):
             try:
                 state = json.loads((Path.home() / ".local/state/scope" / (item["provider"] + "-sessions") / (item["sessionId"] + ".json")).read_text())

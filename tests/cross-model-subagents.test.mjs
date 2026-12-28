@@ -23,6 +23,12 @@ import {
   CrossModelSubagentService,
   isSubagentWorktreePath,
 } from "../bridge/subagents/service.mjs";
+import { CliConversations } from "../bridge/providers/conversations.mjs";
+import {
+  inferCrossModelSubagentOf,
+  isCrossModelSubagentEntry,
+  isCrossModelSubagentText,
+} from "../lib/subagent-detect.js";
 import { mergeCatalogEntries } from "../lib/session-catalog-merge.js";
 
 function runGit(cwd, args) {
@@ -1023,4 +1029,410 @@ test("Claude subagent startup verification catches immediate safety blocks, wait
     params: { name: "subagent_wait", arguments: { subagentIds: ["xsub-1"], timeoutSec: 300 } },
   });
   assert.equal(seenPayloads[0].timeoutSec, 120);
+});
+
+test("CrossModelSubagentService summary & cleanup protect active/dirty/in-use worktrees, prune CLI cache, and preserve sidebar markers", async (t) => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-cleanup-"));
+  const repoDir = path.join(workspace, "demo-repo");
+  const stateDir = path.join(workspace, "state");
+  const hostStateDir = path.join(workspace, "host-state", ".local", "state", "scope");
+  await mkdir(repoDir, { recursive: true });
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  runGit(repoDir, ["init"]);
+  runGit(repoDir, ["config", "user.name", "Test User"]);
+  runGit(repoDir, ["config", "user.email", "test@example.com"]);
+  await writeFile(path.join(repoDir, "README.md"), "base\n", "utf8");
+  runGit(repoDir, ["add", "."]);
+  runGit(repoDir, ["commit", "-m", "initial"]);
+
+  const cliSessions = new Map();
+  let cliSaveCalls = 0;
+  const cliConversations = {
+    sessions: cliSessions,
+    launchingKeys: new Set(),
+    save: async () => {
+      cliSaveCalls += 1;
+    },
+    read: async () => {},
+    control: async () => {},
+    async pruneFinished({ keys = [], sessions = [], markerSessionSet = null } = {}) {
+      const keySet = new Set([...keys].filter(Boolean));
+      const sidSet = new Set(
+        [...sessions]
+          .filter((item) => item?.provider && item?.sessionId)
+          .map((item) => `${item.host || "@local"}|${item.provider}|${item.sessionId}`),
+      );
+      const removedKeys = [];
+      for (const [k, s] of cliSessions.entries()) {
+        if (["launching", "running", "waiting_permission", "stopping", "finishing"].includes(s.status)) {
+          continue;
+        }
+        const sidKey = `${s.host || "@local"}|${s.provider}|${s.sessionId}`;
+        if (keySet.has(k) || sidSet.has(sidKey) || markerSessionSet?.has(sidKey)) {
+          cliSessions.delete(k);
+          removedKeys.push(k);
+        }
+      }
+      if (removedKeys.length > 0) await this.save();
+      return { removed: removedKeys.length, removedKeys };
+    },
+  };
+
+  let spawnIdx = 0;
+  const service = await new CrossModelSubagentService({
+    stateDirectory: stateDir,
+    hostStateRoot: hostStateDir,
+    maxConcurrentPerParent: 10,
+    runHostCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    runSshCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    getSnapshot: () => ({ hosts: [{ alias: "@local", reachable: true, agents: [] }], appServer: { pendingRequests: [] } }),
+    cliConversations,
+    sessionCatalog: { dialogue: async () => ({ messages: [] }) },
+    appServerManager: { sessionRecords: () => [], interruptTurn: async () => {} },
+    spawnSession: async (opts) => {
+      spawnIdx += 1;
+      const key = `cli:cleanup-${spawnIdx}`;
+      const sid = `sid-clean-${spawnIdx}`;
+      const isRunning = opts.prompt.includes("KEEP_RUNNING");
+      cliSessions.set(key, {
+        key,
+        host: opts.host,
+        provider: opts.provider,
+        sessionId: sid,
+        cwd: opts.cwd,
+        status: isRunning ? "running" : "completed",
+        permissions: [],
+        turns: [
+          {
+            id: `t-${spawnIdx}`,
+            prompt: opts.prompt,
+            status: isRunning ? "running" : "completed",
+            events: [],
+            text: isRunning ? "" : "done",
+            createdAt: Date.now(),
+          },
+        ],
+        updatedAt: Date.now(),
+      });
+      return {
+        key,
+        sessionId: sid,
+        host: opts.host,
+        provider: opts.provider,
+        cwd: opts.cwd,
+        status: isRunning ? "running" : "completed",
+      };
+    },
+    sendSession: async () => ({ ok: true }),
+    readSession: async () => null,
+  }).load();
+
+  // 1. Old completed readonly subagent (48h old)
+  const roOld = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "parent-cleanup-1",
+    parentCwd: repoDir,
+    provider: "claude",
+    role: "Old Readonly Reviewer",
+    prompt: "Review docs",
+    isolation: "readonly",
+    verifyStartupSec: 0,
+  });
+  service.records.get(roOld.id).completedAt = Date.now() - 48 * 3600_000;
+  service.records.get(roOld.id).updatedAt = Date.now() - 48 * 3600_000;
+
+  // 2. Completed clean worktree subagent
+  const wtClean = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "parent-cleanup-1",
+    parentCwd: repoDir,
+    provider: "claude",
+    role: "Clean Worktree Worker",
+    prompt: "No edits",
+    isolation: "worktree",
+    verifyStartupSec: 0,
+  });
+
+  // 3. Completed dirty worktree subagent (tracked edit + untracked file)
+  const wtDirty = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "parent-cleanup-1",
+    parentCwd: repoDir,
+    provider: "claude",
+    role: "Dirty Worktree Worker",
+    prompt: "Edit files",
+    isolation: "worktree",
+    verifyStartupSec: 0,
+  });
+  await writeFile(path.join(wtDirty.worktreePath, "README.md"), "unmerged edit\n", "utf8");
+  await writeFile(path.join(wtDirty.worktreePath, "notes.tmp"), "temp\n", "utf8");
+
+  // 4. Completed worktree whose directory is actively used as cwd by ANOTHER running subagent!
+  const wtInUse = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "parent-cleanup-1",
+    parentCwd: repoDir,
+    provider: "claude",
+    role: "Shared Base Worktree",
+    prompt: "Prepare env",
+    isolation: "worktree",
+    verifyStartupSec: 0,
+  });
+  const activeBorrower = await service.spawn({
+    host: "@local",
+    parentProvider: "antigravity",
+    parentSessionId: "parent-cleanup-1",
+    parentCwd: wtInUse.worktreePath,
+    provider: "claude",
+    role: "Active Borrower",
+    prompt: "KEEP_RUNNING long experiment",
+    isolation: "shared",
+    verifyStartupSec: 0,
+  });
+
+  // Also add an already-evicted subagent marker & stale cli conversation to verify global orphan CLI pruning
+  const evictedMarkerPath = path.join(hostStateDir, "subagents", "claude-sid-evicted-99.json");
+  await mkdir(path.dirname(evictedMarkerPath), { recursive: true });
+  await writeFile(
+    evictedMarkerPath,
+    JSON.stringify({ childProvider: "claude", childSessionId: "sid-evicted-99", subagentId: "xsub-evicted" }),
+    "utf8",
+  );
+  cliSessions.set("cli:evicted-99", {
+    key: "cli:evicted-99",
+    host: "@local",
+    provider: "claude",
+    sessionId: "sid-evicted-99",
+    cwd: repoDir,
+    status: "completed",
+  });
+  // Plus a normal user conversation that must NEVER be touched
+  cliSessions.set("cli:normal-user", {
+    key: "cli:normal-user",
+    host: "@local",
+    provider: "claude",
+    sessionId: "sid-normal-user",
+    cwd: repoDir,
+    status: "completed",
+  });
+
+  // Check summary()
+  const sum = await service.summary();
+  assert.equal(sum.total, 5);
+  assert.equal(sum.active, 1);
+  assert.equal(sum.finished, 4);
+  assert.equal(sum.uncleanedWorktrees, 3);
+  assert.equal(sum.olderThan24h, 1);
+
+  // Dry run inspects everything without deleting anything
+  const preview = await service.cleanup({ dryRun: true, cleanupWorktrees: true, forceDirtyWorktrees: false });
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.removedCount, 2); // roOld + wtClean
+  assert.equal(preview.cleanedWorktrees.length, 1); // wtClean
+  assert.equal(preview.skippedActive, 1); // activeBorrower
+  assert.equal(preview.skippedDirtyWorktrees.length, 1); // wtDirty
+  assert.equal(preview.skippedDirtyWorktrees[0].trackedModified, 1);
+  assert.equal(preview.skippedDirtyWorktrees[0].untracked, 1);
+  assert.equal(preview.skippedInUseWorktrees.length, 1); // wtInUse
+  assert.deepEqual(preview.skippedInUseWorktrees[0].usedByIds, [activeBorrower.id]);
+  assert.equal(service.records.size, 5);
+  assert.equal(existsSync(wtClean.worktreePath), true);
+
+  // Real safe cleanup removes roOld + wtClean + cleans wtClean worktree + prunes CLI cache, protects dirty & in-use & active
+  const cleaned = await service.cleanup({ cleanupWorktrees: true, forceDirtyWorktrees: false });
+  assert.equal(cleaned.dryRun, false);
+  assert.equal(cleaned.removedCount, 2);
+  assert.equal(cleaned.cleanedWorktrees.length, 1);
+  assert.equal(cleaned.cleanedWorktrees[0].id, wtClean.id);
+  assert.equal(existsSync(wtClean.worktreePath), false);
+  assert.equal(existsSync(wtDirty.worktreePath), true);
+  assert.equal(existsSync(wtInUse.worktreePath), true);
+  assert.equal(service.records.has(roOld.id), false);
+  assert.equal(service.records.has(wtClean.id), false);
+  assert.equal(service.records.has(wtDirty.id), true);
+  assert.equal(service.records.has(wtInUse.id), true);
+  assert.equal(service.records.has(activeBorrower.id), true);
+  // Host marker for roOld MUST still exist so native transcript stays hidden from main sidebar!
+  assert.equal(
+    existsSync(path.join(hostStateDir, "subagents", `claude-${roOld.childSessionId}.json`)),
+    true,
+  );
+  // Finished subagent CLI sessions (roOld, wtClean, evicted-99) pruned; normal user & active preserved!
+  assert.equal(cliSessions.has(roOld.childKey), false);
+  assert.equal(cliSessions.has(wtClean.childKey), false);
+  assert.equal(cliSessions.has("cli:evicted-99"), false);
+  assert.equal(cliSessions.has("cli:normal-user"), true);
+  assert.equal(cliSessions.has(activeBorrower.childKey), true);
+  assert.ok(cliSaveCalls >= 1);
+
+  // Force cleanup removes wtDirty worktree + record, but STILL protects wtInUse because activeBorrower uses its cwd!
+  const forced = await service.cleanup({ cleanupWorktrees: true, forceDirtyWorktrees: true });
+  assert.equal(forced.removedCount, 1);
+  assert.deepEqual(forced.removedIds, [wtDirty.id]);
+  assert.equal(existsSync(wtDirty.worktreePath), false);
+  assert.equal(existsSync(wtInUse.worktreePath), true);
+  assert.equal(forced.skippedInUseWorktrees.length, 1);
+  assert.equal(service.records.has(wtInUse.id), true);
+
+  // HTTP routes: GET /api/subagents/summary, POST /api/subagents/cleanup, DELETE /api/subagents/:id
+  const routes = subagentRoutes(service, {
+    readJsonBody,
+    jsonResponse,
+    trustedOrigins: new Set(["http://127.0.0.1:3000"]),
+  });
+  const server = http.createServer(
+    requestHandler(
+      async (req, res, url) => {
+        if (!(await routes(req, res, url))) jsonResponse(res, 404, { error: "not found" });
+      },
+      { host: "127.0.0.1", trustedOrigins: new Set(["http://127.0.0.1:3000"]) },
+    ),
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const sumRes = await fetch(`${baseUrl}/api/subagents/summary`);
+  assert.equal(sumRes.status, 200);
+  const sumJson = await sumRes.json();
+  assert.equal(sumJson.total, 2);
+  assert.equal(sumJson.active, 1);
+
+  // Untrusted origin rejected on cleanup & delete
+  const evilCleanup = await fetch(`${baseUrl}/api/subagents/cleanup`, {
+    method: "POST",
+    headers: { origin: "https://evil.example", "content-type": "application/json" },
+    body: JSON.stringify({ dryRun: true }),
+  });
+  assert.equal(evilCleanup.status, 403);
+
+  // DELETE active subagent returns 409 Conflict
+  const delActive = await fetch(`${baseUrl}/api/subagents/${encodeURIComponent(activeBorrower.id)}`, {
+    method: "DELETE",
+    headers: { origin: "http://127.0.0.1:3000" },
+  });
+  assert.equal(delActive.status, 409);
+
+  // Stop activeBorrower, then DELETE wtInUse cleanly removes worktree + record
+  await service.cancel(activeBorrower.id);
+  const delWt = await fetch(`${baseUrl}/api/subagents/${encodeURIComponent(wtInUse.id)}`, {
+    method: "DELETE",
+    headers: { origin: "http://127.0.0.1:3000" },
+  });
+  assert.equal(delWt.status, 200);
+  const delWtJson = await delWt.json();
+  assert.equal(delWtJson.removedCount, 1);
+  assert.equal(existsSync(wtInUse.worktreePath), false);
+});
+
+test("cross-model subagents never leak into normal sidebar during launch race, after eviction, or without markers", async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "scope-xsub-noleak-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  // 1. Subagent header & metadata inference works even without registry/markers
+  const headerPrompt =
+    "[SCOPE 跨模型 Subagent 委派]\n角色：RSS Paper Strategist\n父会话来源：antigravity\n隔离模式：只读（readonly）— 严禁修改";
+  assert.equal(isCrossModelSubagentText(headerPrompt), true);
+  const inferred = inferCrossModelSubagentOf({ cwd: "/home/dev/ARIEL-RSS", title: headerPrompt });
+  assert.equal(inferred?.role, "RSS Paper Strategist");
+  assert.equal(inferred?.parentProvider, "antigravity");
+  assert.equal(inferred?.isolation, "readonly");
+  assert.equal(isCrossModelSubagentEntry({ cwd: "/home/dev/ARIEL-RSS", title: headerPrompt }), true);
+  assert.equal(isCrossModelSubagentEntry({ cwd: "/home/dev/ARIEL-RSS", title: "Normal user task" }), false);
+
+  // 2. CliConversations stamps subagentOf BEFORE adapter.launch completes (zero race window!)
+  //    AND falls back to title/worktree inference for evicted historical subagents.
+  let entriesDuringLaunch = [];
+  const convs = new CliConversations({
+    filename: path.join(tmp, "cli-conversations.json"),
+    allowLocal: true,
+    hosts: () => [{ alias: "@local", reachable: true }],
+    settings: () => ({}),
+    catalog: { get: () => null, refresh: () => {} },
+    models: { list: async () => [] },
+    commands: {},
+    lifecycle: {},
+    lookupSubagent: () => null, // Simulate subagentService.records not registered yet / evicted!
+    adapter: {
+      supportsControl: true,
+      launch: async () => {
+        entriesDuringLaunch = convs.entries();
+        return { sessionId: "claude-rss-1", conversationId: "claude-rss-1", launchedAt: Date.now() };
+      },
+    },
+  });
+
+  // Pre-seed an evicted historical subagent without session.subagentOf and without lookupSubagent
+  convs.sessions.set("cli:evicted-sub", {
+    key: "cli:evicted-sub",
+    host: "@local",
+    provider: "claude",
+    sessionId: "evicted-sid-1",
+    cwd: "/home/dev/ARIEL-RSS",
+    title: headerPrompt.slice(0, 120),
+    status: "completed",
+    updatedAt: Date.now(),
+    turns: [],
+  });
+
+  await convs.send({
+    host: "@local",
+    provider: "claude",
+    cwd: "/home/dev/ARIEL-RSS",
+    prompt: headerPrompt,
+    subagentDepth: 1,
+    subagentOf: {
+      subagentId: "xsub-rss-001",
+      parentKey: '["@local","antigravity","parent-rss-1"]',
+      parentProvider: "antigravity",
+      parentSessionId: "parent-rss-1",
+      role: "RSS Paper Strategist",
+      isolation: "readonly",
+      depth: 1,
+    },
+  });
+
+  // During launch (before spawnSession returns!), subagentOf is ALREADY present on entries()!
+  const launchedEntry = entriesDuringLaunch.find((e) => e.key !== "cli:evicted-sub");
+  assert.equal(launchedEntry?.subagentOf?.subagentId, "xsub-rss-001");
+  assert.equal(launchedEntry?.subagentOf?.parentSessionId, "parent-rss-1");
+
+  // Evicted historical subagent ALSO gets subagentOf inferred from its title!
+  const evictedEntry = entriesDuringLaunch.find((e) => e.key === "cli:evicted-sub");
+  assert.equal(evictedEntry?.subagentOf?.role, "RSS Paper Strategist");
+  assert.equal(evictedEntry?.subagentOf?.isolation, "readonly");
+
+  // 3. probe.py stamps subagentOf from title even when host marker is missing and cwd is normal repo
+  const fakeHome = path.join(tmp, "home");
+  const claudeProj = path.join(fakeHome, ".claude", "projects", "-home-dev-ariel");
+  await mkdir(claudeProj, { recursive: true });
+  await writeFile(
+    path.join(claudeProj, "unmarked-sub-1.jsonl"),
+    `${JSON.stringify({
+      type: "user",
+      sessionId: "unmarked-sub-1",
+      cwd: "/home/dev/ARIEL-RSS",
+      timestamp: new Date().toISOString(),
+      message: { role: "user", content: headerPrompt },
+    })}\n`,
+    "utf8",
+  );
+  const probePath = path.resolve("bridge", "session-catalog", "probe.py");
+  const payloadB64 = Buffer.from(JSON.stringify({ operation: "scan" })).toString("base64url");
+  const py = spawnSync(pythonExecutable(), [probePath, payloadB64], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+  });
+  assert.equal(py.status, 0, py.stderr);
+  const scanned = JSON.parse(py.stdout);
+  const unmarked = scanned.entries.find((e) => e.sessionId === "unmarked-sub-1");
+  assert.ok(unmarked, "unmarked Claude subagent should be scanned");
+  assert.equal(unmarked.subagentOf?.role, "RSS Paper Strategist");
+  assert.equal(unmarked.subagentOf?.isolation, "readonly");
 });

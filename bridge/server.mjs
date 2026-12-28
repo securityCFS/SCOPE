@@ -48,10 +48,8 @@ import { managementRoutes } from "./routes/management.mjs";
 import { sessionDeliveryRoutes } from "./routes/session-delivery.mjs";
 import { createTaskHandoffService } from "./session-handoff.mjs";
 import { taskHandoffRoutes } from "./routes/task-handoff.mjs";
-import {
-  CrossModelSubagentService,
-  isSubagentWorktreePath,
-} from "./subagents/service.mjs";
+import { CrossModelSubagentService } from "./subagents/service.mjs";
+import { inferCrossModelSubagentOf } from "../lib/subagent-detect.js";
 import { subagentRoutes } from "./subagents/routes.mjs";
 import { PeerCoordinationService } from "./peer-coordination/service.mjs";
 import { peerCoordinationRoutes } from "./peer-coordination/routes.mjs";
@@ -682,9 +680,11 @@ function publicSnapshot() {
           sessionId: sid,
         }) ||
         catalogEntry?.subagentOf ||
-        (isSubagentWorktreePath(enriched.cwd || enriched.rollout?.cwd)
-          ? { isolation: "worktree" }
-          : null);
+        inferCrossModelSubagentOf({
+          cwd: enriched.cwd || enriched.rollout?.cwd,
+          title: enriched.title,
+          firstUser: enriched.rollout?.firstUser,
+        });
       return subagentOf ? { ...enriched, subagentOf } : enriched;
     });
   }

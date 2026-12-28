@@ -1174,3 +1174,100 @@ details.codex-subagents-card > summary.codex-subagents-head::-webkit-details-mar
 .cross-subagent-chip:hover {
   border-color: color-mix(in srgb, var(--accent, #6366f1) 60%, var(--line));
 }
+
+.subagent-drawer-icon-btn.is-danger {
+  color: var(--red, #e5484d);
+  border-color: color-mix(in srgb, var(--red, #e5484d) 45%, var(--line));
+  background: color-mix(in srgb, var(--red, #e5484d) 10%, var(--panel-2));
+}
+
+.subagent-drawer-icon-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red, #e5484d) 18%, var(--panel-2));
+}
+
+.subagent-cleanup-bar {
+  display: grid;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-2) 85%, var(--bg));
+  flex-shrink: 0;
+}
+
+.subagent-cleanup-copy {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.subagent-cleanup-copy strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.subagent-cleanup-options {
+  display: grid;
+  gap: 6px;
+}
+
+.subagent-cleanup-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.subagent-cleanup-check input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.subagent-cleanup-check.is-warn {
+  color: var(--amber, #d97706);
+}
+
+.subagent-cleanup-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.subagent-dir-card-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.subagent-dir-card-row .subagent-dir-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.subagent-dir-card-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.subagent-dir-card-delete:hover:not(:disabled) {
+  color: var(--red, #e5484d);
+  border-color: color-mix(in srgb, var(--red, #e5484d) 45%, var(--line));
+  background: color-mix(in srgb, var(--red, #e5484d) 8%, var(--panel));
+}
+
+.subagent-dir-card-delete:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

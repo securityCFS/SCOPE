@@ -1880,6 +1880,18 @@ export function NativeConversation({
               }
             : null
         }
+        historyCleanup={
+          crossSubagents.records.length > 0 || crossSubagents.actionNotice
+            ? {
+                finishedCount: crossSubagents.finishedCount,
+                uncleanedWorktreeCount: crossSubagents.uncleanedWorktreeCount,
+                busy: crossSubagents.actionBusy,
+                notice: crossSubagents.actionNotice,
+                onCleanup: (opts) => crossSubagents.cleanupHistory(opts),
+                onRemoveOne: (id) => crossSubagents.removeSubagent(id),
+              }
+            : null
+        }
       />
       <TaskHandoffModal
         open={handoffOpen}

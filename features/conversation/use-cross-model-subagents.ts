@@ -63,6 +63,47 @@ export type CrossModelDiffResult = {
   truncated?: boolean;
 };
 
+export type CrossModelCleanupResult = {
+  ok: boolean;
+  dryRun: boolean;
+  removedCount: number;
+  removedIds: string[];
+  removedCliConversations: number;
+  cleanedWorktrees: Array<{
+    id: string;
+    role: string;
+    host: string;
+    worktreePath: string;
+    branch: string;
+    forced?: boolean;
+  }>;
+  prunedEmptyWorktreeGroups?: number;
+  skippedActive: number;
+  skippedRecent: number;
+  skippedInUseWorktrees: Array<{
+    id: string;
+    role: string;
+    host: string;
+    worktreePath: string;
+    branch: string;
+    usedByIds: string[];
+  }>;
+  skippedDirtyWorktrees: Array<{
+    id: string;
+    role: string;
+    host: string;
+    worktreePath: string;
+    branch: string;
+    trackedModified: number;
+    untracked: number;
+    unmergedCommits: number;
+    hasCodeChanges: boolean;
+    ageHours?: number | null;
+  }>;
+  keptWithWorktreeCount: number;
+  remainingCount: number;
+};
+
 type WorkflowData = {
   subagentId: string;
   provider: "codex" | "claude" | "antigravity";
@@ -436,6 +477,118 @@ export function useCrossModelSubagents({
     [fetchList, fetchWorkflow],
   );
 
+  const cleanupHistory = useCallback(
+    async ({
+      cleanupWorktrees = true,
+      forceDirtyWorktrees = false,
+      olderThanHours = 0,
+    }: {
+      cleanupWorktrees?: boolean;
+      forceDirtyWorktrees?: boolean;
+      olderThanHours?: number;
+    } = {}) => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        const res = await conversationRequest<CrossModelCleanupResult>("/api/subagents/cleanup", {
+          host,
+          parentProvider,
+          ...(parentKey ? { parentKey } : {}),
+          ...(parentSessionId ? { parentSessionId } : {}),
+          cleanupWorktrees,
+          forceDirtyWorktrees,
+          olderThanHours,
+        });
+        const parts = [`已清理 ${res.removedCount} 条历史子代理记录`];
+        if (res.cleanedWorktrees.length > 0) {
+          parts.push(`清理 ${res.cleanedWorktrees.length} 个 Worktree`);
+        }
+        if (res.skippedDirtyWorktrees.length > 0) {
+          parts.push(`保留 ${res.skippedDirtyWorktrees.length} 个含未合并/未跟踪改动的 Worktree`);
+        }
+        if (res.skippedInUseWorktrees.length > 0) {
+          parts.push(`跳过 ${res.skippedInUseWorktrees.length} 个活跃占用中的 Worktree`);
+        }
+        setActionNotice({
+          kind: "ok",
+          text: parts.join("，"),
+        });
+        await fetchList();
+        return res;
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+        return null;
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchList, host, parentKey, parentProvider, parentSessionId],
+  );
+
+  const removeSubagent = useCallback(
+    async (
+      subId: string,
+      {
+        cleanupWorktrees = true,
+        forceDirtyWorktrees = false,
+      }: { cleanupWorktrees?: boolean; forceDirtyWorktrees?: boolean } = {},
+    ) => {
+      setActionBusy(true);
+      setActionNotice(null);
+      try {
+        const res = await conversationRequest<CrossModelCleanupResult>("/api/subagents/cleanup", {
+          subagentId: subId,
+          cleanupWorktrees,
+          forceDirtyWorktrees,
+        });
+        if (res.removedCount === 0 && res.skippedInUseWorktrees.length > 0) {
+          setActionNotice({
+            kind: "error",
+            text: "该子代理的 Worktree 正被活跃子代理使用，暂不可清理",
+          });
+        } else if (res.removedCount === 0 && res.skippedDirtyWorktrees.length > 0) {
+          setActionNotice({
+            kind: "error",
+            text: "该子代理的 Worktree 存在未合并或未跟踪改动；请先在「代码变更」中合并/丢弃，或在批量清理中勾选强制清理",
+          });
+        } else {
+          setActionNotice({
+            kind: "ok",
+            text:
+              res.cleanedWorktrees.length > 0
+                ? "已移除该历史子代理记录并清理 Worktree"
+                : "已移除该历史子代理记录",
+          });
+        }
+        await fetchList();
+        return res;
+      } catch (cause) {
+        setActionNotice({ kind: "error", text: (cause as Error).message });
+        return null;
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [fetchList],
+  );
+
+  const finishedCount = useMemo(
+    () =>
+      records.filter((r) => ["completed", "stopped", "failed"].includes(r.status)).length,
+    [records],
+  );
+  const uncleanedWorktreeCount = useMemo(
+    () =>
+      records.filter(
+        (r) =>
+          ["completed", "stopped", "failed"].includes(r.status) &&
+          r.isolation === "worktree" &&
+          Boolean(r.worktreePath) &&
+          !r.worktreeCleaned,
+      ).length,
+    [records],
+  );
+
   const drawerItems = useMemo(() => toCrossModelDrawerItems(records), [records]);
   const activeWorkflow = activeRecord && workflow.id === activeRecord.id ? workflow : null;
   const activeDiff = activeRecord && diff.id === activeRecord.id ? diff : null;
@@ -443,6 +596,8 @@ export function useCrossModelSubagents({
   return {
     records,
     drawerItems,
+    finishedCount,
+    uncleanedWorktreeCount,
     activeRecord,
     isCrossModelActive,
     workflow: {
@@ -473,6 +628,8 @@ export function useCrossModelSubagents({
     applyDiff,
     discardWorktree,
     cancel,
+    cleanupHistory,
+    removeSubagent,
     refresh: () => {
       void fetchList();
       if (activeRecord) void fetchWorkflow(activeRecord.id, true);

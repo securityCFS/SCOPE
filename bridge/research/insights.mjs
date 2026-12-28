@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import {
+  isCrossModelSubagentEntry,
+  isCrossModelSubagentText,
+  isSubagentWorktreePath,
+} from "../../lib/subagent-detect.js";
 import { ASSISTANT_SEARCH_PROBE } from "../probes/index.mjs";
 import { scanResearchHost } from "./scan-host.mjs";
 
@@ -375,6 +380,13 @@ export function createResearchInsights({
         }));
 
         if (provider === "codex") {
+          if (
+            rollout.isSubagent ||
+            isSubagentWorktreePath(rollout.cwd) ||
+            isCrossModelSubagentText(rollout.firstUser)
+          ) {
+            continue;
+          }
           const activeAgent = host.agents.find(
             (agent) =>
               agent.rollout?.id === rollout.id ||
@@ -382,6 +394,7 @@ export function createResearchInsights({
                 agent.rollout?.id === rollout.parentThreadId) ||
               agent.subagents?.some((subagent) => subagent.id === rollout.id),
           );
+          if (activeAgent && isCrossModelSubagentEntry(activeAgent)) continue;
           const agent =
             activeAgent ||
             enrichAgentRelations(host, historicalAgent(host, rollout));
@@ -426,6 +439,14 @@ export function createResearchInsights({
           const nativeLookup = `${host.alias}\0${provider}\0${rollout.id}`;
           const managedEntry = managedByNative.get(nativeLookup);
           const catalogEntry = catalogByNative.get(nativeLookup);
+          if (
+            isCrossModelSubagentEntry(managedEntry) ||
+            isCrossModelSubagentEntry(catalogEntry) ||
+            isSubagentWorktreePath(rollout.cwd) ||
+            isCrossModelSubagentText(rollout.firstUser)
+          ) {
+            continue;
+          }
           const phase = catalogEntry?.phase || managedEntry?.phase || "";
           if (phase === "archived" || phase === "deleted") continue;
           const canonicalKey =
@@ -482,6 +503,7 @@ export function createResearchInsights({
       const combinedEntries = [...managedConversations, ...catalogEntries];
       for (const entry of combinedEntries) {
         if (!entry?.host || !entry?.provider) continue;
+        if (isCrossModelSubagentEntry(entry)) continue;
         if (entry.phase === "archived" || entry.phase === "deleted") continue;
         if (providerFilter !== "all" && entry.provider !== providerFilter) continue;
         if (hostFilter !== "all" && entry.host !== hostFilter) continue;

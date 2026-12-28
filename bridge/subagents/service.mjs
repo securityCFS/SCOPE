@@ -1,14 +1,18 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import {
+  SUBAGENT_WORKTREE_SEGMENT,
+  isSubagentWorktreePath,
+} from "../../lib/subagent-detect.js";
 import { catalogKey } from "../session-catalog/catalog.mjs";
 import { createGitRunner } from "../plugins/git-runner.mjs";
 
+export { SUBAGENT_WORKTREE_SEGMENT, isSubagentWorktreePath };
 export const VALID_SUBAGENT_PROVIDERS = ["codex", "claude", "antigravity"];
 export const VALID_ISOLATION_MODES = ["readonly", "worktree", "shared"];
-export const SUBAGENT_WORKTREE_SEGMENT = ".local/state/scope/subagent-worktrees";
 export const MAX_SUBAGENT_DEPTH = Math.max(
   1,
   Math.min(5, Number(process.env.SCOPE_MAX_SUBAGENT_DEPTH || 2) || 2),
@@ -49,9 +53,17 @@ const DEFAULT_FIRST_FRAME_TIMEOUT_MS = 90_000;
 const DEFAULT_API_STALL_TIMEOUT_MS = 150_000;
 const DEFAULT_WAIT_POLL_MS = 1_500;
 
-export function isSubagentWorktreePath(cwd = "") {
-  const norm = String(cwd || "").replace(/\\/g, "/");
-  return norm.includes(`/${SUBAGENT_WORKTREE_SEGMENT}/`) || norm.endsWith(`/${SUBAGENT_WORKTREE_SEGMENT}`);
+function normalizePathKey(value = "") {
+  const norm = String(value || "").trim().replace(/\\/g, "/");
+  if (!norm) return "";
+  return norm.length > 1 ? norm.replace(/\/+$/, "") : norm;
+}
+
+function isPathWithin(candidatePath, basePath) {
+  const cand = normalizePathKey(candidatePath);
+  const base = normalizePathKey(basePath);
+  if (!cand || !base) return false;
+  return cand === base || cand.startsWith(`${base}/`);
 }
 
 function slugify(value, maxLen = 28) {
@@ -650,7 +662,7 @@ export class CrossModelSubagentService {
     return { repoRoot, baseHead, worktreePath, branch };
   }
 
-  async #cleanupWorktree(rec) {
+  async #cleanupWorktree(rec, { save = true } = {}) {
     if (!rec.worktreePath || !rec.repoRoot || rec.worktreeCleaned) return { cleaned: false };
     try {
       await this.#runGitOrThrow(
@@ -660,18 +672,211 @@ export class CrossModelSubagentService {
         { timeoutMs: 20_000 },
       );
     } catch {
-      if (rec.host === LOCAL_HOST) {
-        await rm(rec.worktreePath, { recursive: true, force: true }).catch(() => {});
+      if (isSubagentWorktreePath(rec.worktreePath)) {
+        if (rec.host === LOCAL_HOST) {
+          await rm(rec.worktreePath, { recursive: true, force: true }).catch(() => {});
+        } else if (this.runHostCommand) {
+          const sq = rec.worktreePath.replaceAll("'", `'"'"'`);
+          await this.runHostCommand(rec.host, `rm -rf -- '${sq}'`, "", 20_000, 4096).catch(() => {});
+        }
       }
     }
     await this.runGit(rec.host, rec.repoRoot, ["worktree", "prune"]).catch(() => {});
     if (rec.branch) {
       await this.runGit(rec.host, rec.repoRoot, ["branch", "-D", rec.branch]).catch(() => {});
     }
+    if (rec.host === LOCAL_HOST && isSubagentWorktreePath(rec.worktreePath)) {
+      const parentGroup = path.dirname(rec.worktreePath);
+      if (isSubagentWorktreePath(parentGroup)) {
+        await rmdir(parentGroup).catch(() => {});
+      }
+    }
     rec.worktreeCleaned = true;
     rec.updatedAt = Date.now();
-    await this.save();
+    if (save) await this.save();
     return { cleaned: true, worktreePath: rec.worktreePath, branch: rec.branch };
+  }
+
+  async #ensureHostMarker(rec) {
+    if (!rec?.childSessionId || !SAFE_ID_RE.test(rec.childSessionId)) return;
+    if (rec.host === LOCAL_HOST) {
+      const target = path.join(this.hostStateRoot, "subagents", `${rec.provider}-${rec.childSessionId}.json`);
+      try {
+        await access(target);
+        return;
+      } catch {
+        /* write below */
+      }
+      await this.#writeHostMarker(rec);
+    }
+  }
+
+  async #worktreeExists(host, worktreePath) {
+    if (!worktreePath) return false;
+    if (host === LOCAL_HOST) {
+      try {
+        await access(worktreePath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.runHostCommand) return false;
+    const sq = worktreePath.replaceAll("'", `'"'"'`);
+    const res = await this.runHostCommand(
+      host,
+      `test -d -- '${sq}' && printf 1 || printf 0`,
+      "",
+      8_000,
+      64,
+    ).catch(() => ({ code: 1, stdout: "" }));
+    return res.code === 0 && res.stdout.trim() === "1";
+  }
+
+  #collectActiveCwdsByHost() {
+    const byHost = new Map();
+    for (const rec of this.records.values()) {
+      if (!ACTIVE_STATUSES.has(rec.status)) continue;
+      const host = rec.host || LOCAL_HOST;
+      let list = byHost.get(host);
+      if (!list) {
+        list = [];
+        byHost.set(host, list);
+      }
+      if (rec.cwd) list.push({ id: rec.id, path: rec.cwd });
+      if (rec.worktreePath && rec.worktreePath !== rec.cwd) {
+        list.push({ id: rec.id, path: rec.worktreePath });
+      }
+    }
+    return byHost;
+  }
+
+  async #inspectWorktree(rec, activeByHost) {
+    const wtPath = rec.worktreePath || "";
+    const host = rec.host || LOCAL_HOST;
+    const activeEntries = activeByHost.get(host) || [];
+    const usedByIds = [
+      ...new Set(
+        activeEntries
+          .filter((entry) => isPathWithin(entry.path, wtPath))
+          .map((entry) => entry.id),
+      ),
+    ];
+    if (usedByIds.length > 0) {
+      return {
+        exists: true,
+        inUse: true,
+        usedByIds,
+        dirty: true,
+        hasCodeChanges: false,
+        trackedModified: 0,
+        untracked: 0,
+        unmergedCommits: 0,
+      };
+    }
+    const exists = await this.#worktreeExists(host, wtPath);
+    if (!exists) {
+      return {
+        exists: false,
+        inUse: false,
+        usedByIds: [],
+        dirty: false,
+        hasCodeChanges: false,
+        trackedModified: 0,
+        untracked: 0,
+        unmergedCommits: 0,
+      };
+    }
+    const statusRes = await this.runGit(host, wtPath, ["status", "--porcelain"], {
+      timeoutMs: 12_000,
+    }).catch(() => ({ code: 1, stdout: "", stderr: "git status failed" }));
+    if (statusRes.code !== 0) {
+      return {
+        exists: true,
+        inUse: false,
+        usedByIds: [],
+        dirty: true,
+        hasCodeChanges: true,
+        inspectError: true,
+        trackedModified: 0,
+        untracked: 0,
+        unmergedCommits: 0,
+      };
+    }
+    let trackedModified = 0;
+    let untracked = 0;
+    for (const line of String(statusRes.stdout || "").split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      if (line.startsWith("??")) untracked += 1;
+      else trackedModified += 1;
+    }
+    let unmergedCommits = 0;
+    if (rec.baseHead) {
+      const revRes = await this.runGit(
+        host,
+        wtPath,
+        ["rev-list", "--count", `${rec.baseHead}..HEAD`],
+        { timeoutMs: 8_000 },
+      ).catch(() => ({ code: 1, stdout: "" }));
+      if (revRes.code === 0) {
+        const parsed = Number.parseInt(String(revRes.stdout || "").trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0) unmergedCommits = parsed;
+      }
+    }
+    const hasCodeChanges = trackedModified > 0 || unmergedCommits > 0;
+    return {
+      exists: true,
+      inUse: false,
+      usedByIds: [],
+      dirty: hasCodeChanges || untracked > 0,
+      hasCodeChanges,
+      trackedModified,
+      untracked,
+      unmergedCommits,
+    };
+  }
+
+  async #collectLocalMarkerSessionSet() {
+    const out = new Set();
+    const dir = path.join(this.hostStateRoot, "subagents");
+    try {
+      const files = await readdir(dir);
+      for (const name of files) {
+        if (!name.endsWith(".json")) continue;
+        try {
+          const data = JSON.parse(await readFile(path.join(dir, name), "utf8"));
+          const prov = String(data?.childProvider || "").trim().toLowerCase();
+          const sid = String(data?.childSessionId || "").trim();
+          if (prov && sid) out.add(`${LOCAL_HOST}|${prov}|${sid}`);
+        } catch {
+          /* ignore malformed marker */
+        }
+      }
+    } catch {
+      /* ignore missing marker dir */
+    }
+    return out;
+  }
+
+  async #pruneEmptyLocalWorktreeGroups() {
+    const root = path.join(this.hostStateRoot, "subagent-worktrees");
+    let removed = 0;
+    try {
+      const entries = await readdir(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const full = path.join(root, entry.name);
+        try {
+          await rmdir(full);
+          removed += 1;
+        } catch {
+          /* non-empty dir stays untouched */
+        }
+      }
+    } catch {
+      /* ignore missing root */
+    }
+    return removed;
   }
 
   #resolveParentDepth(parentSessionId, parentKey, envDepth) {
@@ -837,6 +1042,7 @@ export class CrossModelSubagentService {
         permissionMode,
         ...(provider === "antigravity" && agyProfile ? { agyProfile } : {}),
         subagentDepth: nextDepth,
+        subagentOf: this.#subagentMeta(record),
       });
       record.childKey = spawned.key || "";
       record.childSessionId = spawned.sessionId || "";
@@ -1938,5 +2144,331 @@ export class CrossModelSubagentService {
     const cleaned = cleanupWorktree ? await this.#cleanupWorktree(rec) : { cleaned: false };
     this.notifyClients?.();
     return { ok: true, subagentId: rec.id, status: rec.status, ...cleaned };
+  }
+
+  async summary({ host = "", parentKey = "", parentSessionId = "", parentProvider = "" } = {}) {
+    const hasParentFilter = Boolean(parentKey || parentSessionId);
+    const matching = [...this.records.values()].filter((rec) => {
+      if (hasParentFilter) {
+        return this.#matchesParent(rec, { host, parentKey, parentSessionId, parentProvider });
+      }
+      if (host && rec.host !== host) return false;
+      if (parentProvider && rec.parentProvider !== parentProvider) return false;
+      return true;
+    });
+    await Promise.all(
+      matching
+        .filter((rec) => ACTIVE_STATUSES.has(rec.status))
+        .map((rec) => this.reconcileRecord(rec).catch(() => rec)),
+    );
+    const now = Date.now();
+    const byStatus = {
+      working: 0,
+      waiting_permission: 0,
+      completed: 0,
+      stopped: 0,
+      failed: 0,
+    };
+    let active = 0;
+    let finished = 0;
+    let uncleanedWorktrees = 0;
+    let activeWorktrees = 0;
+    let olderThan24h = 0;
+    let olderThan72h = 0;
+    let olderThan168h = 0;
+
+    for (const rec of matching) {
+      const st = rec.status || "completed";
+      if (st in byStatus) byStatus[st] += 1;
+      const isAct = ACTIVE_STATUSES.has(st);
+      const hasUncleanedWt = Boolean(
+        rec.isolation === "worktree" && rec.worktreePath && !rec.worktreeCleaned,
+      );
+      if (isAct) {
+        active += 1;
+        if (hasUncleanedWt) activeWorktrees += 1;
+      } else {
+        finished += 1;
+        if (hasUncleanedWt) uncleanedWorktrees += 1;
+        const ts = Number(rec.completedAt || rec.updatedAt || rec.createdAt || 0);
+        const ageMs = ts > 0 ? Math.max(0, now - ts) : 0;
+        if (ageMs >= 24 * 3600_000) olderThan24h += 1;
+        if (ageMs >= 72 * 3600_000) olderThan72h += 1;
+        if (ageMs >= 168 * 3600_000) olderThan168h += 1;
+      }
+    }
+
+    return {
+      total: matching.length,
+      active,
+      finished,
+      byStatus,
+      uncleanedWorktrees,
+      activeWorktrees,
+      olderThan24h,
+      olderThan72h,
+      olderThan168h,
+      maxStored: MAX_STORED_SUBAGENTS,
+    };
+  }
+
+  async cleanup({
+    subagentId = "",
+    host = "",
+    parentKey = "",
+    parentSessionId = "",
+    parentProvider = "",
+    statuses = null,
+    olderThanHours = 0,
+    cleanupWorktrees = true,
+    forceDirtyWorktrees = false,
+    keepDirtyWorktreeRecords = true,
+    pruneCliConversations = true,
+    dryRun = false,
+  } = {}) {
+    const cleanId = String(subagentId || "").trim();
+    const isSingle = Boolean(cleanId);
+    const hasParentFilter = Boolean(parentKey || parentSessionId);
+    const isGlobalScope = !isSingle && !hasParentFilter && !host && !parentProvider;
+
+    let candidates;
+    if (isSingle) {
+      const target = this.records.get(cleanId);
+      if (!target) {
+        throw Object.assign(new Error(`未找到子代理：${cleanId}`), { statusCode: 404 });
+      }
+      if (ACTIVE_STATUSES.has(target.status)) {
+        await this.reconcileRecord(target).catch(() => target);
+      }
+      if (ACTIVE_STATUSES.has(target.status)) {
+        throw Object.assign(
+          new Error("运行中的子代理不可直接清理，请先停止后再清理"),
+          { statusCode: 409 },
+        );
+      }
+      candidates = [target];
+    } else {
+      candidates = [...this.records.values()].filter((rec) => {
+        if (hasParentFilter) {
+          return this.#matchesParent(rec, { host, parentKey, parentSessionId, parentProvider });
+        }
+        if (host && rec.host !== host) return false;
+        if (parentProvider && rec.parentProvider !== parentProvider) return false;
+        return true;
+      });
+      await Promise.all(
+        candidates
+          .filter((rec) => ACTIVE_STATUSES.has(rec.status))
+          .map((rec) => this.reconcileRecord(rec).catch(() => rec)),
+      );
+    }
+
+    const allowedStatuses =
+      Array.isArray(statuses) && statuses.length > 0
+        ? new Set(
+            statuses
+              .map((s) => String(s || "").trim().toLowerCase())
+              .filter((s) => TERMINAL_STATUSES.has(s)),
+          )
+        : TERMINAL_STATUSES;
+    const minAgeMs =
+      Number.isFinite(Number(olderThanHours)) && Number(olderThanHours) > 0
+        ? Number(olderThanHours) * 3600_000
+        : 0;
+    const now = Date.now();
+    const activeByHost = this.#collectActiveCwdsByHost();
+
+    let skippedActive = 0;
+    let skippedRecent = 0;
+    const removedIds = [];
+    const removedChildKeys = [];
+    const removedChildSessions = [];
+    const cleanedWorktrees = [];
+    const skippedInUseWorktrees = [];
+    const skippedDirtyWorktrees = [];
+    const keptWithWorktree = [];
+
+    for (const rec of candidates) {
+      if (ACTIVE_STATUSES.has(rec.status)) {
+        skippedActive += 1;
+        continue;
+      }
+      if (!allowedStatuses.has(rec.status)) {
+        skippedRecent += 1;
+        continue;
+      }
+      if (!isSingle && minAgeMs > 0) {
+        const ts = Number(rec.completedAt || rec.updatedAt || rec.createdAt || 0);
+        if (ts > 0 && now - ts < minAgeMs) {
+          skippedRecent += 1;
+          continue;
+        }
+      }
+
+      let canRemoveRecord = true;
+      const hasUncleanedWt = Boolean(
+        rec.isolation === "worktree" && rec.worktreePath && !rec.worktreeCleaned,
+      );
+
+      if (hasUncleanedWt && cleanupWorktrees) {
+        const wt = await this.#inspectWorktree(rec, activeByHost);
+        if (wt.inUse) {
+          skippedInUseWorktrees.push({
+            id: rec.id,
+            role: rec.role || "",
+            host: rec.host,
+            worktreePath: rec.worktreePath,
+            branch: rec.branch || "",
+            usedByIds: wt.usedByIds,
+          });
+          if (keepDirtyWorktreeRecords || isSingle) {
+            canRemoveRecord = false;
+            keptWithWorktree.push(rec.id);
+          }
+        } else if (!wt.exists) {
+          if (!dryRun) {
+            if (rec.repoRoot) {
+              await this.runGit(rec.host, rec.repoRoot, ["worktree", "prune"]).catch(() => {});
+              if (rec.branch) {
+                await this.runGit(rec.host, rec.repoRoot, ["branch", "-D", rec.branch]).catch(() => {});
+              }
+            }
+            rec.worktreeCleaned = true;
+          }
+        } else if (wt.dirty && !forceDirtyWorktrees) {
+          const ts = Number(rec.completedAt || rec.updatedAt || rec.createdAt || 0);
+          skippedDirtyWorktrees.push({
+            id: rec.id,
+            role: rec.role || "",
+            host: rec.host,
+            worktreePath: rec.worktreePath,
+            branch: rec.branch || "",
+            trackedModified: wt.trackedModified,
+            untracked: wt.untracked,
+            unmergedCommits: wt.unmergedCommits,
+            hasCodeChanges: wt.hasCodeChanges,
+            ageHours: ts > 0 ? Math.round(((now - ts) / 3600_000) * 10) / 10 : null,
+          });
+          if (keepDirtyWorktreeRecords) {
+            canRemoveRecord = false;
+            keptWithWorktree.push(rec.id);
+          }
+        } else {
+          if (!dryRun) {
+            await this.#cleanupWorktree(rec, { save: false });
+          }
+          cleanedWorktrees.push({
+            id: rec.id,
+            role: rec.role || "",
+            host: rec.host,
+            worktreePath: rec.worktreePath,
+            branch: rec.branch || "",
+            forced: Boolean(wt.dirty && forceDirtyWorktrees),
+          });
+        }
+      }
+
+      if (!canRemoveRecord) continue;
+
+      removedIds.push(rec.id);
+      if (rec.childKey) removedChildKeys.push(rec.childKey);
+      if (rec.childSessionId) {
+        removedChildSessions.push({
+          host: rec.host,
+          provider: rec.provider,
+          sessionId: rec.childSessionId,
+        });
+      }
+
+      if (!dryRun) {
+        await this.#ensureHostMarker(rec).catch(() => {});
+        this.records.delete(rec.id);
+      }
+    }
+
+    let removedCliConversations = 0;
+    let prunedEmptyWorktreeGroups = 0;
+    if (!dryRun) {
+      if (removedIds.length > 0 || cleanedWorktrees.length > 0) {
+        await this.save();
+      }
+      if (
+        pruneCliConversations &&
+        typeof this.cliConversations?.pruneFinished === "function"
+      ) {
+        const markerSessionSet =
+          isGlobalScope && minAgeMs === 0
+            ? await this.#collectLocalMarkerSessionSet()
+            : null;
+        if (
+          removedChildKeys.length > 0 ||
+          removedChildSessions.length > 0 ||
+          (markerSessionSet && markerSessionSet.size > 0)
+        ) {
+          const pruned = await this.cliConversations.pruneFinished({
+            keys: removedChildKeys,
+            sessions: removedChildSessions,
+            markerSessionSet,
+            removeWorktreePaths: false,
+          });
+          removedCliConversations = pruned?.removed || 0;
+        }
+      }
+      if (cleanupWorktrees && (isGlobalScope || !host || host === LOCAL_HOST)) {
+        prunedEmptyWorktreeGroups = await this.#pruneEmptyLocalWorktreeGroups();
+      }
+      if (
+        removedIds.length > 0 ||
+        cleanedWorktrees.length > 0 ||
+        removedCliConversations > 0
+      ) {
+        this.notifyClients?.();
+      }
+    } else if (
+      pruneCliConversations &&
+      this.cliConversations?.sessions instanceof Map
+    ) {
+      const keySet = new Set(removedChildKeys);
+      const sidSet = new Set(
+        removedChildSessions.map((s) => `${s.host || LOCAL_HOST}|${s.provider}|${s.sessionId}`),
+      );
+      const markerSet =
+        isGlobalScope && minAgeMs === 0
+          ? await this.#collectLocalMarkerSessionSet()
+          : null;
+      for (const [key, session] of this.cliConversations.sessions.entries()) {
+        if (
+          !session ||
+          ["launching", "running", "waiting_permission", "stopping", "finishing"].includes(session.status)
+        ) {
+          continue;
+        }
+        const sidKey =
+          session.provider && session.sessionId
+            ? `${session.host || LOCAL_HOST}|${session.provider}|${session.sessionId}`
+            : "";
+        if (keySet.has(key) || (sidKey && (sidSet.has(sidKey) || markerSet?.has(sidKey)))) {
+          removedCliConversations += 1;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      dryRun: Boolean(dryRun),
+      removedCount: removedIds.length,
+      removedIds,
+      removedCliConversations,
+      cleanedWorktrees,
+      prunedEmptyWorktreeGroups,
+      skippedActive,
+      skippedRecent,
+      skippedInUseWorktrees,
+      skippedDirtyWorktrees,
+      keptWithWorktreeCount: keptWithWorktree.length,
+      remainingCount: dryRun
+        ? Math.max(0, this.records.size - removedIds.length)
+        : this.records.size,
+    };
   }
 }
