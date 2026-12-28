@@ -227,3 +227,35 @@ test("skillsRoutes wires GET /api/skills and POST /api/skills/convert cleanly", 
   assert.equal(payload.slug, "my-rule");
   assert.ok(payload.extraFiles["agents/openai.yaml"]);
 });
+
+test("createSkillsService calls runSshCommand with positional (alias, command, stdin, timeoutMs, maxStdout)", async () => {
+  const calls = [];
+  const svc = createSkillsService({
+    getSnapshot: () => ({ hosts: [{ alias: "gpu-box", reachable: true }] }),
+    hostRuntimeConfig: () => ({ preLaunchCommand: "export HTTP_PROXY=http://127.0.0.1:7890" }),
+    runSshCommand: async (...args) => {
+      calls.push(args);
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          platform: "linux",
+          home: "/home/dev",
+          roots: {},
+          targets: { agents: [], claude: [], codex: [], antigravity: [], geminiLegacy: [] },
+        }),
+        stderr: "",
+      };
+    },
+  });
+  const res = await svc.scanHost("gpu-box");
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 1);
+  const [alias, command, stdin, timeoutMs, maxStdout] = calls[0];
+  assert.equal(alias, "gpu-box");
+  assert.match(command, /^python3 - '/);
+  assert.equal(typeof stdin, "string");
+  assert.equal(stdin, SKILLS_PROBE_PY);
+  assert.equal(typeof timeoutMs, "number");
+  assert.ok(maxStdout >= 2_000_000);
+});

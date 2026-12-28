@@ -176,3 +176,40 @@ test("agentApiRoutes handles GET /api/agent-api and rejects invalid methods clea
   assert.equal(statusCode, 405);
   assert.match(bodyOut.error, /不支持/);
 });
+
+test("createAgentApiService calls runSshCommand with positional args and wraps preLaunchCommand once", async () => {
+  const calls = [];
+  const svc = createAgentApiService({
+    getSnapshot: () => ({ hosts: [{ alias: "gpu-box", reachable: true }] }),
+    hostRuntimeConfig: () => ({ preLaunchCommand: "export HTTP_PROXY=http://127.0.0.1:7890" }),
+    runSshCommand: async (...args) => {
+      calls.push(args);
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          envFileExists: false,
+          providers: { claude: {}, codex: {}, antigravity: {} },
+        }),
+        stderr: "",
+      };
+    },
+  });
+  await svc.readHost("gpu-box");
+  await svc.testProvider({
+    host: "gpu-box",
+    provider: "codex",
+    baseUrl: "https://relay.example.com/v1",
+  });
+  assert.equal(calls.length, 2);
+  for (const [alias, command, stdin, timeoutMs, maxStdout] of calls) {
+    assert.equal(alias, "gpu-box");
+    assert.equal(typeof command, "string");
+    assert.equal(typeof stdin, "string");
+    assert.equal(stdin, AGENT_API_PROBE_PY);
+    assert.equal(typeof timeoutMs, "number");
+    assert.equal(typeof maxStdout, "number");
+  }
+  const preOccurrences = calls[1][1].split("HTTP_PROXY=http://127.0.0.1:7890").length - 1;
+  assert.equal(preOccurrences, 1, "preLaunchCommand should be wrapped once without leaking stdout");
+});

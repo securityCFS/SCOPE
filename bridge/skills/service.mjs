@@ -539,11 +539,14 @@ export function createSkillsService({
         ? String(hostRuntimeConfig?.(host)?.preLaunchCommand || "").trim()
         : "";
       const pyCmd = `python3 - ${shellQuote(b64)}`;
-      const remoteCmd = pre ? `(${pre}) >/dev/null 2>&1 || true; ${pre}; ${pyCmd}` : pyCmd;
-      result = await runSshCommand(host, remoteCmd, {
-        stdin: SKILLS_PROBE_PY,
+      const remoteCmd = pre ? `{\n${pre}\n} >/dev/null 2>&1 || true\n${pyCmd}` : pyCmd;
+      result = await runSshCommand(
+        host,
+        remoteCmd,
+        SKILLS_PROBE_PY,
         timeoutMs,
-      });
+        8_000_000,
+      );
     }
     if (result.code !== 0) {
       const msg = (result.stderr || result.stdout || `退出码 ${result.code}`).trim();
