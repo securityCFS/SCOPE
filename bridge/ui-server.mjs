@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { cp, mkdtemp, rm, stat } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -109,10 +109,74 @@ async function sendWebResponse(response, target) {
   stream.pipe(target);
 }
 
-async function snapshotProductionBuild(clientDir, workerEntry) {
-  const runtimeRoot = await mkdtemp(
-    path.join(os.tmpdir(), "scope-ui-runtime-"),
-  );
+async function resolveAsset(runtimeClientDir, fallbackClientDir, request) {
+  const primary = await assetResponse(runtimeClientDir, request);
+  if (primary.status !== 404 || !fallbackClientDir) return primary;
+  if (path.resolve(runtimeClientDir) === path.resolve(fallbackClientDir)) {
+    return primary;
+  }
+  return assetResponse(fallbackClientDir, request);
+}
+
+export function defaultSnapshotBaseDir() {
+  if (process.env.SCOPE_UI_RUNTIME_DIR) {
+    return path.resolve(process.env.SCOPE_UI_RUNTIME_DIR);
+  }
+  const stateDir = process.env.SCOPE_STATE_DIR
+    ? path.resolve(process.env.SCOPE_STATE_DIR)
+    : path.resolve(process.cwd(), ".scope");
+  return path.join(stateDir, "ui-runtime");
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function pruneStaleRuntimeSnapshots(baseDir) {
+  try {
+    const entries = await readdir(baseDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const match = /^scope-ui-runtime-(\d+)-/.exec(entry.name);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      if (pid === process.pid || isProcessAlive(pid)) continue;
+      await rm(path.join(baseDir, entry.name), { recursive: true, force: true }).catch(() => {});
+    }
+  } catch {
+    // Best-effort cleanup only.
+  }
+}
+
+async function snapshotProductionBuild(
+  clientDir,
+  workerEntry,
+  snapshotBaseDir = defaultSnapshotBaseDir(),
+) {
+  // Store the runtime snapshot under durable SCOPE state (not /tmp) so system
+  // or user /tmp cleanups cannot wipe live static assets (logos, icons, CSS/JS)
+  // out from under a long-running UI server. Fall back to os.tmpdir() only if
+  // the durable state directory is not writable.
+  let baseDir = snapshotBaseDir;
+  let runtimeRoot;
+  try {
+    await mkdir(baseDir, { recursive: true });
+    runtimeRoot = await mkdtemp(
+      path.join(baseDir, `scope-ui-runtime-${process.pid}-`),
+    );
+    void pruneStaleRuntimeSnapshots(baseDir);
+  } catch {
+    baseDir = os.tmpdir();
+    runtimeRoot = await mkdtemp(
+      path.join(baseDir, `scope-ui-runtime-${process.pid}-`),
+    );
+  }
   const runtimeClientDir = path.join(runtimeRoot, "client");
   const runtimeServerDir = path.join(runtimeRoot, "server");
   try {
@@ -136,12 +200,17 @@ export async function startProductionUiServer({
   port = DEFAULT_PORT,
   clientDir = DEFAULT_CLIENT_DIR,
   workerEntry = DEFAULT_WORKER_ENTRY,
+  snapshotBaseDir = defaultSnapshotBaseDir(),
   directoryLister = listRemoteDirectories,
 } = {}) {
   // A vinext build replaces hashed assets in dist in place. Keep the worker and
   // client assets from one build in a private runtime snapshot so a background
   // build cannot leave the running server's HTML pointing at deleted files.
-  const runtime = await snapshotProductionBuild(clientDir, workerEntry);
+  const runtime = await snapshotProductionBuild(
+    clientDir,
+    workerEntry,
+    snapshotBaseDir,
+  );
   const workerUrl = pathToFileURL(runtime.workerEntry);
   workerUrl.searchParams.set("scope-ui", `${process.pid}-${Date.now()}`);
   let worker;
@@ -196,7 +265,11 @@ export async function startProductionUiServer({
         }
         return;
       }
-      const directAsset = await assetResponse(runtime.clientDir, incoming);
+      const directAsset = await resolveAsset(
+        runtime.clientDir,
+        clientDir,
+        incoming,
+      );
       if (directAsset.status !== 404) {
         await sendWebResponse(directAsset, response);
         return;
@@ -206,7 +279,7 @@ export async function startProductionUiServer({
         {
           ASSETS: {
             fetch: (assetRequest) =>
-              assetResponse(runtime.clientDir, assetRequest),
+              resolveAsset(runtime.clientDir, clientDir, assetRequest),
           },
         },
         {
