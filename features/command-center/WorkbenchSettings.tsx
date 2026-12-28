@@ -9,6 +9,8 @@ import {
   Save,
   Server,
   Sliders,
+  Sparkles,
+  Webhook,
 } from "lucide-react";
 import type { Host } from "@/features/workspace/types";
 import type { WorkbenchConfig, WorkbenchState } from "./types";
@@ -17,6 +19,8 @@ import { PluginSettings } from "@/features/plugins/PluginSettings";
 import { GeneralSettingsTab } from "@/features/settings/GeneralSettingsTab";
 import { HostsDeployTab } from "@/features/settings/HostsDeployTab";
 import { AgentsAccountsTab } from "@/features/settings/AgentsAccountsTab";
+import { SkillsSettingsTab } from "@/features/settings/SkillsSettingsTab";
+import { ApiConfigSettingsTab } from "@/features/settings/ApiConfigSettingsTab";
 import { EmailSettingsTab } from "@/features/settings/EmailSettingsTab";
 import "@/features/settings/settings-hub.css";
 import { useLocale, type SettingsTab } from "@/lib/i18n";
@@ -74,6 +78,8 @@ export function WorkbenchSettings({
     { id: "general", label: tr("常规与总调度", "General & Coordinator"), icon: Sliders },
     { id: "hosts", label: tr("远程主机与部署", "Hosts & Remote Deploy"), icon: Server },
     { id: "agents", label: tr("Agent 与账号", "Agents & Accounts"), icon: Bot },
+    { id: "skills", label: tr("Skills 管理", "Skills Manager"), icon: Sparkles },
+    { id: "api", label: tr("API 配置", "API Config"), icon: Webhook },
     { id: "email", label: tr("邮件与通知", "Email & Notifications"), icon: Mail },
     { id: "plugins", label: tr("插件扩展", "Plugins"), icon: Plug },
   ];
@@ -171,6 +177,10 @@ export function WorkbenchSettings({
         </form>
       ) : activeTab === "hosts" ? (
         <HostsDeployTab hosts={hosts} />
+      ) : activeTab === "skills" ? (
+        <SkillsSettingsTab hosts={hosts} />
+      ) : activeTab === "api" ? (
+        <ApiConfigSettingsTab hosts={hosts} />
       ) : activeTab === "email" ? (
         <EmailSettingsTab />
       ) : (

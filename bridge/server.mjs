@@ -55,6 +55,10 @@ import {
 import { subagentRoutes } from "./subagents/routes.mjs";
 import { PeerCoordinationService } from "./peer-coordination/service.mjs";
 import { peerCoordinationRoutes } from "./peer-coordination/routes.mjs";
+import { createSkillsService } from "./skills/service.mjs";
+import { skillsRoutes } from "./skills/routes.mjs";
+import { createAgentApiService } from "./agent-api/service.mjs";
+import { agentApiRoutes } from "./agent-api/routes.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -390,6 +394,17 @@ function hostRuntimeConfig(host, override = null) {
     defaultHostRuntimeConfig(host),
   );
   return normalizeHostRuntimeConfig(override, stored);
+}
+
+const AGENT_API_ENV_BOOTSTRAP =
+  'if [ -f "$HOME/.config/scope/agent-api.env" ]; then set -a; . "$HOME/.config/scope/agent-api.env"; set +a; fi';
+
+function withAgentApiEnv(preLaunchCommand, host) {
+  const base = String(preLaunchCommand || "").trim();
+  if (host === LOCAL_HOST && process.platform === "win32") {
+    return base;
+  }
+  return base ? `${base}\n${AGENT_API_ENV_BOOTSTRAP}` : AGENT_API_ENV_BOOTSTRAP;
 }
 
 function sessionYolo(rollout, fallback = true) {
@@ -905,9 +920,15 @@ function spawnRemoteAppServer(
     useActiveProfile: connectionKey === "active",
     isolatedProfile: profileFromConnection(connectionKey) || "",
   });
-  const bootstrapCommand = runtime.preLaunchCommand
-    ? wrapBootstrapAppServer(appServerCommand, runtime.preLaunchCommand)
-    : appServerCommand;
+  const apiEnvSnippet =
+    'if [ -f "$HOME/.config/scope/agent-api.env" ]; then set -a; . "$HOME/.config/scope/agent-api.env"; set +a; fi';
+  const effectiveAppServerPreLaunch = runtime.preLaunchCommand
+    ? `${runtime.preLaunchCommand}\n${apiEnvSnippet}`
+    : apiEnvSnippet;
+  const bootstrapCommand =
+    typeof wrapBootstrapAppServer === "function"
+      ? wrapBootstrapAppServer(appServerCommand, effectiveAppServerPreLaunch)
+      : appServerCommand;
   const command = guardPersistentCodexHome(bootstrapCommand, persistentCodexHomes[alias]);
   const child = spawn(
     (typeof process !== "undefined" && process.platform === "win32" ? "ssh.exe" : "ssh"),
@@ -3191,9 +3212,10 @@ const workbench = new WorkbenchService({
 function effectiveProviderSettings(provider, host) {
   const base = workbench.state().config.providers[provider] || {};
   const hostSetup = host ? hostRuntimeConfig(host)?.preLaunchCommand?.trim() || "" : "";
+  const preLaunch = base.preLaunchCommand?.trim() || hostSetup;
   return {
     ...base,
-    preLaunchCommand: base.preLaunchCommand?.trim() || hostSetup,
+    preLaunchCommand: host ? withAgentApiEnv(preLaunch, host) : preLaunch,
   };
 }
 function effectiveMaintenanceSettings(provider, host) {
@@ -3569,6 +3591,24 @@ const handlePeerCoordination = peerCoordinationRoutes(peerCoordinationService, {
   trustedOrigins: TRUSTED_BROWSER_ORIGINS,
   verifyToken: (token) => subagentService.verifyToken(token),
 });
+const skillsService = createSkillsService({
+  getSnapshot: () => snapshot,
+  runSshCommand,
+  hostRuntimeConfig,
+});
+const handleSkills = skillsRoutes(skillsService, {
+  readJsonBody,
+  jsonResponse,
+});
+const agentApiService = createAgentApiService({
+  getSnapshot: () => snapshot,
+  runSshCommand,
+  hostRuntimeConfig,
+});
+const handleAgentApi = agentApiRoutes(agentApiService, {
+  readJsonBody,
+  jsonResponse,
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -3704,6 +3744,8 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handleTaskHandoff(request, response, url)) return;
   if (await handleSubagents(request, response, url)) return;
   if (await handlePeerCoordination(request, response, url)) return;
+  if (await handleSkills(request, response, url)) return;
+  if (await handleAgentApi(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;

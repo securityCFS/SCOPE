@@ -2,7 +2,7 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 
 export type Locale = "zh-CN" | "en";
-export type SettingsTab = "general" | "hosts" | "agents" | "email" | "plugins";
+export type SettingsTab = "general" | "hosts" | "agents" | "skills" | "api" | "email" | "plugins";
 
 const STORAGE_KEY = "scope:locale";
 const LOCALE_EVENT = "scope:locale-change";

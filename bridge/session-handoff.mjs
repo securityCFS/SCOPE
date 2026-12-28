@@ -28,6 +28,7 @@ home = Path.home()
 skill_targets = [
     home / ".claude/skills/scope-session-handoff/SKILL.md",
     home / ".codex/skills/scope-session-handoff/SKILL.md",
+    home / ".gemini/config/skills/scope-session-handoff/SKILL.md",
     home / ".gemini/skills/scope-session-handoff/SKILL.md",
     home / ".agents/skills/scope-session-handoff/SKILL.md",
 ]
