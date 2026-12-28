@@ -360,6 +360,14 @@ test("native controls support steer vs queue, queue promotion/cancel, and fast d
   assert.equal(live.queue.length, 1);
   assert.equal(live.queue[0].id, queueId);
 
+  const defaultSteerRes = await client.control({
+    key: conv.key,
+    action: "message",
+    prompt: "default direct steer",
+  });
+  assert.equal(defaultSteerRes.status, "steering");
+  assert.equal(controls.at(-1).mode, "steer");
+
   const qRes = await client.control({
     key: conv.key,
     action: "message",

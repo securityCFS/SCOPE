@@ -129,29 +129,43 @@ export function DeliveryModeToggle({
     >
       <button
         type="button"
-        className={mode === "queue" ? "is-active" : undefined}
-        aria-pressed={mode === "queue"}
-        disabled={disabled}
-        title={tr(
-          "当前轮完成后按序发送（Enter）",
-          "Queue after current turn finishes (Enter)",
-        )}
-        onClick={() => onChange("queue")}
-      >
-        {tr("排队", "Queue")}
-      </button>
-      <button
-        type="button"
         className={mode === "steer" ? "is-active is-steer" : undefined}
         aria-pressed={mode === "steer"}
         disabled={disabled}
-        title={tr(
-          "立即中断/引导当前轮（Ctrl+Enter / Alt+M）",
-          "Steer active turn immediately (Ctrl+Enter / Alt+M)",
-        )}
+        title={
+          mode === "steer"
+            ? tr(
+                "直接实时引导（当前默认，Enter 发送 / Alt+M 切换）",
+                "Steer active turn directly (Enter / Alt+M to toggle)",
+              )
+            : tr(
+                "立即中断/引导当前轮（Ctrl+Enter / Alt+M）",
+                "Steer active turn immediately (Ctrl+Enter / Alt+M)",
+              )
+        }
         onClick={() => onChange("steer")}
       >
         {tr("引导", "Steer")}
+      </button>
+      <button
+        type="button"
+        className={mode === "queue" ? "is-active" : undefined}
+        aria-pressed={mode === "queue"}
+        disabled={disabled}
+        title={
+          mode === "queue"
+            ? tr(
+                "当前轮完成后按序发送（Enter）",
+                "Queue after current turn finishes (Enter)",
+              )
+            : tr(
+                "切换为排队模式：等待当前轮完成后按序发送（Alt+M）",
+                "Switch to queue mode: send after current turn finishes (Alt+M)",
+              )
+        }
+        onClick={() => onChange("queue")}
+      >
+        {tr("排队", "Queue")}
       </button>
     </div>
   );

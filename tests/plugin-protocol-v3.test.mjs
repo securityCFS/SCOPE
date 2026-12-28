@@ -569,15 +569,23 @@ test("createBridgePluginServices supports sessions:send (Claude/Codex turn/steer
   const codexRead = await services.readSession({ host: "gpu-a", provider: "codex", sessionId: "codex-1" });
   assert.equal(codexRead.lastAssistantText, "loss=0.12");
 
-  // 2. sendSession to active interactive Claude session uses control(steer/queue)
-  const resSteer = await services.sendSession({
+  // 2. sendSession to active interactive Claude session defaults to steer on auto, and honors explicit queue
+  const resAuto = await services.sendSession({
     key: "cli:active-claude",
     prompt: "补充：需要同时兼容 Windows 和 macOS",
-    deliveryMode: "steer",
   });
-  assert.equal(resSteer.deliveryMode, "steer");
+  assert.equal(resAuto.deliveryMode, "steer");
   assert.equal(controlCalls.length, 1);
   assert.equal(controlCalls[0].mode, "steer");
+
+  const resQueue = await services.sendSession({
+    key: "cli:active-claude",
+    prompt: "排在后面处理",
+    deliveryMode: "queue",
+  });
+  assert.equal(resQueue.deliveryMode, "queue");
+  assert.equal(controlCalls.length, 2);
+  assert.equal(controlCalls[1].mode, "queue");
 
   // 3. sendSession to idle Claude session resumes via cliConversations.send
   const resResume = await services.sendSession({

@@ -754,7 +754,7 @@ export class PeerCoordinationService {
     };
   }
 
-  async #detectImplicitReply(cand, baseline, startedAtMs) {
+  async #detectImplicitReply(cand, baseline, startedAtMs, inquiryId = "") {
     if (cand.provider === "claude" || cand.provider === "antigravity") {
       const cliSession =
         this.cliConversations?.sessions?.get?.(cand.key) ||
@@ -788,23 +788,29 @@ export class PeerCoordinationService {
           return String(postEv.text).trim();
         }
       }
-      // Case B: Queued/steered follow-up inside an already running turn
+      // Case B: Steered/queued follow-up inside an already running turn.
+      // Only match assistant events appearing strictly AFTER the inquiry user event so a
+      // pre-steer interrupted chunk is never misread as the answer.
       if (lastTurn.id === baseline.lastTurnId) {
         const events = lastTurn.events || [];
-        const postAsst = events.filter(
-          (e) =>
-            e?.kind === "assistant" &&
-            String(e.text || "").trim() &&
-            (Number(e.at) || 0) >= startedAtMs - 1_000,
-        );
-        if (postAsst.length > 0 && events.filter((e) => e?.kind === "assistant").length > baseline.asstEventCount) {
-          // Wait until either turn finishes or a user inquiry event preceded this assistant reply
-          const sawInquiryUser = events.some(
-            (e) =>
-              e?.kind === "user" &&
-              (Number(e.at) || 0) >= startedAtMs - 2_000,
-          );
-          if (sawInquiryUser) {
+        let inquiryUserIdx = -1;
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          const ev = events[i];
+          if (ev?.kind !== "user") continue;
+          const evText = String(ev.text || "");
+          if (
+            (inquiryId && evText.includes(`inquiryId=${inquiryId}`)) ||
+            (Number(ev.at) || 0) >= startedAtMs - 2_000
+          ) {
+            inquiryUserIdx = i;
+            break;
+          }
+        }
+        if (inquiryUserIdx >= 0) {
+          const postAsst = events
+            .slice(inquiryUserIdx + 1)
+            .filter((e) => e?.kind === "assistant" && String(e.text || "").trim());
+          if (postAsst.length > 0) {
             return String(postAsst.at(-1).text).trim();
           }
         }
@@ -1106,7 +1112,12 @@ export class PeerCoordinationService {
         for (const { cand, tRec } of stillWaiting) {
           const baseline = baselines.get(cand.peerId);
           if (!baseline) continue;
-          const implicit = await this.#detectImplicitReply(cand, baseline, createdAtMs);
+          const implicit = await this.#detectImplicitReply(
+            cand,
+            baseline,
+            createdAtMs,
+            inquiryId,
+          );
           if (implicit) {
             tRec.status = "answered";
             tRec.answer = clip(implicit, 6_000);

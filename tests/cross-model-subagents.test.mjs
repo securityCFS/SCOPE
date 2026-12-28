@@ -170,9 +170,11 @@ test("CrossModelSubagentService manages spawn, wait, steer, workflow, depth & co
   assert.ok(wf.steps.some((s) => s.kind === "prompt"));
   assert.ok(wf.steps.some((s) => s.kind === "tool" && s.toolName === "Read"));
 
-  // Steer message forwards cleanly
-  await service.send(child1.id, { message: "Focus on token expiry", mode: "steer" });
+  // Default send mode steers directly without queuing; explicit queue still works
+  await service.send(child1.id, { message: "Focus on token expiry" });
   assert.equal(sent.at(-1).deliveryMode, "steer");
+  await service.send(child1.id, { message: "Optional follow-up", mode: "queue" });
+  assert.equal(sent.at(-1).deliveryMode, "queue");
 
   // Complete child1 and cancel child2, then wait resolves with concise summary
   const c1 = cliSessions.get(child1.childKey);

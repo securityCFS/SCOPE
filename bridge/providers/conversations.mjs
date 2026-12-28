@@ -469,7 +469,7 @@ export class CliConversations {
     }
     const runControl = async () => {
     if (body.action === "message") {
-      const mode = body.mode === undefined ? "queue" : String(body.mode);
+      const mode = body.mode === undefined ? "steer" : String(body.mode);
       if (!["queue", "steer"].includes(mode)) throw new Error("不支持的消息发送模式");
       const rawPrompt = String(body.prompt || "").trim();
       const hasRawAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;

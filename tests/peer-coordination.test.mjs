@@ -28,7 +28,7 @@ test("normalizePeerCoordPolicy validates strict inputs and clamps permissive inp
   assert.equal(defaults.sameCwd.recentActiveMinutes, 120);
   assert.equal(defaults.crossCwdRunning.mode, "ask");
   assert.equal(defaults.crossHostRunning.mode, "ask");
-  assert.equal(defaults.defaultDelivery, "queue");
+  assert.equal(defaults.defaultDelivery, "steer");
   assert.equal(defaults.maxBroadcastTargets, 5);
   assert.equal(defaults.maxHops, 2);
 
@@ -47,7 +47,7 @@ test("normalizePeerCoordPolicy validates strict inputs and clamps permissive inp
   assert.equal(clamped.sameCwd.recentActiveMinutes, 1440);
   assert.equal(clamped.crossCwdRunning.mode, "peek");
   assert.equal(clamped.crossHostRunning.mode, "off");
-  assert.equal(clamped.defaultDelivery, "queue");
+  assert.equal(clamped.defaultDelivery, "steer");
   assert.equal(clamped.maxBroadcastTargets, 12);
   assert.equal(clamped.maxHops, 1);
 
@@ -578,8 +578,36 @@ test("PeerCoordinationService supports tiered discovery, zero-disturbance peek, 
     waitSec: 10,
   });
   assert.equal(askLive.results[0].status, "answered");
+  assert.equal(askLive.results[0].deliveryMode, "steer");
   assert.equal(askLive.results[0].repliedVia, "peer_reply");
   assert.equal(askLive.results[0].answer, "No, I am only tuning CUDA kernels.");
+
+  // Verify steered implicit reply ignores pre-steer interrupted assistant chunks and matches only post-inquiry assistant events
+  const claudeTarget = listed.peers.find((p) => p.sessionId === "claude-other-dir");
+  const claudeSession = cliSessions.get("cli:cross-cwd-claude");
+  service.sendSession = async (opts) => {
+    assert.equal(opts.deliveryMode, "steer");
+    const t0 = Date.now();
+    // Pre-steer interrupted assistant chunk emitted right before the inquiry user event arrives
+    claudeSession.turns[0].events.push({ kind: "assistant", text: "stale interrupted pre-steer text", at: t0 + 10 });
+    setTimeout(() => {
+      claudeSession.turns[0].events.push({ kind: "user", text: opts.prompt, at: t0 + 30 });
+    }, 25);
+    setTimeout(() => {
+      claudeSession.turns[0].events.push({ kind: "assistant", text: "Steered reply from Claude!", at: t0 + 60 });
+    }, 55);
+    return { ok: true, deliveryMode: "steer" };
+  };
+  const askSteerImplicit = await service.askPeers({
+    caller,
+    peerIds: [claudeTarget.peerId],
+    question: "Quick check via steer",
+    waitSec: 5,
+  });
+  assert.equal(askSteerImplicit.results[0].status, "answered");
+  assert.equal(askSteerImplicit.results[0].deliveryMode, "steer");
+  assert.equal(askSteerImplicit.results[0].answer, "Steered reply from Claude!");
+  service.sendSession = origSend;
 
   // Exceeding maxHops fails closed with 409
   await assert.rejects(
@@ -599,7 +627,7 @@ test("PeerCoordinationService supports tiered discovery, zero-disturbance peek, 
     sameCwd: { mode: "peek", allowWake: false, recentActiveMinutes: 60 },
     crossCwdRunning: { mode: "off" },
     crossHostRunning: { mode: "peek" },
-    defaultDelivery: "steer",
+    defaultDelivery: "queue",
     maxBroadcastTargets: 3,
     maxHops: 1,
   });
@@ -620,7 +648,7 @@ test("PeerCoordinationService supports tiered discovery, zero-disturbance peek, 
   assert.equal(p.sameCwd.recentActiveMinutes, 60);
   assert.equal(p.crossCwdRunning.mode, "off");
   assert.equal(p.crossHostRunning.mode, "peek");
-  assert.equal(p.defaultDelivery, "steer");
+  assert.equal(p.defaultDelivery, "queue");
   assert.equal(p.maxBroadcastTargets, 3);
   assert.equal(p.maxHops, 1);
 
@@ -676,7 +704,7 @@ test("peerCoordinationRoutes auth & MCP peer_list / peer_peek / peer_ask / peer_
           answer: "Yes, I am handling /api/auth.",
         });
       }, 20);
-      return { ok: true, deliveryMode: "queue" };
+      return { ok: true, deliveryMode: opts.deliveryMode === "queue" ? "queue" : "steer" };
     },
   }).load();
 

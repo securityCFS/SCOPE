@@ -231,19 +231,19 @@ export function PeerCoordinationCard() {
   }> = useMemo(
     () => [
       {
-        value: "queue",
-        label: tr("排队投递（推荐）", "Queue after turn (recommended)"),
+        value: "steer",
+        label: tr("实时引导插入（推荐）", "Live steer mid-turn (recommended)"),
         description: tr(
-          "等待目标当前轮次结束后答复，不打断正在执行的操作",
-          "Wait until the peer finishes its current turn before answering",
+          "直接走 Steer 模式即时投递给 Claude / Antigravity / Codex，无需排队等待本轮结束",
+          "Deliver directly via live steer without waiting in queue",
         ),
       },
       {
-        value: "steer",
-        label: tr("实时引导插入", "Live steer mid-turn"),
+        value: "queue",
+        label: tr("排队投递", "Queue after turn"),
         description: tr(
-          "在支持的 Agent 上实时插入协调询问",
-          "Inject inquiry mid-turn when the peer runtime supports steering",
+          "等待目标当前轮次结束后答复，不打断正在执行的操作",
+          "Wait until the peer finishes its current turn before answering",
         ),
       },
     ],

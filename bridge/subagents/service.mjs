@@ -1657,12 +1657,12 @@ export class CrossModelSubagentService {
     }
   }
 
-  async send(subagentId, { message = "", mode = "queue" } = {}) {
+  async send(subagentId, { message = "", mode = "steer" } = {}) {
     const rec = this.records.get(subagentId);
     if (!rec) throw Object.assign(new Error(`未找到子代理：${subagentId}`), { statusCode: 404 });
     const text = String(message || "").trim();
     if (!text) throw new Error("消息内容不能为空");
-    const deliveryMode = mode === "steer" ? "steer" : "queue";
+    const deliveryMode = mode === "queue" ? "queue" : "steer";
     const res = await this.sendSession({
       key: rec.childKey || (rec.childSessionId ? catalogKey(rec.host, rec.provider, rec.childSessionId) : ""),
       host: rec.host,

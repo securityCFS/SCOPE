@@ -173,9 +173,9 @@ export const MCP_TOOLS = [
         message: { type: "string", description: "Follow-up prompt or steering feedback." },
         mode: {
           type: "string",
-          enum: ["queue", "steer"],
-          default: "queue",
-          description: "'queue' waits for current turn end; 'steer' interrupts/redirects mid-turn when supported.",
+          enum: ["steer", "queue"],
+          default: "steer",
+          description: "'steer' (default) injects/redirects mid-turn directly without queuing; 'queue' waits for current turn end.",
         },
       },
     },
@@ -340,8 +340,8 @@ export const MCP_TOOLS = [
         },
         delivery: {
           type: "string",
-          enum: ["queue", "steer"],
-          description: "Delivery mode for currently running peers: 'queue' (wait for turn end, least disruptive) or 'steer' (inject mid-turn when supported). Defaults to Settings page preference.",
+          enum: ["steer", "queue"],
+          description: "Delivery mode for currently running peers: 'steer' (default, inject mid-turn directly without queuing) or 'queue' (wait for turn end). Defaults to Settings page preference ('steer').",
         },
         waitSec: {
           type: "integer",
@@ -519,7 +519,7 @@ export function createMcpHandler({
       if (!id) throw new Error("subagentId is required");
       return bridgeApi("POST", `/api/subagents/${id}/message`, {
         message: args.message,
-        mode: args.mode || "queue",
+        mode: args.mode || "steer",
       });
     }
     if (name === "subagent_approve") {

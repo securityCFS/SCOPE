@@ -583,7 +583,7 @@ export function NativeConversation({
   const [optimisticControls, setOptimisticControls] = useState<OptimisticControl[]>([]);
   const optimisticControlsRef = useRef<OptimisticControl[]>([]);
   const triggerPollRef = useRef<((delayMs?: number) => void) | null>(null);
-  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("queue");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("steer");
   const [readError, setReadError] = useState("");
   const [controlBusy, setControlBusy] = useState(false);
   const [model, setModel] = useState(entry.model || "");

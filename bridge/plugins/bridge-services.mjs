@@ -332,7 +332,7 @@ export function createBridgePluginServices({
           cliSession.job?.supportsControl !== false &&
           typeof cliConversations?.control === "function"
         ) {
-          const mode = deliveryMode === "steer" ? "steer" : "queue";
+          const mode = deliveryMode === "queue" ? "queue" : "steer";
           await cliConversations.control({
             key: cliSession.key,
             action: "message",
