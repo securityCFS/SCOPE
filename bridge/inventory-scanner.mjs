@@ -1,4 +1,5 @@
 import path from "node:path";
+import { buildRemoteProbe } from "./probes/remote-probe.mjs";
 import { parseOptionalPercent } from "./local/system-metrics.mjs";
 
 export function parseSshAliases(source) {
@@ -50,8 +51,6 @@ export async function mapLimit(items, limit, worker) {
 }
 
 export function createInventoryScanner({
-  REMOTE_PROBE,
-  shellQuote,
   guardPersistentCodexHome,
   persistentCodexHomes,
   SSH_TIMEOUT_MS,
@@ -62,9 +61,8 @@ export function createInventoryScanner({
   preserveHostSessions,
 }) {
   const previousCpuTicks = new Map();
-  // Keep plain function declarations in order: inventory-transport tests extract this slice for vm execution.
-  function sessionFingerprintPayload(previous) {
-    const fingerprints = {};
+  function inventoryProbe(previous) {
+    const fingerprints = Object.create(null);
     for (const session of previous?.sessions || []) {
       if (
         typeof session?.path !== "string" ||
@@ -75,13 +73,7 @@ export function createInventoryScanner({
       }
       fingerprints[session.path] = [session.mtimeMs, session.sizeBytes];
     }
-    return Buffer.from(JSON.stringify(fingerprints), "utf8").toString("base64url");
-  }
-
-  function inventoryProbe(previous) {
-    const fingerprints = sessionFingerprintPayload(previous);
-    if (!fingerprints) return REMOTE_PROBE;
-    return `export SCOPE_SESSION_FINGERPRINTS_B64=${shellQuote(fingerprints)}\n${REMOTE_PROBE}`;
+    return buildRemoteProbe(fingerprints);
   }
 
   function runSsh(alias, previous) {

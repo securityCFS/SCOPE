@@ -11,7 +11,8 @@ test("remote inventory reuses unchanged rollout summaries and bounds changed rea
   const probe = remoteProbe(source);
 
   assert.match(probe, /all_paths\[:10\]/);
-  assert.match(probe, /SCOPE_SESSION_FINGERPRINTS_B64/);
+  assert.match(probe, /encoded_fingerprints = "/);
+  assert.match(probe, /zlib\.decompress/);
   assert.match(probe, /SESSION_REF\\t/);
   assert.match(probe, /"sizeBytes": size_bytes/);
   assert.match(probe, /def bounded_session_lines/);
@@ -19,7 +20,7 @@ test("remote inventory reuses unchanged rollout summaries and bounds changed rea
   assert.match(probe, /handle\.seek\(max\(0, size - tail_bytes\)\)/);
   assert.doesNotMatch(probe, /for raw in handle/);
 
-  assert.match(source, /function sessionFingerprintPayload/);
+  assert.match(source, /buildRemoteProbe\(fingerprints\)/);
   assert.match(source, /inventoryProbe\(previous\)/);
   assert.match(source, /previousSessions\.get\(decodeBase64Url\(fields\[1\]\)\)/);
 });

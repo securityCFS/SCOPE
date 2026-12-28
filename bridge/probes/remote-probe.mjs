@@ -1,5 +1,15 @@
+import { deflateSync } from "node:zlib";
+
 /** Remote probe, kept independent of HTTP and local mutable state. */
-export const REMOTE_PROBE = String.raw`
+export function buildRemoteProbe(fingerprints = {}) {
+  // Keep the compressed cache in the quoted Python heredoc on SSH stdin.
+  // Exporting it as an env var exceeds Linux's 128 KiB MAX_ARG_STRLEN limit
+  // and fails even simple commands like `hostname` with E2BIG, while zlib
+  // keeps 1,000+ session caches compact over high-latency SSH tunnels.
+  const encoded = deflateSync(
+    Buffer.from(JSON.stringify(fingerprints), "utf8"),
+  ).toString("base64");
+  return String.raw`
 set +e
 cpu_t0=$(head -n 1 /proc/stat 2>/dev/null || true)
 export SCOPE_CPU_T0="$cpu_t0"
@@ -38,12 +48,12 @@ import os
 import re
 import subprocess
 import time
+import zlib
 
 try:
-    encoded_fingerprints = os.environ.get("SCOPE_SESSION_FINGERPRINTS_B64", "")
-    encoded_fingerprints += "=" * (-len(encoded_fingerprints) % 4)
+    encoded_fingerprints = "${encoded}"
     cached_fingerprints = json.loads(
-        base64.urlsafe_b64decode(encoded_fingerprints).decode("utf-8")
+        zlib.decompress(base64.b64decode(encoded_fingerprints)).decode("utf-8")
     ) if encoded_fingerprints else {}
     if not isinstance(cached_fingerprints, dict):
         cached_fingerprints = {}
@@ -759,3 +769,6 @@ except Exception:
     pass
 PY
 `;
+}
+
+export const REMOTE_PROBE = buildRemoteProbe();

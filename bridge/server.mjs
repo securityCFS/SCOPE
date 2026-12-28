@@ -62,7 +62,7 @@ import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
 import { PortForwardManager } from "./port-forwards/manager.mjs";
 import { portForwardRoutes } from "./port-forwards/routes.mjs";
-import { PROFILE_LIST_PROBE, PROFILE_WRITE_PROBE, PROFILE_CANCEL_PROBE, PROFILE_DELETE_PROBE, REMOTE_PROBE, DIALOGUE_PROBE, RAW_CONTEXT_PROBE, TAKEOVER_PROBE, APP_SERVER_WRITER_PROBE, NEW_SESSION_PREFLIGHT } from './probes/index.mjs';
+import { PROFILE_LIST_PROBE, PROFILE_WRITE_PROBE, PROFILE_CANCEL_PROBE, PROFILE_DELETE_PROBE, DIALOGUE_PROBE, RAW_CONTEXT_PROBE, TAKEOVER_PROBE, APP_SERVER_WRITER_PROBE, NEW_SESSION_PREFLIGHT } from './probes/index.mjs';
 import { REMOTE_DIRECTORY_PROBE } from "./workbench/directory-probe.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -488,8 +488,6 @@ const {
   ATTACHMENT_UPLOAD_TIMEOUT_MS,
 });
 const { runSsh, parseHost } = createInventoryScanner({
-  REMOTE_PROBE,
-  shellQuote,
   guardPersistentCodexHome,
   persistentCodexHomes,
   SSH_TIMEOUT_MS,

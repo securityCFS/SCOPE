@@ -2,7 +2,7 @@ export { PROFILE_LIST_PROBE } from './profile-list-probe.mjs';
 export { PROFILE_WRITE_PROBE } from './profile-write-probe.mjs';
 export { PROFILE_CANCEL_PROBE } from './profile-cancel-probe.mjs';
 export { PROFILE_DELETE_PROBE } from './profile-delete-probe.mjs';
-export { REMOTE_PROBE } from './remote-probe.mjs';
+export { REMOTE_PROBE, buildRemoteProbe } from './remote-probe.mjs';
 export { DIALOGUE_PROBE } from './dialogue-probe.mjs';
 export { RAW_CONTEXT_PROBE } from './raw-context-probe.mjs';
 export { HISTORY_PROBE } from './history-probe.mjs';
