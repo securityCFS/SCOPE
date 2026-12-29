@@ -750,4 +750,27 @@ test("Windows peer:@local paths, CF-Access headers, and full 3-CLI catalog/conve
   });
   assert.equal(ctrl.status, 200);
   assert.equal(ctrl.body.status, "steering");
+
+  // /api/session/close rewrites confirmation prefix from peer:pc/@local to @local
+  const preparedClose = preparePeerRequest(
+    {
+      id: "pc",
+      baseUrl,
+      visibleHosts: ["@local"],
+      allowedHosts: ["@local"],
+      allowedCwdPrefixes: ["D:/codespace/"],
+      denylist: [],
+      allowIps: [],
+      sameOwner: true,
+    },
+    "/api/session/close",
+    {
+      host: "peer:pc/@local",
+      sessionId: "codex-pc-1",
+      confirmation: "peer:pc/@local:codex-pc-1",
+    },
+    { identifiers: ["yifya"] },
+  );
+  assert.equal(preparedClose.body.host, "@local");
+  assert.equal(preparedClose.body.confirmation, "@local:codex-pc-1");
 });

@@ -260,6 +260,13 @@ export function preparePeerRequest(peer, route, body, { identifiers } = {}) {
     }
   }
   const outbound = { ...body, host: target.alias };
+  if (
+    route === "/api/session/close" &&
+    typeof body?.sessionId === "string" &&
+    body?.confirmation === `${body.host}:${body.sessionId}`
+  ) {
+    outbound.confirmation = `${target.alias}:${body.sessionId}`;
+  }
   assertOutboundSafe(outbound, {
     denylist: peer.denylist,
     allowIps: peer.allowIps,
@@ -527,7 +534,11 @@ export function createPeerFederation({
           store.readCookie(peer.id),
           readPeerHeaders(peer.id),
         ]);
+        const visibleList = Array.isArray(peer.visibleHosts) ? peer.visibleHosts : [];
+        const visibleSet = visibleList.length ? new Set(visibleList) : null;
+        const hostsQuery = visibleList.length ? { hosts: visibleList.join(",") } : undefined;
         const snapRes = await client.request(peer, cookie, "GET", "/api/snapshot", {
+          query: hostsQuery,
           headers,
         });
         if (snapRes.status !== 200 || !Array.isArray(snapRes.payload?.hosts)) {
@@ -538,23 +549,38 @@ export function createPeerFederation({
         if (snapRes.payload?.generatedAt !== undefined) {
           const [catRes, cliRes] = await Promise.all([
             client
-              .request(peer, cookie, "GET", "/api/session-catalog", { headers })
+              .request(peer, cookie, "GET", "/api/session-catalog", {
+                query: hostsQuery,
+                headers,
+              })
               .catch(() => null),
             client
-              .request(peer, cookie, "GET", "/api/cli-conversations", { headers })
+              .request(peer, cookie, "GET", "/api/cli-conversations", {
+                query: hostsQuery,
+                headers,
+              })
               .catch(() => null),
           ]);
           if (catRes?.status === 200 && Array.isArray(catRes.payload?.entries)) {
-            entry.catalogEntries = catRes.payload.entries;
-            entry.catalogScans = Array.isArray(catRes.payload.scans)
+            entry.catalogEntries = visibleSet
+              ? catRes.payload.entries.filter((item) => visibleSet.has(item?.host))
+              : catRes.payload.entries;
+            const rawScans = Array.isArray(catRes.payload.scans)
               ? catRes.payload.scans
               : [];
+            entry.catalogScans = visibleSet
+              ? rawScans.filter((item) => visibleSet.has(item?.host))
+              : rawScans;
           }
           if (cliRes?.status === 200 && Array.isArray(cliRes.payload?.entries)) {
-            entry.cliEntries = cliRes.payload.entries;
+            entry.cliEntries = visibleSet
+              ? cliRes.payload.entries.filter((item) => visibleSet.has(item?.host))
+              : cliRes.payload.entries;
           }
         }
-        entry.hosts = snapRes.payload.hosts;
+        entry.hosts = visibleSet
+          ? snapRes.payload.hosts.filter((item) => visibleSet.has(item?.alias))
+          : snapRes.payload.hosts;
         entry.error = null;
         entry.authRequired = false;
         entry.fetchedAt = now();
