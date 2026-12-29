@@ -9,14 +9,37 @@ export function dialogueRoutes(context) {
       RAW_CONTEXT_PROBE,
       cleanSshError,
       findAgent,
+      getManagementState,
       getSnapshot,
       historicalSessions,
       jsonResponse,
       readJsonBody,
+      resolveCatalogCodex,
       runSshCommand,
       sessionKey,
       shellQuote,
     } = context();
+
+    function resolveDialogueAgent(host, sessionId) {
+      const key = sessionKey(host, sessionId);
+      const closedRecord =
+        getManagementState?.()?.sessions?.[key]?.closedSession || null;
+      return (
+        findAgent(host, sessionId) ||
+        historicalSessions?.get?.(key) ||
+        resolveCatalogCodex?.(host, sessionId) ||
+        (closedRecord?.path && {
+          host: closedRecord.host,
+          cwd: closedRecord.cwd,
+          rollout: {
+            id: closedRecord.sessionId,
+            path: closedRecord.path,
+          },
+          subagents: [],
+        }) ||
+        null
+      );
+    }
     if (url.pathname === "/api/dialogue" && request.method === "POST") {
       try {
         const body = await readJsonBody(request);
@@ -34,9 +57,7 @@ export function dialogueRoutes(context) {
           });
           return true;
         }
-        const agent =
-          findAgent(body.host, body.sessionId) ||
-          historicalSessions.get(sessionKey(body.host, body.sessionId));
+        const agent = resolveDialogueAgent(body.host, body.sessionId);
         if (!agent?.rollout?.path) {
           jsonResponse(response, 404, { error: "未找到对应的 rollout" });
           return true;
@@ -124,9 +145,7 @@ export function dialogueRoutes(context) {
     ) {
       try {
         const body = await readJsonBody(request);
-        const agent =
-          findAgent(body.host, body.sessionId) ||
-          historicalSessions.get(sessionKey(body.host, body.sessionId));
+        const agent = resolveDialogueAgent(body.host, body.sessionId);
         if (!agent?.rollout?.path) {
           jsonResponse(response, 404, { error: "未找到对应的 rollout" });
           return true;

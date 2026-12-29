@@ -628,17 +628,18 @@
 
 /* Inline per-task subagent group card inside conversation feed */
 .native-task-subagents {
-  margin: 4px 0 18px;
-  padding: 10px 12px;
-  border-radius: 11px;
+  margin: 4px 0 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--panel);
+  box-shadow: var(--card-shadow);
   max-width: min(100%, var(--conversation-max-width, 780px));
 }
 
 .native-task-subagents.is-working {
-  border-color: color-mix(in srgb, var(--blue, #3b82f6) 45%, var(--line));
-  background: color-mix(in srgb, var(--blue, #3b82f6) 5%, var(--panel));
+  border-color: color-mix(in srgb, var(--blue, #3b82f6) 26%, var(--line));
+  background: var(--panel);
 }
 
 .native-task-subagents-head {
@@ -647,7 +648,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   font-size: 12px;
   color: var(--text);
 }
@@ -667,15 +668,28 @@
 
 .native-task-subagents-list {
   display: grid;
-  gap: 6px;
+  gap: 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.native-task-subagents-list > .native-subagent-row {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  padding: 8px 6px;
+}
+
+.native-task-subagents-list > .native-subagent-row:last-child {
+  border-bottom: 0;
 }
 
 .native-task-subagents-more {
-  margin-top: 6px;
+  margin-top: 8px;
   padding: 4px 10px;
   border-radius: 7px;
-  border: 1px solid var(--line-soft);
-  background: var(--panel-2);
+  border: 1px solid var(--line);
+  background: transparent;
   color: var(--muted);
   font: inherit;
   font-size: 11.5px;
@@ -684,6 +698,7 @@
 
 .native-task-subagents-more:hover {
   color: var(--text);
+  background: var(--hover);
   border-color: var(--line);
 }
 
@@ -915,8 +930,9 @@ button.native-subagent-row {
 }
 
 button.native-subagent-row:hover {
-  border-color: color-mix(in srgb, var(--blue, #3b82f6) 50%, var(--line));
+  border-color: var(--line-soft);
   background: var(--hover);
+  border-radius: 7px;
 }
 
 .native-subagent-right {
@@ -933,20 +949,25 @@ button.native-subagent-row:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--line-soft);
-  background: var(--panel-2);
+  padding: 8px 6px;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  background: transparent;
   color: var(--text);
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: background 140ms ease;
+}
+
+.codex-subagent-row:last-child {
+  border-bottom: 0;
 }
 
 .codex-subagent-row:hover {
-  border-color: color-mix(in srgb, var(--blue, #3b82f6) 50%, var(--line));
   background: var(--hover);
+  border-radius: 7px;
 }
 
 .codex-subagent-row-main {

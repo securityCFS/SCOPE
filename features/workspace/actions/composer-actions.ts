@@ -499,6 +499,15 @@ export async function uploadInstructionFiles(
 export async function sendInstruction(
   {
     selectedDialogue,
+    snapshot,
+    modelDrafts,
+    effortDrafts,
+    yoloDrafts,
+    recoveryYoloDrafts,
+    recoveryCwdFor,
+    refresh,
+    setSelectedAgentId,
+    setViewMode,
     setActionNotice,
     instructionAttemptRef,
     setBusyAction,
@@ -508,6 +517,17 @@ export async function sendInstruction(
     setDialogueRefresh,
   }: {
     selectedDialogue: DialogueSnapshot | null;
+    snapshot?: Snapshot;
+    modelDrafts?: Record<string, string>;
+    effortDrafts?: Record<string, string>;
+    yoloDrafts?: Record<string, boolean>;
+    recoveryYoloDrafts?: Record<string, boolean>;
+    recoveryCwdFor?: (agent: Agent) => string;
+    refresh?: () => Promise<void>;
+    setSelectedAgentId?: Dispatch<SetStateAction<string | null>>;
+    setViewMode?: Dispatch<
+      SetStateAction<"agents" | "history" | "experiments">
+    >;
     setActionNotice: Dispatch<
       SetStateAction<{ kind: "success" | "error"; text: string } | null>
     >;
@@ -614,9 +634,26 @@ export async function sendInstruction(
     });
   }
   try {
+    const isConnectedAppServer = Boolean(
+      snapshot?.appServer?.sessions?.some(
+        (session) =>
+          session.host === agent.host &&
+          session.sessionId === agent.rollout?.id &&
+          session.status !== "offline",
+      ),
+    );
+    const needsWakeOptions = !agent.pane && !isConnectedAppServer;
+    const wakeCwd =
+      needsWakeOptions && recoveryCwdFor ? recoveryCwdFor(agent).trim() : "";
+    const draftedModel = needsWakeOptions ? modelDrafts?.[key]?.trim() : "";
+    const draftedEffort = needsWakeOptions ? effortDrafts?.[key]?.trim() : "";
+    const draftedYolo = needsWakeOptions
+      ? (yoloDrafts?.[key] ?? recoveryYoloDrafts?.[key])
+      : undefined;
     const result = await postJson<{
       transport: "app-server" | "tmux";
       deliveryMode?: string;
+      woken?: boolean;
       queueItem?: { id: string; prompt: string; createdAt?: number };
       target?: string;
       acknowledged?: boolean;
@@ -631,8 +668,20 @@ export async function sendInstruction(
       attachments: attachmentTokens,
       deliveryId,
       ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
+      ...(wakeCwd ? { cwd: wakeCwd } : {}),
+      ...(draftedModel ? { model: draftedModel } : {}),
+      ...(draftedEffort ? { effort: draftedEffort } : {}),
+      ...(typeof draftedYolo === "boolean" ? { yolo: draftedYolo } : {}),
     });
     instructionAttemptRef.current = null;
+    if (
+      result.transport === "app-server" &&
+      (agent.historical || result.woken)
+    ) {
+      setViewMode?.("agents");
+      setSelectedAgentId?.(`app-server:${agent.host}:${agent.rollout.id}`);
+      void refresh?.();
+    }
     if (result.deliveryMode !== "queue") {
       setPendingInstruction({
         key,

@@ -187,21 +187,55 @@ export function ComposerControls({
     workspace.modelCatalogConnectionKey,
   ) : agent.host;
   const models = workspace.modelsByHost[catalogKey];
+  const canStagePreWake = Boolean(
+    !session &&
+      !agent.pane &&
+      agent.rollout &&
+      !agent.rollout.archived &&
+      !workspace.selectedAgentIsExternalTerminal &&
+      !agent.remoteAppServer,
+  );
   const actual = {
-    model: session?.model || agent.rollout?.model || "",
-    effort: session?.effort || agent.rollout?.reasoningEffort || "",
+    model:
+      session?.model ||
+      (canStagePreWake ? workspace.modelDrafts[key] : "") ||
+      agent.rollout?.model ||
+      "",
+    effort:
+      session?.effort ||
+      (canStagePreWake ? workspace.effortDrafts[key] : "") ||
+      agent.rollout?.reasoningEffort ||
+      "",
     yolo:
-      session?.yolo ?? rolloutUsesYolo(agent, workspace.snapshot.management),
+      session?.yolo ??
+      (canStagePreWake ? workspace.yoloDrafts[key] : undefined) ??
+      rolloutUsesYolo(agent, workspace.snapshot.management),
   };
   const source = JSON.stringify(actual);
   const current = applied?.source === source ? applied : actual;
   const selected = models?.find((model) => model.id === current.model);
   const busy = workspace.busyAction === `model:${key}`;
   const changeable =
-    Boolean(session || (agent.pane && agent.status !== "working")) &&
+    (Boolean(session || (agent.pane && agent.status !== "working")) ||
+      canStagePreWake) &&
     !session?.profileAssignment?.handoff;
   async function apply(next: typeof current) {
     if (!agent || busy || !changeable) return;
+    if (canStagePreWake) {
+      workspace.setModelDrafts((value) => ({ ...value, [key]: next.model }));
+      workspace.setEffortDrafts((value) => ({ ...value, [key]: next.effort }));
+      workspace.setYoloDrafts((value) => ({ ...value, [key]: next.yolo }));
+      workspace.setRecoveryYoloDrafts((value) => ({
+        ...value,
+        [key]: next.yolo,
+      }));
+      setApplied({
+        ...next,
+        source: JSON.stringify(next),
+      });
+      setPanel(null);
+      return;
+    }
     const success = await workspace.changeSessionModel(agent, next);
     if (success) {
       setApplied({ ...next, source });
@@ -387,7 +421,12 @@ export function ComposerControls({
                   type="button"
                   key={String(option.yolo)}
                   aria-pressed={option.yolo === current.yolo}
-                  disabled={busy || !session || !changeable || !selected}
+                  disabled={
+                    busy ||
+                    (!session && !canStagePreWake) ||
+                    !changeable ||
+                    (Boolean(session) && !selected)
+                  }
                   onClick={() => void apply({ ...current, yolo: option.yolo })}
                 >
                   <span>
@@ -397,9 +436,9 @@ export function ComposerControls({
                   {option.yolo === current.yolo && <Check size={15} />}
                 </button>
               ))}
-              {!session && (
+              {!session && agent.pane && (
                 <p className="composer-menu-note">
-                  终端会话请在恢复时选择权限。
+                  tmux 终端会话保持启动时的权限策略。
                 </p>
               )}
               {session && !selected && (
@@ -454,7 +493,7 @@ export function ComposerControls({
           )}
           {panel !== "account" && !changeable && (
             <p className="composer-menu-note">
-              恢复会话或等待当前操作结束后可更改设置。
+              等待当前外部操作结束后可更改设置。
             </p>
           )}
           {panel !== "account" && session?.status === "working" && (

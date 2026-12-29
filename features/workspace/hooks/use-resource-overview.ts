@@ -292,9 +292,124 @@ export function useResourceOverview({
       busiestCount: busiest?.[1] || 0,
     };
   }, [snapshot.hosts, snapshot.generatedAt]);
+  const dormantClosedAgents = useMemo(() => {
+    const knownKeys = new Set(
+      [...allAgents, ...historyState.sessions].map((agent) =>
+        managementKey(agent),
+      ),
+    );
+    const snapshotGeneratedMs = Date.parse(snapshot.generatedAt || "") || 0;
+    const synthesized: Agent[] = [];
+    for (const [key, record] of Object.entries(snapshot.management.sessions || {})) {
+      const closed = record?.closedSession;
+      if (!closed?.host || !closed.sessionId) continue;
+      if (knownKeys.has(key)) continue;
+      if (record.archive && ["archived", "restoring"].includes(record.archive.phase)) {
+        continue;
+      }
+      const host = snapshot.hosts.find((candidate) => candidate.alias === closed.host);
+      if (!host) continue;
+      const storedRollout = host.sessions.find((item) => item.id === closed.sessionId);
+      const rolloutPath = closed.path || storedRollout?.path || "";
+      if (!rolloutPath) continue;
+      const updatedAtMs =
+        Date.parse(closed.updatedAt || "") ||
+        storedRollout?.mtimeMs ||
+        snapshotGeneratedMs;
+      const updatedIso = closed.updatedAt || new Date(updatedAtMs).toISOString();
+      const cwd = closed.cwd || storedRollout?.cwd || "";
+      const theme =
+        record.displayName ||
+        record.summary?.theme ||
+        storedRollout?.lastUser ||
+        storedRollout?.firstUser ||
+        pathName(cwd);
+      const isYolo = closed.yolo !== false;
+      knownKeys.add(key);
+      synthesized.push({
+        id: `history:${closed.host}:${closed.sessionId}`,
+        host: closed.host,
+        hostname: host.hostname || closed.host,
+        pid: 0,
+        tty: "历史记录",
+        cwd,
+        executable: closed.executable || "codex",
+        elapsedSeconds: 0,
+        status: "idle",
+        pane: null,
+        subagents: [],
+        historical: true,
+        lastActivityAt: updatedAtMs,
+        suggestedSummary: record.summary || {
+          theme,
+          category: "other",
+          objective: "",
+          progress: "",
+          result: "",
+          nextStep: "",
+          source: "rollout",
+          updatedAt: updatedIso,
+        },
+        title: theme,
+        mapping: {
+          rollout: "history",
+          tmux: "unmatched",
+        },
+        rollout: storedRollout
+          ? {
+              ...storedRollout,
+              path: rolloutPath,
+              cwd,
+              model: closed.model || storedRollout.model || "",
+              reasoningEffort:
+                closed.effort || storedRollout.reasoningEffort || "",
+            }
+          : {
+              id: closed.sessionId,
+              rootSessionId: closed.sessionId,
+              parentThreadId: "",
+              agentPath: "",
+              agentNickname: "",
+              isSubagent: false,
+              cliVersion: "",
+              path: rolloutPath,
+              cwd,
+              model: closed.model || "",
+              reasoningEffort: closed.effort || "",
+              approvalPolicy: isYolo ? "never" : "on-request",
+              sandboxPolicy: isYolo ? "danger-full-access" : "workspace-write",
+              collaborationMode: "",
+              account: null,
+              tokenUsage: null,
+              turnState: "idle",
+              mtimeMs: updatedAtMs,
+              startedAt: updatedIso,
+              lastEventAt: updatedIso,
+              firstUser: record.summary?.theme || "",
+              lastUser: record.summary?.theme || "",
+              lastAssistant: record.summary?.result || "",
+              lastAction: "",
+              lastError: "",
+              userMessages: [],
+              assistantMessages: [],
+            },
+      });
+    }
+    return synthesized;
+  }, [
+    allAgents,
+    historyState.sessions,
+    snapshot.generatedAt,
+    snapshot.hosts,
+    snapshot.management.sessions,
+  ]);
   const inactiveAgents = useMemo(
-    () => excludeActiveSessions(historyState.sessions, allAgents) as Agent[],
-    [allAgents, historyState.sessions],
+    () =>
+      excludeActiveSessions(
+        [...historyState.sessions, ...dormantClosedAgents],
+        allAgents,
+      ) as Agent[],
+    [allAgents, dormantClosedAgents, historyState.sessions],
   );
   const projects = useMemo(
     () =>

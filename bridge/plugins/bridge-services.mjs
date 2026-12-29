@@ -54,6 +54,7 @@ export function createBridgePluginServices({
   cliConversations,
   sessionCatalog,
   appServerManager,
+  ensureAppServerConnected,
   recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -381,6 +382,25 @@ export function createBridgePluginServices({
           if (typeof recoverHostAppServerSessions === "function") {
             await recoverHostAppServerSessions(resolvedHost);
           }
+        }
+        if (
+          !appServerManager?.isConnected?.(resolvedHost, resolvedSessionId) &&
+          typeof ensureAppServerConnected === "function"
+        ) {
+          await ensureAppServerConnected({
+            host: resolvedHost,
+            sessionId: resolvedSessionId,
+            cwd: cwd || catalogEntry?.cwd || undefined,
+            model: model || undefined,
+            effort: effort || undefined,
+            ...(permissionMode
+              ? {
+                  yolo:
+                    permissionMode === "bypassPermissions" ||
+                    permissionMode === "yolo",
+                }
+              : {}),
+          });
         }
         if (!appServerManager?.isConnected?.(resolvedHost, resolvedSessionId)) {
           throw new Error("目标 Codex 会话尚未连接 app-server");

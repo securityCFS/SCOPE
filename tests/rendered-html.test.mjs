@@ -104,8 +104,8 @@ test("keeps SSH discovery, management state, and write paths explicit", async ()
   assert.match(page, /会话权限/);
   assert.match(page, /启动前命令/);
   assert.match(page, /保存为设备默认/);
-  assert.match(page, /YOLO（不审批、完整权限）/);
-  assert.match(page, /受控（按需审批、仅工作区可写）/);
+  assert.match(page, /完全访问/);
+  assert.match(page, /工作区权限/);
   assert.match(page, /resumeInTmuxCommand/);
   assert.match(page, /tmux new-session -A/);
   assert.match(page, /全部工作目录/);
@@ -198,7 +198,10 @@ test("keeps SSH discovery, management state, and write paths explicit", async ()
   assert.match(page, /snapshot\.hosts\.length === 0/);
   assert.match(page, /\/api\/history\/cache/);
   assert.match(page, /inactiveAgents\.length === 0/);
-  assert.match(page, /excludeActiveSessions\(historyState\.sessions, allAgents\)/);
+  assert.match(
+    page,
+    /excludeActiveSessions\(\s*\[\.\.\.historyState\.sessions,\s*\.\.\.dormantClosedAgents\],\s*allAgents,?\s*\)/,
+  );
   assert.match(page, /selectedDialoguePending/);
   assert.match(page, /读取完整 Markdown/);
   assert.match(page, /codexPaneKeys/);

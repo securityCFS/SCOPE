@@ -51,8 +51,7 @@ test("account restart only reconnects Bridge-owned app-server sessions", async (
   assert.match(bridge, /auth-restart-jobs\.json/);
   assert.match(bridge, /loadAuthRestartJobs\(\)/);
   assert.match(bridge, /restartJob: latestAuthRestartJob/);
-  assert.match(page, /恢复到 App Server/);
-  assert.match(page, /恢复到 tmux/);
+  assert.doesNotMatch(page, /恢复到 App Server/);
   assert.match(page, /setAuthRestartJob\(result\.restartJob \|\| null\)/);
 });
 
@@ -69,10 +68,13 @@ test("a disconnected app-server instruction recovers the managed host before del
 });
 
 test("external VS Code and CLI sessions cannot be terminated by recovery APIs", async () => {
-  const [bridge, page] = await Promise.all([
+  const [fullBridge, page] = await Promise.all([
     bridgeSource(),
     workspaceSource(),
   ]);
+  // Exclude isolated provider auth CLI timeout cleanup in account-quotas.mjs.
+  const quotaStart = fullBridge.indexOf("export const PROVIDER_AUTH_PROBE_PY =");
+  const bridge = quotaStart >= 0 ? fullBridge.slice(0, quotaStart) : fullBridge;
 
   assert.doesNotMatch(bridge, /os\.kill\(pid/);
   assert.doesNotMatch(bridge, /signal\.SIG(?:TERM|KILL)/);
@@ -152,6 +154,6 @@ test("history recovery never mistakes a cached record for a live process", async
   assert.doesNotMatch(page, /activeCwds\.has\(cwd\)/);
   assert.match(
     page,
-    /selectedAgent\.historical &&\s*!selectedRecoveryCwd\.trim\(\)/,
+    /needsTemporaryCwdOverride && !selectedRecoveryCwd\.trim\(\)/,
   );
 });

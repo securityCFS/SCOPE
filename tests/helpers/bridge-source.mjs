@@ -37,6 +37,7 @@ export function bridgeSource() {
     "routes/session-lifecycle.mjs",
     "routes/management.mjs",
     "routes/session-delivery.mjs",
+    "app-server-wake.mjs",
     "account-quotas.mjs",
   ]
     .map((file) =>

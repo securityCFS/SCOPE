@@ -29,9 +29,12 @@ export function sessionDeliveryRoutes(context) {
       appServerManager,
       auditLifecycle,
       cancelTmuxCapacityRecovery,
+      ensureAppServerConnected,
       findAgent,
+      findLiveAgent,
       getManagementState,
       getSnapshot,
+      historicalSessions,
       jsonResponse,
       localCodex,
       notifyClients,
@@ -39,6 +42,7 @@ export function sessionDeliveryRoutes(context) {
       readJsonBody,
       recoverHostAppServerSessions,
       renderResourcePrompt,
+      resolveCatalogCodex,
       resolveUploadedAttachments,
       sendTmuxText,
       sessionKey,
@@ -47,6 +51,34 @@ export function sessionDeliveryRoutes(context) {
       storeUploadedAttachment,
       streamAttachmentToHost,
     } = context();
+
+    function resolveTargetCodexSession(host, sessionId) {
+      const liveAgent = findLiveAgent?.(host, sessionId) || null;
+      const key = sessionKey(host, sessionId);
+      const closedRecord =
+        getManagementState?.()?.sessions?.[key]?.closedSession || null;
+      const agent =
+        liveAgent ||
+        findAgent(host, sessionId) ||
+        historicalSessions?.get?.(key) ||
+        resolveCatalogCodex?.(host, sessionId) ||
+        (closedRecord && {
+          host: closedRecord.host,
+          cwd: closedRecord.cwd,
+          executable: closedRecord.executable,
+          appServerManaged: true,
+          historical: true,
+          pane: null,
+          rollout: {
+            id: closedRecord.sessionId,
+            path: closedRecord.path,
+            model: closedRecord.model,
+            reasoningEffort: closedRecord.effort,
+          },
+        }) ||
+        null;
+      return { liveAgent, closedRecord, agent };
+    }
 
     if (url.pathname === "/api/session/attachment" && request.method === "POST") {
       try {
@@ -63,20 +95,37 @@ export function sessionDeliveryRoutes(context) {
           .trim()
           .toLowerCase()
           .slice(0, 200) || "application/octet-stream";
+        const hostEntry =
+          snapshot.hosts.find((candidate) => candidate.alias === host) ||
+          (host === LOCAL_HOST ? localCodex.host() : null);
         if (scope && !sessionId) {
-          const hostEntry =
-            snapshot.hosts.find((candidate) => candidate.alias === host) ||
-            (host === LOCAL_HOST ? localCodex.host() : null);
           if (!hostEntry?.reachable) {
             throw attachmentHttpError("主机当前不可连接", 404);
           }
         } else {
-          const agent = findAgent(host, sessionId);
+          const { liveAgent, agent } = resolveTargetCodexSession(host, sessionId);
           if (!agent?.rollout) {
-            throw attachmentHttpError("未找到对应的活动 Session", 404);
+            throw attachmentHttpError("未找到对应的 Session", 404);
           }
-          if (!appServerManager.isConnected(host, sessionId) && !agent.pane) {
-            throw attachmentHttpError("当前 Session 尚未接入 App Server 或 tmux", 409);
+          if (
+            liveAgent &&
+            !liveAgent.appServerManaged &&
+            !liveAgent.pane
+          ) {
+            throw attachmentHttpError(
+              liveAgent.remoteAppServer
+                ? "该 Codex 会话正由另一台 SCOPE 实例运行中"
+                : "该会话正在外部终端运行，无法从网页上传附件",
+              409,
+            );
+          }
+          if (
+            !appServerManager.isConnected(host, sessionId) &&
+            !agent.pane &&
+            hostEntry &&
+            !hostEntry.reachable
+          ) {
+            throw attachmentHttpError("主机当前不可连接", 404);
           }
         }
         const sessionSegment = (sessionId || scope)
@@ -168,9 +217,12 @@ export function sessionDeliveryRoutes(context) {
           jsonResponse(response, 400, { error: "instruction 和附件不能同时为空" });
           return true;
         }
-        const agent = findAgent(body.host, body.sessionId);
+        const { liveAgent, agent } = resolveTargetCodexSession(
+          body.host,
+          body.sessionId,
+        );
         if (!agent?.rollout) {
-          jsonResponse(response, 404, { error: "未找到对应的活动 Session" });
+          jsonResponse(response, 404, { error: "未找到对应的 Session" });
           return true;
         }
         const deliveryId =
@@ -199,7 +251,39 @@ export function sessionDeliveryRoutes(context) {
             (session) =>
               session.host === body.host && session.sessionId === body.sessionId,
           );
+        const shouldAutoWakeAppServer =
+          !managedRecord &&
+          !appServerManager.isConnected(body.host, body.sessionId) &&
+          !agent.pane;
+        if (
+          shouldAutoWakeAppServer &&
+          liveAgent &&
+          !liveAgent.appServerManaged
+        ) {
+          jsonResponse(response, 409, {
+            error: liveAgent.remoteAppServer
+              ? "该 Codex 会话正由另一台 SCOPE 实例运行中；请等待本轮结束后再发送消息"
+              : "安全策略禁止终止或接管活动 CLI/VS Code Session；请先让原 Session 正常退出，再从网页发送消息",
+          });
+          return true;
+        }
         const executeAppServerDelivery = async () => {
+          let woken = false;
+          if (
+            !managedRecord &&
+            !appServerManager.isConnected(body.host, body.sessionId) &&
+            typeof ensureAppServerConnected === "function"
+          ) {
+            const wakeResult = await ensureAppServerConnected({
+              host: body.host,
+              sessionId: body.sessionId,
+              cwd: body.cwd,
+              model: body.model,
+              effort: body.effort,
+              yolo: body.yolo,
+            });
+            woken = Boolean(wakeResult?.woken);
+          }
           // An idle SSH/WebSocket proxy can be collected by the route between UI
           // actions. Recover every SCOPE-owned Session on that host first, then
           // deliver the original instruction through the newly established stream.
@@ -244,6 +328,7 @@ export function sessionDeliveryRoutes(context) {
                 transport: "app-server",
                 deliveryMode: "queue",
                 queueItem,
+                ...(woken ? { woken: true } : {}),
                 sessionId: body.sessionId,
                 attachments: attachments.length,
                 ...(deliveryId ? { deliveryId } : {}),
@@ -282,6 +367,7 @@ export function sessionDeliveryRoutes(context) {
               ok: true,
               transport: "app-server",
               deliveryMode: "recovered-continue",
+              ...(woken ? { woken: true } : {}),
               sessionId: body.sessionId,
               attachments: attachments.length,
               ...(deliveryId ? { deliveryId } : {}),
@@ -291,13 +377,18 @@ export function sessionDeliveryRoutes(context) {
             ok: true,
             transport: "app-server",
             deliveryMode,
+            ...(woken ? { woken: true } : {}),
             sessionId: body.sessionId,
             attachments: attachments.length,
             ...(deliveryId ? { deliveryId } : {}),
           };
         };
 
-        if (managedRecord || appServerManager.isConnected(body.host, body.sessionId)) {
+        if (
+          managedRecord ||
+          appServerManager.isConnected(body.host, body.sessionId) ||
+          (shouldAutoWakeAppServer && typeof ensureAppServerConnected === "function")
+        ) {
           let payload;
           if (dedupKey) {
             const entry = { promise: null, expiresAt: 0 };
@@ -339,7 +430,7 @@ export function sessionDeliveryRoutes(context) {
           attachments: attachments.length,
         });
       } catch (error) {
-        jsonResponse(response, 502, {
+        jsonResponse(response, error.statusCode || 502, {
           error: `发送 instruction 失败：${error.message}`,
         });
       }
