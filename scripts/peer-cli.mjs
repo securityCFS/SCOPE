@@ -8,7 +8,7 @@ import { createPeerStore } from "../bridge/peers/peer-store.mjs";
 
 const USAGE = `Usage: scope peer <command>
 
-  add <id> <baseUrl> [--allow-host H]... [--allow-cwd DIR]... [--deny WORD]... [--poll SEC]
+  add <id> <baseUrl> [--only-host H]... [--allow-host H]... [--allow-cwd DIR]... [--deny WORD]... [--poll SEC]
                      [--same-owner] [--cf-access-id ID --cf-access-secret SECRET] [--clear-headers]
                          Add or replace a peer SCOPE gateway (outbound only)
   login <id> <link>      Consume a single-use login link from the peer's \`scope token --url\`
@@ -67,6 +67,7 @@ async function main(argv) {
       if (!id || !baseUrl) throw new Error(USAGE);
       const existing = (await store.readConfig()).peers.find((item) => item.id === id);
       const poll = flagValues(rest, "--poll")[0];
+      const onlyHostFlags = flagValues(rest, "--only-host");
       const hostFlags = flagValues(rest, "--allow-host");
       const cwdFlags = flagValues(rest, "--allow-cwd");
       const denyFlags = flagValues(rest, "--deny");
@@ -74,6 +75,7 @@ async function main(argv) {
         ...(existing || {}),
         id,
         baseUrl,
+        visibleHosts: [...new Set([...(existing?.visibleHosts || []), ...onlyHostFlags])],
         allowedHosts: [...new Set([...(existing?.allowedHosts || []), ...hostFlags])],
         allowedCwdPrefixes: [...new Set([...(existing?.allowedCwdPrefixes || []), ...cwdFlags])],
         denylist: [...new Set([...(existing?.denylist || []), ...denyFlags])],
@@ -130,6 +132,7 @@ async function main(argv) {
         console.log(
           [
             `${peer.id}  ${peer.baseUrl}  ${loggedIn ? "已登录" : "未登录"}${peer.sameOwner ? "  (sameOwner)" : ""}${hasCfAccess ? "  (CF-Access Service Token)" : ""}`,
+            ...(peer.visibleHosts?.length ? [`  visibleHosts: ${peer.visibleHosts.join(", ")}`] : []),
             `  allowedHosts: ${peer.allowedHosts.join(", ") || "(无，仅只读)"}`,
             `  allowedCwdPrefixes: ${peer.allowedCwdPrefixes.join(", ") || "(无，禁止新建会话)"}`,
             `  denylist: ${peer.denylist.length} 项；pollSeconds: ${peer.pollSeconds}`,

@@ -10,7 +10,7 @@
 const GATEWAY_COOKIE = "scope_private";
 const LOGIN_CODE_PARAM = "scope_login";
 const API_PREFIX = "/scope-api";
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 export class PeerRequestError extends Error {
   constructor(message, { statusCode = 502, peerStatus = 0, authRequired = false } = {}) {

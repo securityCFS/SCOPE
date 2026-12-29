@@ -77,8 +77,21 @@ export function systemRoutes(context) {
     }
 
     if (url.pathname === "/api/snapshot" && _request.method === "GET") {
+      const hostsParam = (url.searchParams.get("hosts") || "").trim();
+      const filterSet = hostsParam
+        ? new Set(hostsParam.split(",").map((item) => item.trim()).filter(Boolean))
+        : null;
+      const snap = publicSnapshot();
+      const payload = filterSet
+        ? {
+            ...snap,
+            hosts: Array.isArray(snap?.hosts)
+              ? snap.hosts.filter((host) => filterSet.has(host?.alias))
+              : [],
+          }
+        : snap;
       response.setHeader("Content-Type", "application/json; charset=utf-8");
-      response.end(JSON.stringify(publicSnapshot()));
+      response.end(JSON.stringify(payload));
       return true;
     }
 

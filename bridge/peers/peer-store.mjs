@@ -106,6 +106,7 @@ export function normalizePeer(raw) {
   return {
     id,
     baseUrl: base.origin,
+    visibleHosts: stringList(raw.visibleHosts),
     allowedHosts: stringList(raw.allowedHosts),
     allowedCwdPrefixes: stringList(raw.allowedCwdPrefixes).map(normalizeCwdPrefix),
     denylist: stringList(raw.denylist),

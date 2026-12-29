@@ -59,7 +59,15 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
           !key && typeof decorateEntries === "function"
             ? decorateEntries(rawEntries)
             : rawEntries;
-        const result = key ? await service.read(key) : { entries };
+        const hostsParam = !key ? (url.searchParams.get("hosts") || "").trim() : "";
+        const filterSet = hostsParam
+          ? new Set(hostsParam.split(",").map((item) => item.trim()).filter(Boolean))
+          : null;
+        const filteredEntries =
+          filterSet && Array.isArray(entries)
+            ? entries.filter((entry) => filterSet.has(entry?.host))
+            : entries;
+        const result = key ? await service.read(key) : { entries: filteredEntries };
         if (!result) {
           jsonResponse(response, 404, { error: "会话不存在" });
         } else {

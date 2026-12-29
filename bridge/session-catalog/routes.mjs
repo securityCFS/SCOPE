@@ -14,6 +14,22 @@ export function catalogRoutes(catalog, { jsonResponse, readJsonBody, resolveCode
             etag = `"${createHash("sha1").update(JSON.stringify(state)).digest("hex")}"`;
           }
         }
+        const hostsParam = (url.searchParams.get("hosts") || "").trim();
+        if (hostsParam) {
+          const filterSet = new Set(
+            hostsParam.split(",").map((item) => item.trim()).filter(Boolean),
+          );
+          state = {
+            ...state,
+            entries: Array.isArray(state?.entries)
+              ? state.entries.filter((entry) => filterSet.has(entry?.host))
+              : [],
+            scans: Array.isArray(state?.scans)
+              ? state.scans.filter((scan) => filterSet.has(scan?.host))
+              : [],
+          };
+          etag = `"${createHash("sha1").update(JSON.stringify(state)).digest("hex")}"`;
+        }
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("ETag", etag);
         if (request.headers["if-none-match"] === etag) { response.writeHead(304); response.end(); }
