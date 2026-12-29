@@ -8,6 +8,21 @@ import {
 } from "../../lib/skill-formats.js";
 import { runLocalPython } from "../local/python-probe.mjs";
 import { shellQuote } from "../transport/ssh-command.mjs";
+import {
+  DEFAULT_SKILL_TREE_BRANCHES,
+  analyzeBundleImport,
+  buildSkillBundle,
+  collectDescendantBranchIds,
+  defaultSkillTreePath,
+  deriveBranchId,
+  encodeSkillShareCode,
+  isScriptRelPath,
+  normalizeBranchId,
+  readSkillTree,
+  resolveSkillBundleInput,
+  withSkillTreeLock,
+  writeSkillTree,
+} from "./tree-bundle.mjs";
 
 const VALID_TARGETS = new Set([...SKILL_TARGETS, "geminiLegacy"]);
 const MAX_SKILL_FILE_BYTES = 128_000;
@@ -323,6 +338,11 @@ if op == "remove":
         if tdir.exists() or tdir.is_symlink():
             if remove_path_safely(tdir):
                 removed.append({"target": tname, "path": str(tdir)})
+        if tname == "claude":
+            cmd_file = CLAUDE_COMMANDS_DIR / f"{slug}.md"
+            if cmd_file.exists() or cmd_file.is_symlink():
+                if remove_path_safely(cmd_file):
+                    removed.append({"target": "claude_command", "path": str(cmd_file)})
     print(json.dumps({"ok": True, "slug": slug, "removed": removed}, ensure_ascii=False))
     sys.exit(0)
 
@@ -523,7 +543,10 @@ export function createSkillsService({
   getSnapshot,
   runSshCommand,
   hostRuntimeConfig = null,
+  treeFilePath = null,
+  fetchImpl = globalThis.fetch,
 }) {
+  const resolvedTreePath = () => treeFilePath || defaultSkillTreePath();
   async function execProbe(hostAlias, payload, { timeoutMs = 45_000, usePreLaunch = false } = {}) {
     const host = String(hostAlias || "").trim();
     if (!host) throw new Error("请指定目标主机");
@@ -824,6 +847,372 @@ export function createSkillsService({
     return { ok: true, host, slug, removed: res.removed || [] };
   }
 
+  async function getSkillTree() {
+    const tree = await readSkillTree(resolvedTreePath());
+    return { ok: true, tree };
+  }
+
+  async function mutateSkillTree(body = {}) {
+    const treePath = resolvedTreePath();
+    return withSkillTreeLock(treePath, async () => {
+      const op = String(body.op || "").trim().toLowerCase();
+      const tree = await readSkillTree(treePath);
+      const defaultIds = new Set(DEFAULT_SKILL_TREE_BRANCHES.map((b) => b.id));
+
+      if (op === "upsert_branch") {
+        const id = deriveBranchId(body.id, body.label);
+        if (!id || id === "root" || id === "uncategorized") {
+          throw new Error("无效的分支名称（不能为空或使用保留名 root / uncategorized）");
+        }
+        const label = String(body.label || id).trim().slice(0, 64) || id;
+        const labelEn = String(body.labelEn || label).trim().slice(0, 64) || label;
+        const parentRaw = String(body.parent || "root").trim();
+        const parent = parentRaw === "root" ? "root" : normalizeBranchId(parentRaw) || "root";
+        if (parent === id) throw new Error("分支不能将自身设为父分支 (A branch cannot be its own parent)");
+        if (parent !== "root") {
+          const parentObj = tree.branches.find((b) => b.id === parent);
+          if (!parentObj) throw new Error(`找不到父分支 (Parent branch not found): ${parent}`);
+          if (parentObj.protected) throw new Error("不能在受保护的红线分支下挂载子分支 (Cannot mount custom branches under protected guardrails)");
+          const descendants = collectDescendantBranchIds(tree, id);
+          if (descendants.has(parent)) throw new Error("不能将子孙分支设为父分支 (Cycle detected)");
+        }
+        const existingIdx = tree.branches.findIndex((b) => b.id === id);
+        if (existingIdx >= 0) {
+          tree.branches[existingIdx] = {
+            ...tree.branches[existingIdx],
+            label,
+            labelEn,
+            parent: tree.branches[existingIdx].protected ? "root" : parent,
+          };
+        } else {
+          tree.branches.push({ id, label, labelEn, parent, protected: false });
+        }
+        const saved = await writeSkillTree(tree, treePath);
+        return { ok: true, tree: saved };
+      }
+
+      if (op === "delete_branch") {
+        const id = normalizeBranchId(body.id);
+        if (!id) throw new Error("请指定要删除的分支 ID (Branch ID is required)");
+        if (defaultIds.has(id)) throw new Error("内置顶层分支不可删除 (Built-in top-level branches cannot be deleted)");
+        const target = tree.branches.find((b) => b.id === id);
+        if (!target) throw new Error(`分支不存在 (Branch not found): ${id}`);
+        if (target.protected) throw new Error("受保护的红线分支不可删除 (Protected guardrails branch cannot be deleted)");
+        tree.branches = tree.branches
+          .filter((b) => b.id !== id)
+          .map((b) => (b.parent === id ? { ...b, parent: target.parent || "root" } : b));
+        for (const [slug, bid] of Object.entries(tree.assignments)) {
+          if (bid === id) delete tree.assignments[slug];
+        }
+        const saved = await writeSkillTree(tree, treePath);
+        return { ok: true, tree: saved };
+      }
+
+      if (op === "assign") {
+        const rawSlugs = Array.isArray(body.slugs)
+          ? body.slugs
+          : body.slug
+            ? [body.slug]
+            : [];
+        const slugs = [...new Set(rawSlugs.map((s) => normalizeSkillSlug(s)).filter(Boolean))];
+        if (slugs.length === 0) throw new Error("请至少指定 1 个 Skill (Specify at least 1 skill slug)");
+        const rawBranch = String(body.branchId ?? "").trim();
+        const branchId = rawBranch === "" || rawBranch === "uncategorized"
+          ? ""
+          : normalizeBranchId(rawBranch);
+        if (branchId && !tree.branches.some((b) => b.id === branchId)) {
+          throw new Error(`目标分支不存在 (Target branch not found): ${branchId}`);
+        }
+        for (const slug of slugs) {
+          if (!branchId) delete tree.assignments[slug];
+          else tree.assignments[slug] = branchId;
+        }
+        const saved = await writeSkillTree(tree, treePath);
+        return { ok: true, tree: saved };
+      }
+
+      throw new Error(`不支持的技能树操作 (Unsupported skill tree operation): ${op}`);
+    });
+  }
+
+  async function exportSkillBundle(body = {}) {
+    const host = String(body.host || "").trim();
+    if (!host) throw new Error("Source host is required for export");
+    const tree = await readSkillTree(resolvedTreePath());
+    const explicitSlugs = Array.isArray(body.slugs)
+      ? [...new Set(body.slugs.map((s) => normalizeSkillSlug(s)).filter(Boolean))]
+      : [];
+    const branchId = normalizeBranchId(body.branchId || "");
+
+    let slugs = explicitSlugs;
+    if (slugs.length === 0) {
+      const protectedBranches = new Set(
+        tree.branches.filter((b) => b.protected).map((b) => b.id),
+      );
+      const scanned = await scanHost(host);
+      if (branchId) {
+        if (protectedBranches.has(branchId)) {
+          throw new Error(
+            "红线保护分支默认不可整支导出，请在列表中单独勾选确认不含敏感信息的 Skill (Protected guardrails branch cannot be bulk-exported; explicitly select individual skills)",
+          );
+        }
+        const branchSet = collectDescendantBranchIds(tree, branchId);
+        slugs = scanned.skills
+          .map((s) => s.slug)
+          .filter(
+            (slug) =>
+              branchSet.has(tree.assignments[slug]) &&
+              !protectedBranches.has(tree.assignments[slug]),
+          );
+      } else {
+        // Default export excludes protected guardrail skills unless explicitly chosen
+        slugs = scanned.skills
+          .map((s) => s.slug)
+          .filter((slug) => !protectedBranches.has(tree.assignments[slug]));
+      }
+    }
+    if (slugs.length === 0) {
+      throw new Error("No exportable skills found (select skills or pick a non-empty branch)");
+    }
+
+    const packed = [];
+    for (const slug of slugs) {
+      const readRes = await readSkill({ host, slug });
+      packed.push({
+        slug: readRes.slug,
+        name: readRes.parsed?.name || readRes.slug,
+        description: readRes.parsed?.description || "",
+        sourceFormat: readRes.parsed?.detectedFormat || "canonical",
+        skillMd: readRes.skillMd,
+        extraFiles: readRes.extraFiles || {},
+      });
+    }
+
+    const bundle = buildSkillBundle({
+      skills: packed,
+      tree,
+      title: body.title || (branchId ? `SCOPE Branch: ${branchId}` : ""),
+      sourceHost: host,
+    });
+    const shareCode = encodeSkillShareCode(bundle);
+    const scriptSkillCount = bundle.skills.filter((s) => s.scriptFiles.length > 0).length;
+    const extraFileCount = bundle.skills.reduce(
+      (sum, s) => sum + Object.keys(s.extraFiles || {}).length,
+      0,
+    );
+
+    return {
+      ok: true,
+      host,
+      bundle,
+      shareCode,
+      shareCodeLength: shareCode.length,
+      stats: {
+        totalSkills: bundle.skills.length,
+        scriptSkillCount,
+        extraFileCount,
+      },
+    };
+  }
+
+  async function importSkillBundle(body = {}) {
+    const primaryHost = String(
+      body.host || (Array.isArray(body.targetHosts) ? body.targetHosts[0] : "") || "",
+    ).trim();
+    if (!primaryHost) throw new Error("Target host is required for import");
+    const targetHosts = Array.isArray(body.targetHosts) && body.targetHosts.length > 0
+      ? [...new Set(body.targetHosts.map((h) => String(h || "").trim()).filter(Boolean))]
+      : [primaryHost];
+    const targets = normalizeTargets(body.targets, SKILL_TARGETS);
+    const mode = body.mode === "symlink" ? "symlink" : "copy";
+    const autoConvert = body.autoConvert !== false;
+    const includeOpenAiYaml = body.includeOpenAiYaml !== false;
+    const onConflict = ["rename", "skip", "overwrite"].includes(body.onConflict)
+      ? body.onConflict
+      : "rename";
+    const includeScripts = Boolean(body.includeScripts);
+    const mergeTree = body.mergeTree !== false;
+    const dryRun = Boolean(body.dryRun);
+
+    const bundle = await resolveSkillBundleInput(body.payload, { fetchImpl });
+    const scanned = await scanHost(primaryHost);
+    const preview = analyzeBundleImport(bundle, scanned.skills, { onConflict });
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        host: primaryHost,
+        targetHosts,
+        preview,
+      };
+    }
+
+    const hasExplicitSelection = Array.isArray(body.selectedSlugs);
+    const selectedSet = hasExplicitSelection
+      ? new Set(body.selectedSlugs.map((s) => normalizeSkillSlug(s)).filter(Boolean))
+      : null;
+
+    const skillBySlug = new Map(bundle.skills.map((s) => [s.slug, s]));
+    const imported = [];
+    const skipped = [];
+    const failed = [];
+    const hostErrors = [];
+    const treeAssignmentsToMerge = {};
+
+    for (const item of preview.items) {
+      if (selectedSet && !selectedSet.has(item.slug)) continue;
+      if (item.action === "skip") {
+        skipped.push({ slug: item.slug, reason: item.conflict });
+        continue;
+      }
+      const rawSkill = skillBySlug.get(item.slug);
+      if (!rawSkill) continue;
+
+      const filteredExtras = {};
+      const strippedScripts = [];
+      for (const [rel, content] of Object.entries(rawSkill.extraFiles || {})) {
+        if (!includeScripts && isScriptRelPath(rel)) {
+          strippedScripts.push(rel);
+          continue;
+        }
+        filteredExtras[rel] = content;
+      }
+
+      const perTarget = preparePerTargetBundles({
+        skillMd: rawSkill.skillMd,
+        extraFiles: filteredExtras,
+        slug: item.targetSlug,
+        targets,
+        autoConvert,
+        includeOpenAiYaml,
+        sourceFormat: rawSkill.sourceFormat,
+        filename: "SKILL.md",
+      });
+
+      const hostResults = {};
+      let succeededHostCount = 0;
+      for (const th of targetHosts) {
+        try {
+          const wr = await execProbe(th, {
+            op: "write_bundle",
+            slug: item.targetSlug,
+            perTarget,
+            mode,
+            overwrite: true,
+          });
+          hostResults[th] = { ok: true, results: wr.results };
+          succeededHostCount += 1;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          hostResults[th] = { ok: false, error: errMsg };
+          hostErrors.push(`${th} (${item.targetSlug}): ${errMsg}`);
+        }
+      }
+      if (succeededHostCount === 0) {
+        failed.push({
+          sourceSlug: item.slug,
+          slug: item.targetSlug,
+          hostResults,
+        });
+        continue;
+      }
+      imported.push({
+        sourceSlug: item.slug,
+        slug: item.targetSlug,
+        action: item.action,
+        strippedScripts,
+        hostResults,
+      });
+      if (item.branchId) {
+        treeAssignmentsToMerge[item.targetSlug] = item.branchId;
+      }
+    }
+
+    let updatedTree = null;
+    if (mergeTree && imported.length > 0) {
+      const treePath = resolvedTreePath();
+      updatedTree = await withSkillTreeLock(treePath, async () => {
+        const tree = await readSkillTree(treePath);
+        const protectedIds = new Set(
+          tree.branches.filter((b) => b.protected).map((b) => b.id),
+        );
+        const existingBranchIds = new Set(tree.branches.map((b) => b.id));
+        const newlyAdded = [];
+        // Pass 1: register all new non-protected branch IDs regardless of order
+        for (const b of bundle.tree?.branches || []) {
+          if (!existingBranchIds.has(b.id) && !protectedIds.has(b.id) && b.id !== "guardrails") {
+            const node = {
+              id: b.id,
+              label: b.label,
+              labelEn: b.labelEn || b.label,
+              parent: "root",
+              protected: false,
+              _desiredParent: b.parent || "root",
+            };
+            tree.branches.push(node);
+            existingBranchIds.add(b.id);
+            newlyAdded.push(node);
+          }
+        }
+        // Pass 2: resolve valid non-protected, cycle-free parent links
+        for (const node of newlyAdded) {
+          const desired = node._desiredParent;
+          delete node._desiredParent;
+          if (
+            desired &&
+            desired !== "root" &&
+            desired !== node.id &&
+            existingBranchIds.has(desired) &&
+            !protectedIds.has(desired) &&
+            desired !== "guardrails"
+          ) {
+            node.parent = desired;
+            if (collectDescendantBranchIds(tree, node.id).has(desired) && desired === node.id) {
+              node.parent = "root";
+            }
+          }
+        }
+        // Guard against cycles across multiple newly added branches
+        for (const node of newlyAdded) {
+          let cur = node.parent;
+          const visited = new Set([node.id]);
+          while (cur && cur !== "root") {
+            if (visited.has(cur)) {
+              node.parent = "root";
+              break;
+            }
+            visited.add(cur);
+            const parentNode = tree.branches.find((b) => b.id === cur);
+            cur = parentNode?.parent || "root";
+          }
+        }
+        for (const [slug, bid] of Object.entries(treeAssignmentsToMerge)) {
+          if (existingBranchIds.has(bid) && !protectedIds.has(bid) && bid !== "guardrails") {
+            tree.assignments[slug] = bid;
+          }
+        }
+        return writeSkillTree(tree, treePath);
+      });
+    }
+
+    return {
+      ok: failed.length === 0 || imported.length > 0,
+      dryRun: false,
+      host: primaryHost,
+      targetHosts,
+      targets,
+      importedCount: imported.length,
+      skippedCount: skipped.length,
+      failedCount: failed.length,
+      imported,
+      skipped,
+      failed,
+      hostErrors,
+      tree: updatedTree,
+    };
+  }
+
   return {
     scanHost,
     readSkill,
@@ -831,5 +1220,9 @@ export function createSkillsService({
     installSkill,
     syncSkills,
     removeSkill,
+    getSkillTree,
+    mutateSkillTree,
+    exportSkillBundle,
+    importSkillBundle,
   };
 }

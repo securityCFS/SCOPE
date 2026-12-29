@@ -16,13 +16,14 @@ export async function peekJsonBody(request) {
   return body;
 }
 
-export async function readJsonBody(request) {
+export async function readJsonBody(request, { maxBytes = 256000 } = {}) {
   if (Object.hasOwn(request, PEEKED_JSON_BODY)) return request[PEEKED_JSON_BODY];
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 256000;
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 256000)
+    if (size > limit)
       throw Object.assign(new Error("请求内容过大"), { statusCode: 413 });
     chunks.push(chunk);
   }

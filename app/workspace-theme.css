@@ -1,26 +1,45 @@
 /* Shared workbench palette. Semantic colours remain reserved for status. */
 [data-ui-theme="dark"] .agent-logo-codex { filter: invert(1); }
 .sidebar-history-row > .agent-logo { margin-right: 5px; }
+/*
+ * Elevation model: --bg is the canvas, --panel floats above it, --panel-2/3 are fills inside a panel.
+ * --inset is a recessed track sitting on the canvas or a panel; --raised is the segment floating in it.
+ */
 .monitor-shell[data-ui-theme="light"], .bridge-gate[data-ui-theme="light"] {
-  --bg: #fff; --panel: #fff; --panel-2: #f6f6f5; --panel-3: #ebebea;
-  --line: #e2e2e0; --line-soft: #ededeb; --text: #242424;
-  --muted: #646461; --muted-2: #858581; --green: #444441; --green-dim: #73736f;
-  --accent-soft: #e9e9e7; --success: #247a5b; --amber: #996111;
-  --red: #b3413b; --blue: #446caa; --surface: #fff;
-  --sidebar: #f8f8f7; --selection: #eaeae8; --hover: #f1f1ef;
-  --button-fill: #252525; --button-text: #fff; --overlay-shadow: 0 12px 36px #0002;
+  --bg: #f6f6f4; --panel: #ffffff; --panel-2: #f4f4f2; --panel-3: #eaeae6;
+  --line: #e2e2dd; --line-soft: #ecece8; --text: #171716;
+  --muted: #60605b; --muted-2: #8a8a84; --green: #3d3d3a; --green-dim: #6c6c67;
+  --accent-soft: #e8e8e3; --success: #16794f; --amber: #a85507;
+  --red: #c93338; --blue: #3561ad; --surface: #ffffff;
+  --sidebar: #f2f2ef; --selection: #e9e9e5; --hover: #f0f0ed;
+  --button-fill: #181817; --button-text: #ffffff;
+  --inset: #ebebe7; --raised: #ffffff;
+  --card-shadow: 0 1px 3px rgba(15, 15, 12, 0.04), 0 1px 2px rgba(15, 15, 12, 0.02);
+  --control-shadow: 0 1px 1.5px rgba(15, 15, 12, 0.04);
+  --overlay-shadow: 0 18px 44px -10px rgba(15, 15, 12, 0.14), 0 4px 12px rgba(15, 15, 12, 0.06), 0 0 0 1px rgba(15, 15, 12, 0.04);
+  --focus-ring: 0 0 0 3px rgba(15, 15, 12, 0.07);
   color: var(--text); color-scheme: light; background: var(--bg);
 }
 .monitor-shell[data-ui-theme="dark"], .bridge-gate[data-ui-theme="dark"] {
-  --bg: #202020; --panel: #252525; --panel-2: #30302f; --panel-3: #3a3a38;
-  --line: #41413f; --line-soft: #353534; --text: #ececea;
-  --muted: #b4b4af; --muted-2: #92928c; --green: #dededb; --green-dim: #acaca6;
-  --accent-soft: #3d3d3b; --success: #7fc9a7; --amber: #dfb575;
-  --red: #ed9389; --blue: #a5bce6; --surface: #252525;
-  --sidebar: #1b1b1b; --selection: #353534; --hover: #30302f;
-  --button-fill: #ededeb; --button-text: #202020; --overlay-shadow: 0 12px 36px #0006;
+  --bg: #121211; --panel: #191918; --panel-2: #21211f; --panel-3: #2a2a27;
+  --line: #2e2e2b; --line-soft: #242422; --text: #eeeeec;
+  --muted: #9e9e97; --muted-2: #75756f; --green: #dcdcd8; --green-dim: #a5a59e;
+  --accent-soft: #2c2c29; --success: #5cc995; --amber: #e5b25d;
+  --red: #f0837a; --blue: #8cb2f2; --surface: #1d1d1c;
+  --sidebar: #0e0e0d; --selection: #282825; --hover: #222220;
+  --button-fill: #f0f0ed; --button-text: #141413;
+  --inset: #1c1c1a; --raised: #2d2d2a;
+  --card-shadow: 0 2px 8px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --control-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --overlay-shadow: 0 24px 52px -12px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --focus-ring: 0 0 0 3px rgba(255, 255, 255, 0.08);
   color: var(--text); color-scheme: dark; background: var(--bg);
 }
+/* Fills tuned for white panels disappear on the porcelain canvas and sidebar, so step them down there. */
+.monitor-shell[data-ui-theme="light"] :is(.session-conversation, .manager-conversation, .setup-callout, .subagent-drawer, .file-preview-drawer) {
+  --panel-2: #ecece8; --hover: #e6e6e1;
+}
+.monitor-shell[data-ui-theme="light"] .host-sidebar { --hover: #eaeae6; --selection: #e5e5e0; }
 .monitor-shell[data-ui-theme], .bridge-gate[data-ui-theme] { background: var(--bg); }
 .monitor-shell[data-ui-theme] .monitor-topbar, .bridge-gate[data-ui-theme] .gate-topbar {
   height: 56px; padding: 0 16px; border-color: var(--line); color: var(--text); background: var(--panel); box-shadow: none;
@@ -28,7 +47,7 @@
 .monitor-shell[data-ui-theme] .scope-mark, .bridge-gate[data-ui-theme] .scope-mark {
   width: 30px; height: 30px; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 8px; box-shadow: none;
 }
-.monitor-shell[data-ui-theme] .scope-wordmark strong, .bridge-gate[data-ui-theme] .scope-wordmark strong { color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: .015em; }
+.monitor-shell[data-ui-theme] .scope-wordmark strong, .bridge-gate[data-ui-theme] .scope-wordmark strong { color: var(--text); font-size: 14px; font-weight: 650; letter-spacing: .01em; }
 .monitor-shell[data-ui-theme] .scope-wordmark em, .bridge-gate[data-ui-theme] .scope-wordmark em { border: 0; padding-left: 3px; color: var(--muted); font-family: inherit; font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .monitor-shell[data-ui-theme] .operator-name, .monitor-shell[data-ui-theme] .theme-toggle,
 .monitor-shell[data-ui-theme] .host-sidebar-collapse, .monitor-shell[data-ui-theme] .system-status-summary {
@@ -37,9 +56,14 @@
 .monitor-shell[data-ui-theme] .theme-toggle:hover, .monitor-shell[data-ui-theme] .host-sidebar-collapse:hover,
 .monitor-shell[data-ui-theme] .system-status-summary:hover, .monitor-shell[data-ui-theme] .operator-name:hover { color: var(--text); background: var(--hover); }
 .monitor-shell[data-ui-theme] .new-task-button, .monitor-shell[data-ui-theme] .primary-action {
-  border-color: var(--line); color: var(--text); background: var(--panel-2); box-shadow: none; font-weight: 500;
+  border-color: var(--button-fill); color: var(--button-text); background: var(--button-fill); box-shadow: var(--control-shadow); font-weight: 500;
+  transition: background .15s, border-color .15s, transform .08s;
 }
-.monitor-shell[data-ui-theme] .new-task-button:hover, .monitor-shell[data-ui-theme] .primary-action:hover:not(:disabled) { background: var(--hover); opacity: 1; }
+.monitor-shell[data-ui-theme] .new-task-button:hover, .monitor-shell[data-ui-theme] .new-task-button:focus-visible,
+.monitor-shell[data-ui-theme] .primary-action:hover:not(:disabled), .monitor-shell[data-ui-theme] .primary-action:focus-visible:not(:disabled) {
+  border-color: transparent; background: color-mix(in srgb, var(--button-fill) 86%, var(--panel)); opacity: 1;
+}
+.monitor-shell[data-ui-theme] .new-task-button:active, .monitor-shell[data-ui-theme] .primary-action:active:not(:disabled) { transform: translateY(.5px); }
 .monitor-shell[data-ui-theme] .monitor-topbar .operator-name,
 .monitor-shell[data-ui-theme] .monitor-topbar .theme-toggle,
 .monitor-shell[data-ui-theme] .monitor-topbar .new-task-button,
@@ -48,9 +72,16 @@
   height: 32px; min-height: 32px; padding: 0 10px; border-radius: 8px;
   font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; letter-spacing: 0;
 }
+.monitor-shell[data-ui-theme] .monitor-topbar .new-task-button { padding: 0 12px 0 10px; }
+.monitor-shell[data-ui-theme] .monitor-topbar .system-status-summary,
+.monitor-shell[data-ui-theme] .monitor-topbar .topbar-more > summary { border-color: transparent; background: transparent; transition: background .15s, color .15s; }
+.monitor-shell[data-ui-theme] .monitor-topbar .system-status-summary:hover,
+.monitor-shell[data-ui-theme] .monitor-topbar .system-status-menu[open] > summary,
+.monitor-shell[data-ui-theme] .monitor-topbar .topbar-more > summary:hover,
+.monitor-shell[data-ui-theme] .monitor-topbar .topbar-more[open] > summary { color: var(--text); background: var(--hover); }
 .monitor-shell[data-ui-theme] .monitor-topbar .operator-name { border-color: transparent; background: transparent; font-weight: 400; padding: 0 6px; }
 .monitor-shell[data-ui-theme] .monitor-topbar .theme-toggle { width: 32px; padding: 0; border-color: transparent; }
-.monitor-shell[data-ui-theme] .monitor-topbar .topbar-right { align-items: center; gap: 8px; }
+.monitor-shell[data-ui-theme] .monitor-topbar .topbar-right { align-items: center; gap: 6px; }
 .monitor-shell[data-ui-theme] .connection-badge.pending-input-badge { border-color: var(--amber); color: var(--amber); background: var(--panel); }
 .topbar-more { position: relative; }
 .topbar-more > summary {
@@ -60,11 +91,11 @@
 .topbar-more > summary::-webkit-details-marker { display: none; }
 .topbar-more > summary:hover, .topbar-more[open] > summary { color: var(--text); background: var(--hover); }
 .topbar-more > summary i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
-.topbar-more-menu { position: absolute; top: calc(100% + 7px); right: 0; z-index: 90; min-width: 204px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--overlay-shadow); }
-.topbar-more-menu button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: 13px; font-weight: 400; text-align: left; cursor: pointer; }
+.topbar-more-menu { position: absolute; top: calc(100% + 7px); right: 0; z-index: 90; min-width: 212px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: var(--overlay-shadow); }
+.topbar-more-menu button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-family: inherit; font-size: 13px; font-weight: 400; text-align: left; cursor: pointer; }
 .topbar-more-menu button:hover, .topbar-more-menu button:focus-visible { background: var(--hover); }
 .topbar-more-menu small { margin-left: auto; color: var(--red); }
-.topbar-more-divider { height: 1px; margin: 5px 6px; background: var(--line-soft, var(--line)); }
+.topbar-more-divider { height: 1px; margin: 4px 6px; background: var(--line-soft, var(--line)); }
 .topbar-more-meta { margin-left: auto; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 11px; line-height: 1.3; }
 .monitor-shell[data-ui-theme] .operator-editor, .monitor-shell[data-ui-theme] .system-status-popover { color: var(--text); border-color: var(--line); background: var(--panel); box-shadow: var(--overlay-shadow); }
 
@@ -88,60 +119,75 @@
 .monitor-shell[data-ui-theme] .topbar-nav-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
+  gap: 6px;
+  height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--panel-2);
-  color: var(--text);
+  background: transparent;
+  color: var(--muted);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .monitor-shell[data-ui-theme] .topbar-nav-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.monitor-shell[data-ui-theme] .topbar-nav-btn.topbar-search-btn {
+  border-color: var(--line-soft);
+  background: var(--panel-2);
+}
+.monitor-shell[data-ui-theme] .topbar-nav-btn.topbar-search-btn:hover {
+  border-color: var(--line);
   background: var(--hover);
 }
 .monitor-shell[data-ui-theme] .topbar-nav-btn.active {
+  color: var(--text);
   background: var(--selection);
-  border-color: var(--muted-2);
 }
-.monitor-shell[data-ui-theme] .project-nav-heading { padding: 0 7px 8px; color: var(--muted); font-size: 12px; }
+.monitor-shell[data-ui-theme] .project-nav-heading { padding: 0 7px 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .monitor-shell[data-ui-theme] .project-nav-select { padding: 9px 8px; }
-.monitor-shell[data-ui-theme] .project-nav-select strong { font-size: 13px; }
+.monitor-shell[data-ui-theme] .project-nav-row { border-radius: 8px; transition: background .12s; }
+.monitor-shell[data-ui-theme] .project-nav-select strong { font-size: 13px; font-weight: 550; letter-spacing: -.005em; }
+.monitor-shell[data-ui-theme] .project-nav-row.selected .project-nav-select strong { font-weight: 600; }
 .monitor-shell[data-ui-theme] .project-nav-select small, .monitor-shell[data-ui-theme] .project-nav-session { font-size: 11px; }
-.monitor-shell[data-ui-theme] .project-nav-session.selected, .monitor-shell[data-ui-theme] .project-nav-session:hover { color: var(--text); background: var(--selection); }
+.monitor-shell[data-ui-theme] .project-nav-session { transition: background .12s, color .12s; }
+.monitor-shell[data-ui-theme] .project-nav-session:hover { color: var(--text); background: var(--hover); }
+.monitor-shell[data-ui-theme] .project-nav-session.selected, .monitor-shell[data-ui-theme] .project-nav-session.selected:hover { color: var(--text); background: var(--raised); box-shadow: var(--card-shadow), 0 0 0 1px var(--line); font-weight: 500; }
 .monitor-shell[data-ui-theme] .session-column { color: var(--text); background: var(--panel); }
 .monitor-shell[data-ui-theme] .session-column-head { min-height: 76px; height: auto; gap: 12px; padding: 15px 20px; border-color: var(--line-soft); }
 .monitor-shell[data-ui-theme] .session-column-head > div:first-child { min-width: 0; }
 .monitor-shell[data-ui-theme] .column-kicker { overflow: hidden; color: var(--muted-2); font-family: inherit; font-size: 11px; letter-spacing: 0; text-overflow: ellipsis; text-transform: none; white-space: nowrap; }
-.monitor-shell[data-ui-theme] .session-column-head h1 { overflow: hidden; color: var(--text); font-size: 19px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-shell[data-ui-theme] .session-column-head h1 { overflow: hidden; color: var(--text); font-size: 18px; font-weight: 600; letter-spacing: -.015em; text-overflow: ellipsis; white-space: nowrap; }
 .monitor-shell[data-ui-theme] .scan-time { color: var(--muted-2); font-family: inherit; }
 .monitor-shell[data-ui-theme] .scan-time svg { color: var(--success); }
 .monitor-shell[data-ui-theme] .session-tools { padding: 12px 16px 0; border-color: var(--line-soft); background: var(--panel); }
-.monitor-shell[data-ui-theme] .mode-switch { border-color: transparent; background: var(--panel-2); }
+.monitor-shell[data-ui-theme] .mode-switch { border-color: transparent; background: var(--inset); }
 .monitor-shell[data-ui-theme] .mode-switch button, .monitor-shell[data-ui-theme] .status-filters button { color: var(--muted); }
 .monitor-shell[data-ui-theme] .mode-switch button.active, .monitor-shell[data-ui-theme] .status-filters button.active,
-.monitor-shell[data-ui-theme] .category-filters button.active { color: var(--text); border-color: var(--line); background: var(--panel); box-shadow: 0 1px 3px #00000014; }
+.monitor-shell[data-ui-theme] .category-filters button.active { color: var(--text); border-color: transparent; background: var(--raised); box-shadow: var(--card-shadow), 0 0 0 1px var(--line-soft); }
 .monitor-shell[data-ui-theme] .session-search, .monitor-shell[data-ui-theme] .cwd-filter,
 .monitor-shell[data-ui-theme] .history-scan-controls, .monitor-shell[data-ui-theme] .status-filters { border-color: var(--line); color: var(--muted); background: var(--panel); box-shadow: none; }
-.monitor-shell[data-ui-theme] .session-search:focus-within, .monitor-shell[data-ui-theme] .cwd-filter:focus-within { border-color: var(--muted-2); box-shadow: 0 0 0 2px var(--accent-soft); }
-.monitor-shell[data-ui-theme] .session-row { border-color: var(--line-soft); }
+.monitor-shell[data-ui-theme] .session-search:focus-within, .monitor-shell[data-ui-theme] .cwd-filter:focus-within { border-color: var(--muted-2); box-shadow: var(--focus-ring); }
+.monitor-shell[data-ui-theme] .session-row { border-color: var(--line-soft); transition: background .12s; }
 .monitor-shell[data-ui-theme] .session-row:hover { background: var(--hover); }
-.monitor-shell[data-ui-theme] .session-row.selected { background: var(--selection); box-shadow: inset 3px 0 0 var(--muted-2); }
+.monitor-shell[data-ui-theme] .session-row.selected { background: var(--selection); box-shadow: inset 2px 0 0 var(--text); }
 .monitor-shell[data-ui-theme] .session-row strong { color: var(--text); }
 .monitor-shell[data-ui-theme] .column-resizer { width: 7px; min-width: 7px; background: var(--sidebar); }
 .monitor-shell[data-ui-theme] .column-resizer::after { background: var(--line); }
 .monitor-shell[data-ui-theme] .inspector { border-color: var(--line); color: var(--text); background: var(--panel); }
 .monitor-shell[data-ui-theme] .inspector-head { min-height: 76px; padding: 13px 18px; border-color: var(--line-soft); }
-.monitor-shell[data-ui-theme] .inspector-head h2 { color: var(--text); }
+.monitor-shell[data-ui-theme] .inspector-head h2 { color: var(--text); letter-spacing: -.015em; }
 .monitor-shell[data-ui-theme] .inspector-head span, .monitor-shell[data-ui-theme] .inspector-head small { color: var(--muted); }
 .monitor-shell[data-ui-theme] .detail-section, .monitor-shell[data-ui-theme] .session-reply-section,
 .monitor-shell[data-ui-theme] .session-control-section[open], .monitor-shell[data-ui-theme] .session-command-center { border-color: var(--line-soft); color: var(--text); background: var(--panel); }
 .monitor-shell[data-ui-theme] .session-reply-section.is-live { border-color: var(--line); box-shadow: 0 8px 18px #0000000b; }
+/* In chat the rounded composer is the surface; its wrapper must not paint square corners on the canvas. */
+.monitor-shell[data-ui-theme] .session-conversation .session-reply-section, .monitor-shell[data-ui-theme] .session-conversation .session-reply-section.is-live { background: transparent; box-shadow: none; }
 .monitor-shell[data-ui-theme] .dialogue-event, .monitor-shell[data-ui-theme] .dialogue-tool,
 .monitor-shell[data-ui-theme] .quota-card, .monitor-shell[data-ui-theme] .wandb-runs article { border-color: var(--line); color: var(--text); background: var(--panel-2); }
 .monitor-shell[data-ui-theme] .dialogue-event.user { background: var(--selection); }
@@ -190,6 +236,10 @@
 .monitor-shell[data-ui-theme] .category-filters button { border-color: var(--line); color: var(--muted); background: var(--panel-2); }
 .monitor-shell[data-ui-theme] .research-assistant-launcher { border-color: var(--line); color: var(--text); background: var(--panel); box-shadow: var(--overlay-shadow); }
 .monitor-shell[data-ui-theme] .research-assistant-launcher:hover { background: var(--hover); }
+/* Icon-only CTA: the desktop padding would squeeze the glyph inside the 31px mobile button. */
+@media (max-width: 640px) {
+  .monitor-shell[data-ui-theme] .monitor-topbar .new-task-button { padding: 0; }
+}
 @media (max-width: 440px) {
   .monitor-shell[data-ui-theme] .new-task-button { display: inline-flex; }
   .monitor-shell[data-ui-theme] .operator-control { display: none; }

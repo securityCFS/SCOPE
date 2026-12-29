@@ -3620,6 +3620,7 @@ const skillsService = createSkillsService({
   getSnapshot: () => snapshot,
   runSshCommand,
   hostRuntimeConfig,
+  treeFilePath: path.join(STATE_DIR, "skill-tree.json"),
 });
 const handleSkills = skillsRoutes(skillsService, {
   readJsonBody,

@@ -194,20 +194,21 @@
 }
 .center-eyebrow {
   font-size: 11px;
-  color: var(--muted-2);
-  letter-spacing: 0.08em;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: 0.04em;
 }
 .center-page-heading h1 {
   font-size: 23px;
-  line-height: 1.4;
+  line-height: 1.35;
   font-weight: 600;
-  letter-spacing: -0.025em;
-  margin: 8px 0 0;
+  letter-spacing: -0.02em;
+  margin: 6px 0 0;
 }
 .center-page-heading p {
-  margin: 10px 0 0;
+  margin: 8px 0 0;
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.65;
   color: var(--muted);
 }
 .manager-head-actions {
@@ -237,7 +238,7 @@
   justify-content: center;
   gap: 7px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   height: 36px;
   min-height: 36px;
   padding: 0 14px;
@@ -246,25 +247,36 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+  box-shadow: var(--control-shadow);
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s, transform 0.08s;
 }
 .center-primary {
   border: 1px solid var(--button-fill);
   background: var(--button-fill);
   color: var(--button-text);
 }
+/* :where() keeps the disabled guard from out-ranking existing button variants. */
+.center-primary:hover:where(:not(:disabled)) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--button-fill) 86%, var(--panel));
+}
+.center-primary:active:where(:not(:disabled)),
+.center-secondary:active:where(:not(:disabled)) {
+  transform: translateY(0.5px);
+}
 .center-secondary,
 .center-icon-button {
   border: 1px solid var(--line);
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--text);
 }
 .center-icon-button {
   width: 36px;
   padding: 0;
 }
-.center-secondary:hover,
-.center-icon-button:hover {
+.center-secondary:hover:where(:not(:disabled)),
+.center-icon-button:hover:where(:not(:disabled)) {
+  border-color: color-mix(in srgb, var(--muted-2) 40%, var(--line));
   background: var(--hover);
 }
 .workbench-surface button:disabled {
