@@ -671,6 +671,18 @@ export function createTaskHandoffService({
           ? normalizeAgyProfileName(body.targetAgyProfile)
           : String(hostRuntimeConfig?.(host)?.defaultAgyProfile || "")
         : "";
+    const targetCodexProfile =
+      targetProvider === "codex" && typeof body.targetCodexProfile === "string"
+        ? body.targetCodexProfile.trim().slice(0, 64)
+        : "";
+    const recordedTargetProfile =
+      targetProvider === "antigravity"
+        ? targetAgyProfile
+        : targetProvider === "codex"
+          ? targetCodexProfile === "__host_default__"
+            ? "default"
+            : targetCodexProfile
+          : "";
 
     const spawned = await spawnSession({
       host,
@@ -681,6 +693,9 @@ export function createTaskHandoffService({
       effort: String(body.effort || "").trim(),
       permissionMode: String(body.permissionMode || "").trim(),
       ...(targetProvider === "antigravity" ? { agyProfile: targetAgyProfile } : {}),
+      ...(targetProvider === "codex" && targetCodexProfile
+        ? { codexProfile: targetCodexProfile }
+        : {}),
     });
 
     const sessionsToRecord = [];
@@ -700,7 +715,7 @@ export function createTaskHandoffService({
       host,
       sessionId: spawned.sessionId || "",
       key: spawned.key,
-      profile: targetAgyProfile,
+      profile: recordedTargetProfile,
       title: `${roleLabel} · ${taskTitle}`.slice(0, 140),
       roleLabel,
     });
@@ -723,7 +738,7 @@ export function createTaskHandoffService({
       taskGroup: group,
       target: {
         ...spawned,
-        profile: targetAgyProfile,
+        profile: recordedTargetProfile,
         roleLabel,
       },
       handoffPath,

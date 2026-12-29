@@ -83,7 +83,7 @@ function SessionProfileContent({
     return () => controller.abort();
   }, [host, sessionId, url, refresh, assignment?.verifiedAt]);
 
-  async function apply(action?: "cancel") {
+  async function apply(action?: "cancel" | "unbind") {
     setBusy(true);
     setError("");
     try {
@@ -95,8 +95,9 @@ function SessionProfileContent({
       const result = await readJsonResponse(response, "切换失败");
       if (!response.ok) throw new Error(result.error || "切换失败");
       setData((previous) =>
-        previous ? { ...previous, assignment: result.assignment } : previous,
+        previous ? { ...previous, assignment: result.assignment ?? null } : previous,
       );
+      if (action === "unbind") setDraft(data?.activeProfile || "");
       if (result.assignment?.status === "failed")
         setError(result.assignment.error);
       onChanged();
@@ -160,6 +161,16 @@ function SessionProfileContent({
       >
         核实账号
       </button>
+      {current?.profile && !current?.handoff && current.status === "applied" && (
+        <button
+          className="inline-action"
+          type="button"
+          disabled={busy}
+          onClick={() => apply("unbind")}
+        >
+          解除固定
+        </button>
+      )}
       {current &&
         ["queued", "failed", "waiting-writer"].includes(current.status) && (
           <button

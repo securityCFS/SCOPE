@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Save,
   SquareTerminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { bridgeUrl, hostRuntimeConfig } from "./shared";
@@ -132,6 +133,7 @@ export function AccountsDialog({
     open: boolean;
   } | null>(null);
   const [agySwitchBusy, setAgySwitchBusy] = useState<string | null>(null);
+  const [confirmClearDefaultHost, setConfirmClearDefaultHost] = useState("");
   const [agySwitchStatus, setAgySwitchStatus] = useState<{
     host: string;
     kind: "success" | "error";
@@ -881,25 +883,74 @@ export function AccountsDialog({
                 </span>
                 {supportsProfileManagement && accountProfiles?.defaultAuthPresent && (
                   <div className="agy-profile-card-actions">
-                    {!accountProfiles.activeProfile ? (
-                      <span className="agy-profile-active-badge">
-                        <Check size={12} />
-                        {tr("新会话默认", "New chat default")}
-                      </span>
+                    {confirmClearDefaultHost === accountHost ? (
+                      <>
+                        <button
+                          type="button"
+                          className="danger-secondary-action"
+                          disabled={busyAction === "profile-delete:__host_default__"}
+                          onClick={() => {
+                            setConfirmClearDefaultHost("");
+                            void deleteAuthProfile({
+                              slug: "__host_default__",
+                              name: tr("主机默认登录 (auth.json)", "Host default login (auth.json)"),
+                              ready: true,
+                              active: !accountProfiles.activeProfile,
+                              createdAt: null,
+                              updatedAt: null,
+                              account: accountProfiles.currentAccount || null,
+                            }).then(() => setQuotaRefreshSeq((v) => v + 1));
+                          }}
+                        >
+                          {busyAction === "profile-delete:__host_default__" ? (
+                            <LoaderCircle size={13} className="is-spinning" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
+                          {tr("确认清除默认登录", "Confirm clear")}
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-action"
+                          disabled={busyAction === "profile-delete:__host_default__"}
+                          onClick={() => setConfirmClearDefaultHost("")}
+                        >
+                          {tr("取消", "Cancel")}
+                        </button>
+                      </>
                     ) : (
-                      <button
-                        type="button"
-                        className="primary-action"
-                        disabled={busyAction === "profile-activate:__default__"}
-                        onClick={() => void activateAuthProfile(null)}
-                      >
-                        {busyAction === "profile-activate:__default__" ? (
-                          <LoaderCircle size={13} className="is-spinning" />
+                      <>
+                        {!accountProfiles.activeProfile ? (
+                          <span className="agy-profile-active-badge">
+                            <Check size={12} />
+                            {tr("新会话默认", "New chat default")}
+                          </span>
                         ) : (
-                          <Check size={13} />
+                          <button
+                            type="button"
+                            className="primary-action"
+                            disabled={busyAction === "profile-activate:__default__"}
+                            onClick={() => void activateAuthProfile(null)}
+                          >
+                            {busyAction === "profile-activate:__default__" ? (
+                              <LoaderCircle size={13} className="is-spinning" />
+                            ) : (
+                              <Check size={13} />
+                            )}
+                            {tr("设为新会话默认", "Set as default for new chats")}
+                          </button>
                         )}
-                        {tr("设为新会话默认", "Set as default for new chats")}
-                      </button>
+                        <button
+                          type="button"
+                          className="profile-delete-action"
+                          aria-label={tr("清除设备默认登录 (auth.json)", "Clear host default login (auth.json)")}
+                          title={tr("清除设备默认登录 (~/.codex/auth.json)", "Clear host default login (~/.codex/auth.json)")}
+                          disabled={busyAction === "profile-delete:__host_default__"}
+                          onClick={() => setConfirmClearDefaultHost(accountHost)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
                     )}
                   </div>
                 )}

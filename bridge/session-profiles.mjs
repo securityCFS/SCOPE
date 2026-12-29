@@ -1,8 +1,91 @@
+import { LOCAL_HOST } from "../lib/execution-host.js";
+
+function profileLaunchError(message, statusCode = 400) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
 export function sessionProfileKey(slug) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(slug || "")) {
     throw new Error("Profile 标识无效");
   }
   return `account-${slug}`;
+}
+
+export async function resolveCodexLaunchProfile(
+  hostAlias,
+  rawProfile,
+  {
+    transport = "app-server",
+    localNativeCliSupported = false,
+    listAuthProfiles,
+    checkedProfileSlug = (value) => {
+      const s = typeof value === "string" ? value.trim() : "";
+      sessionProfileKey(s);
+      return s;
+    },
+    newSessionConnectionKey,
+  } = {},
+) {
+  const requested = typeof rawProfile === "string" ? rawProfile.trim() : "";
+  if (!requested) {
+    const connectionKey =
+      typeof newSessionConnectionKey === "function"
+        ? await newSessionConnectionKey(hostAlias)
+        : "active";
+    return {
+      connectionKey,
+      boundProfile: null,
+      explicitHostDefault: false,
+    };
+  }
+  if (hostAlias === LOCAL_HOST && !localNativeCliSupported) {
+    throw profileLaunchError(
+      "当前本机平台不支持多账号 Profile 隔离，请使用本机默认登录",
+      400,
+    );
+  }
+  if (transport === "tmux") {
+    throw profileLaunchError(
+      "终端模式（tmux）暂不支持会话级独立账号隔离，请使用网页会话（App Server）",
+      400,
+    );
+  }
+  const authState =
+    typeof listAuthProfiles === "function"
+      ? await listAuthProfiles(hostAlias)
+      : { profiles: [], defaultAuthPresent: true };
+  if (requested === "__host_default__") {
+    if (authState && authState.defaultAuthPresent === false) {
+      throw profileLaunchError("该设备基础 auth.json 尚未登录可用账号", 400);
+    }
+    return {
+      connectionKey: "active",
+      boundProfile: null,
+      explicitHostDefault: true,
+    };
+  }
+  let slug;
+  try {
+    slug = checkedProfileSlug(requested);
+  } catch (error) {
+    throw profileLaunchError(error.message || "Profile 标识无效", 400);
+  }
+  const matched = (authState?.profiles || []).find(
+    (profile) => profile.slug === slug && profile.ready,
+  );
+  if (!matched) {
+    throw profileLaunchError(
+      `所选 GPT 账号 Profile「${slug}」不存在或尚未完成登录`,
+      400,
+    );
+  }
+  return {
+    connectionKey: sessionProfileKey(slug),
+    boundProfile: matched,
+    explicitHostDefault: false,
+  };
 }
 
 export function profileFromConnection(key) {
@@ -62,6 +145,19 @@ export class SessionProfileAssignments {
         status: "applied", error: null } : null;
       await this.write(host, sessionId, restored);
       return restored;
+    } finally { this.running.delete(key); }
+  }
+
+  async unbind(host, sessionId) {
+    const key = `${host}:${sessionId}`;
+    if (this.running.has(key)) throw new Error("该 Session 正在切换账号，请稍后再试");
+    const current = this.read(host, sessionId);
+    if (!current) return null;
+    this.running.add(key);
+    try {
+      if (profileHandoffPending(current)) await this.restore(host, sessionId, current.handoff.source);
+      await this.write(host, sessionId, null);
+      return null;
     } finally { this.running.delete(key); }
   }
 

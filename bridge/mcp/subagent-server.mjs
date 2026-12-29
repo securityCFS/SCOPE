@@ -90,6 +90,10 @@ export const MCP_TOOLS = [
           type: "string",
           description: "Optional Antigravity profile name (e.g. 'acc2') when provider='antigravity'.",
         },
+        codexProfile: {
+          type: "string",
+          description: "Optional Codex/GPT profile slug (or '__host_default__') when provider='codex'.",
+        },
         host: {
           type: "string",
           description: "Target SCOPE host alias (defaults to '@local').",
@@ -492,6 +496,7 @@ export function createMcpHandler({
         model: args.model || "",
         effort: args.effort || "",
         agyProfile: args.agyProfile || "",
+        ...(args.codexProfile ? { codexProfile: String(args.codexProfile) } : {}),
         ...(args.verifyStartupSec !== undefined ? { verifyStartupSec: args.verifyStartupSec } : {}),
       });
       return data.subagent || data;

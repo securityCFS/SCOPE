@@ -1,6 +1,7 @@
 import { LOCAL_HOST } from "../../lib/execution-host.js";
 import { activityTime } from "../../lib/session-activity.js";
 import { catalogKey } from "../session-catalog/catalog.mjs";
+import { resolveCodexLaunchProfile } from "../session-profiles.mjs";
 import { createGitRunner } from "./git-runner.mjs";
 
 function formatMessagesSummary(messages, maxChars = 4000) {
@@ -54,7 +55,11 @@ export function createBridgePluginServices({
   cliConversations,
   sessionCatalog,
   appServerManager,
+  bindLaunchedSessionProfile,
+  checkedProfileSlug,
   ensureAppServerConnected,
+  listAuthProfiles,
+  localNativeCliSupported = false,
   recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -497,6 +502,8 @@ export function createBridgePluginServices({
       effort = "",
       permissionMode = "",
       agyProfile = undefined,
+      codexProfile = "",
+      profile = "",
       subagentDepth = 0,
       subagentOf = null,
     }) {
@@ -534,17 +541,44 @@ export function createBridgePluginServices({
             : cwd;
         const runtime = hostRuntimeConfig?.(host) || { yolo: true };
         const executable = hostCodexExecutable?.(hostEntry) || "codex";
-        const connectionKey = await newSessionConnectionKey(host);
+        const requestedCodexProfile = String(codexProfile || profile || "").trim();
+        const launchProfile = await resolveCodexLaunchProfile(
+          host,
+          requestedCodexProfile,
+          {
+            transport: "app-server",
+            localNativeCliSupported,
+            listAuthProfiles,
+            checkedProfileSlug,
+            newSessionConnectionKey,
+          },
+        );
+        const yoloValue =
+          permissionMode === "default" || permissionMode === "workspace"
+            ? false
+            : permissionMode === "bypassPermissions" || permissionMode === "yolo"
+              ? true
+              : runtime.yolo !== false;
         const session = await appServerManager.createSession({
           host,
           cwd: resolvedCwd,
           model: model || null,
           effort: effort || null,
-          yolo: permissionMode === "default" ? false : runtime.yolo !== false,
+          yolo: yoloValue,
           executable,
-          connectionKey,
+          connectionKey: launchProfile.connectionKey,
           prompt,
         });
+        if (
+          launchProfile.boundProfile &&
+          typeof bindLaunchedSessionProfile === "function"
+        ) {
+          await bindLaunchedSessionProfile(
+            host,
+            session.sessionId,
+            launchProfile.boundProfile,
+          );
+        }
         await persistAppServerSessions?.();
         notifyClients?.();
         return {

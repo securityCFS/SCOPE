@@ -76,12 +76,21 @@ export function ComposerControls({
   }>({ key: "", seq: 0 });
   const root = useRef<HTMLDivElement>(null);
   const agentHost = agent?.host || "";
+  const preKey = agent ? managementKey(agent) : "";
+  const effectiveAssignment =
+    session?.profileAssignment ||
+    (preKey
+      ? workspace.snapshot.management?.sessions?.[preKey]?.profileAssignment
+      : null) ||
+    null;
   const activeConnKey =
     session?.connectionKey ||
-    (session?.profileAssignment?.status === "applied" &&
-    session.profileAssignment.profile
-      ? `account-${session.profileAssignment.profile}`
-      : "active");
+    (effectiveAssignment?.status === "applied" && effectiveAssignment.profile
+      ? `account-${effectiveAssignment.profile}`
+      : (preKey
+          ? workspace.snapshot.management?.sessions?.[preKey]?.closedSession
+              ?.connectionKey
+          : "") || "active");
   const quotaKey = `${agentHost}:${activeConnKey}`;
   const agentHostInfo = agentHost
     ? workspace.snapshot.hosts.find((host) => host.alias === agentHost) || null
@@ -474,21 +483,23 @@ export function ComposerControls({
                   账号管理
                 </button>
               </div>
-              {session && supportsPerSessionProfile && (
-                <SessionProfileControl
-                  host={agent.host}
-                  sessionId={session.sessionId}
-                  assignment={session.profileAssignment}
-                  url={bridgeUrl}
-                  onChanged={() => {
-                    workspace.reloadModelsForHost(agent.host);
-                    setQuotaRefresh((prev) => ({
-                      key: quotaKey,
-                      seq: prev.key === quotaKey ? prev.seq + 1 : 1,
-                    }));
-                  }}
-                />
-              )}
+              {(session || canStagePreWake) &&
+                agent.rollout &&
+                supportsPerSessionProfile && (
+                  <SessionProfileControl
+                    host={agent.host}
+                    sessionId={session?.sessionId || agent.rollout.id}
+                    assignment={effectiveAssignment}
+                    url={bridgeUrl}
+                    onChanged={() => {
+                      workspace.reloadModelsForHost(agent.host);
+                      setQuotaRefresh((prev) => ({
+                        key: quotaKey,
+                        seq: prev.key === quotaKey ? prev.seq + 1 : 1,
+                      }));
+                    }}
+                  />
+                )}
             </div>
           )}
           {panel !== "account" && !changeable && (

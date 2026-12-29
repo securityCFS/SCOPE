@@ -265,6 +265,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                 host: nextHost,
                 cwd: host?.defaultCwd || host?.agents.find((a) => a.cwd)?.cwd || "",
                 transport: "app-server",
+                profile: "",
                 model: "",
                 effort: "",
                 preLaunchCommand: runtime.preLaunchCommand,
@@ -419,9 +420,18 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                 w.setNewTaskDraft((value) => ({
                   ...value,
                   transport: next as "app-server" | "tmux",
+                  ...(next === "tmux" ? { profile: "" } : {}),
                 }))
               }
             />
+            {w.newTaskDraft.transport === "tmux" && (
+              <small>
+                {tr(
+                  "终端会话（tmux）沿用设备默认 Codex 登录；如需指定独立 GPT 账号请选「网页会话」。",
+                  "Terminal (tmux) sessions use the host default Codex login; choose Web session for per-session GPT accounts.",
+                )}
+              </small>
+            )}
             <label>
               启动前命令
               <textarea

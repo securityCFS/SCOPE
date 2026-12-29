@@ -42,6 +42,7 @@ export function openNewTask(
         host: string;
         cwd: string;
         prompt: string;
+        profile: string;
         model: string;
         effort: string;
         preLaunchCommand: string;
@@ -79,6 +80,7 @@ export function openNewTask(
     host: project?.host || preferredHost?.alias || "",
     cwd: preferredCwd,
     prompt: "",
+    profile: "",
     model: "",
     effort: "",
     preLaunchCommand: runtime.preLaunchCommand,
@@ -103,6 +105,7 @@ export async function browseNewTaskDirectory(
       host: string;
       cwd: string;
       prompt: string;
+      profile: string;
       model: string;
       effort: string;
       preLaunchCommand: string;
@@ -175,6 +178,7 @@ export function chooseNewTaskDirectory(
         host: string;
         cwd: string;
         prompt: string;
+        profile: string;
         model: string;
         effort: string;
         preLaunchCommand: string;
@@ -226,6 +230,7 @@ export async function createTask(
       host: string;
       cwd: string;
       prompt: string;
+      profile: string;
       model: string;
       effort: string;
       preLaunchCommand: string;
@@ -287,6 +292,7 @@ export async function saveNewTaskRuntimeConfig({
     host: string;
     cwd: string;
     prompt: string;
+    profile: string;
     model: string;
     effort: string;
     preLaunchCommand: string;

@@ -6,6 +6,7 @@ export function authRoutes(context) {
     const {
       accountQuotas,
       appServerActiveAuthFailoverJobs,
+      assertProfileNotActivelyWorking,
       assertProfileNotBound,
       auditLifecycle,
       authProfileManager,
@@ -18,6 +19,7 @@ export function authRoutes(context) {
       listAuthProfiles,
       localProfilesSupported = false,
       normalizeProfileName,
+      prepareProfileDeletion,
       publicAuthRestartJob,
       publicProfileFailoverJob,
       readJsonBody,
@@ -141,7 +143,11 @@ export function authRoutes(context) {
         if (!host?.reachable) throw new Error("所选主机当前不可连接");
         assertProfilesSupported(host.alias);
         const profile = normalizeProfileName(body.profileName);
-        assertProfileNotBound(host.alias, profile.slug);
+        if (typeof assertProfileNotActivelyWorking === "function") {
+          assertProfileNotActivelyWorking(host.alias, profile.slug);
+        } else {
+          assertProfileNotBound?.(host.alias, profile.slug);
+        }
         const account =
           (await listAuthProfiles(host.alias)).currentAccount || null;
         await runProfileWrite(host.alias, "save-current", profile, account);
@@ -167,10 +173,12 @@ export function authRoutes(context) {
         );
         if (!host?.reachable) throw new Error("所选主机当前不可连接");
         assertProfilesSupported(host.alias);
-        assertProfileNotBound(
-          host.alias,
-          normalizeProfileName(body.profileName).slug,
-        );
+        const targetSlug = normalizeProfileName(body.profileName).slug;
+        if (typeof assertProfileNotActivelyWorking === "function") {
+          assertProfileNotActivelyWorking(host.alias, targetSlug);
+        } else {
+          assertProfileNotBound?.(host.alias, targetSlug);
+        }
         const job = await authProfileManager.start({
           host: host.alias,
           executable: hostCodexExecutable(host),
@@ -347,42 +355,61 @@ export function authRoutes(context) {
         );
         if (!host?.reachable) throw new Error("所选主机当前不可连接");
         assertProfilesSupported(host.alias);
-        const slug = checkedProfileSlug(body.slug);
+        const isHostDefault = body.slug === "__host_default__";
+        const slug = isHostDefault
+          ? "__host_default__"
+          : checkedProfileSlug(body.slug);
         if (body.confirmation !== `${host.alias}:${slug}`) {
           jsonResponse(response, 400, {
             error: "删除确认与目标主机/Profile 不匹配",
           });
           return true;
         }
-        assertProfileNotBound(host.alias, slug);
         const profiles = await listAuthProfiles(host.alias);
-        const profile = profiles.profiles.find(
-          (candidate) => candidate.slug === slug,
-        );
-        if (!profile) {
-          jsonResponse(response, 404, { error: "Profile 不存在或已经删除" });
-          return true;
+        if (isHostDefault) {
+          if (!profiles?.defaultAuthPresent) {
+            jsonResponse(response, 404, {
+              error: "该设备当前不存在默认登录 auth.json",
+            });
+            return true;
+          }
+        } else {
+          const profile = (profiles?.profiles || []).find(
+            (candidate) => candidate.slug === slug,
+          );
+          if (!profile) {
+            jsonResponse(response, 404, { error: "Profile 不存在或已经删除" });
+            return true;
+          }
         }
-        if (profile.active || profiles.activeProfile === slug) {
-          jsonResponse(response, 409, {
-            error: "当前正在使用的 Profile 不能删除；请先切换到另一套账号",
-          });
-          return true;
-        }
-        const cancelledLoginJobs = await authProfileManager.cancelForProfile(
-          host.alias,
+        const prep =
+          typeof prepareProfileDeletion === "function"
+            ? await prepareProfileDeletion(host.alias, slug)
+            : (assertProfileNotBound?.(host.alias, slug), null);
+        const cancelledLoginJobs = isHostDefault
+          ? 0
+          : await authProfileManager.cancelForProfile(host.alias, slug);
+        const deleted = await deleteAuthProfile(host.alias, slug);
+        await auditLifecycle?.("auth-profile-deleted", {
+          host: host.alias,
           slug,
-        );
-        await deleteAuthProfile(host.alias, slug);
+          removed: Boolean(deleted?.removed ?? true),
+          clearedActive: Boolean(deleted?.clearedActive),
+          promotedProfile: deleted?.promotedProfile || null,
+          unboundSessions: prep?.unboundSessions || 0,
+        });
         jsonResponse(response, 200, {
           ok: true,
           host: host.alias,
           slug,
-          removed: true,
+          removed: Boolean(deleted?.removed ?? true),
+          clearedActive: Boolean(deleted?.clearedActive),
+          promotedProfile: deleted?.promotedProfile || null,
+          unboundSessions: prep?.unboundSessions || 0,
           cancelledLoginJobs,
         });
       } catch (error) {
-        jsonResponse(response, 502, {
+        jsonResponse(response, error.statusCode || 502, {
           error: `删除 Profile 失败：${error.message}`,
         });
       }

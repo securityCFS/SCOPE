@@ -1309,6 +1309,117 @@ function assertProfileNotBound(host, slug) {
   }
 }
 
+function assertProfileNotActivelyWorking(host, slug) {
+  const targetConnKey = sessionProfileKey(slug);
+  const running = appServerManager.sessionRecords().find(
+    (s) =>
+      s.host === host &&
+      (s.connectionKey === targetConnKey ||
+        [
+          sessionProfileAssignment(host, s.sessionId)?.profile,
+          sessionProfileAssignment(host, s.sessionId)?.desiredProfile,
+        ].includes(slug)) &&
+      (s.status === "working" || s.turnStarting),
+  );
+  if (running) {
+    const err = new Error(
+      `该账号正在被执行中的会话（${running.sessionId.slice(0, 8)}）使用，请等待本轮结束后再操作`,
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+}
+
+async function prepareProfileDeletion(host, slug) {
+  if (slug === "__host_default__") {
+    const runningDefault = appServerManager.sessionRecords().find(
+      (s) =>
+        s.host === host &&
+        !profileFromConnection(s.connectionKey) &&
+        (s.status === "working" || s.turnStarting),
+    );
+    if (runningDefault) {
+      const err = new Error(
+        `当前设备基础登录正在被执行中的会话（${runningDefault.sessionId.slice(0, 8)}）使用，请等待本轮结束后再退出默认登录`,
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+    const idleDefaultSessions = appServerManager
+      .sessionRecords()
+      .filter((s) => s.host === host && !profileFromConnection(s.connectionKey));
+    let releasedSessions = 0;
+    for (const s of idleDefaultSessions) {
+      await appServerManager.releaseSession(host, s.sessionId).catch(() => {});
+      releasedSessions += 1;
+    }
+    closeUnboundHostConnections(host);
+    await persistAppServerSessions();
+    notifyClients();
+    return { unboundSessions: 0, releasedSessions };
+  }
+
+  assertProfileNotActivelyWorking(host, slug);
+  const targetConnKey = sessionProfileKey(slug);
+  let unboundSessions = 0;
+  for (const [key, state] of Object.entries(managementState.sessions)) {
+    if (!key.startsWith(`${host}:`)) continue;
+    const sessionId = key.slice(host.length + 1);
+    const matchesProfile = [
+      state?.profileAssignment?.profile,
+      state?.profileAssignment?.desiredProfile,
+    ].includes(slug);
+    const matchesClosedConn = state?.closedSession?.connectionKey === targetConnKey;
+    if (!matchesProfile && !matchesClosedConn) continue;
+    if (matchesProfile && profileHandoffPending(state.profileAssignment)) {
+      await sessionProfiles.cancel(host, sessionId).catch(() => {});
+    }
+    managementState.sessions[key] = {
+      ...managementState.sessions[key],
+      ...(matchesProfile ? { profileAssignment: null } : {}),
+      ...(matchesClosedConn
+        ? {
+            closedSession: {
+              ...managementState.sessions[key].closedSession,
+              connectionKey: "active",
+            },
+          }
+        : {}),
+    };
+    if (matchesProfile) unboundSessions += 1;
+  }
+
+  const idleProfileSessions = appServerManager
+    .sessionRecords()
+    .filter((s) => s.host === host && s.connectionKey === targetConnKey);
+  let releasedSessions = 0;
+  for (const s of idleProfileSessions) {
+    await appServerManager.releaseSession(host, s.sessionId).catch(() => {});
+    releasedSessions += 1;
+  }
+  appServerManager.closeConnection(host, targetConnKey);
+  if (host !== LOCAL_HOST || LOCAL_NATIVE_CLI_SUPPORTED) {
+    await runHostCommand(
+      host,
+      retireScopedAppServerCommand(targetConnKey),
+      "",
+      10_000,
+      50_000,
+    ).catch(() => {});
+    await runHostCommand(
+      host,
+      retireProfileAppServerCommand(`profile-${slug}`),
+      "",
+      10_000,
+      50_000,
+    ).catch(() => {});
+  }
+  await persistManagementState();
+  await persistAppServerSessions();
+  notifyClients();
+  return { unboundSessions, releasedSessions };
+}
+
 function fixedProfileSession(session) {
   return Boolean(profileFromConnection(session.connectionKey) ||
     sessionProfileAssignment(session.host, session.sessionId)?.desiredProfile);
@@ -1327,6 +1438,37 @@ function assertNoPendingProfileMigration(host) {
     !profileFromConnection(s.connectionKey))) {
     throw new Error("该主机还有会话尚未完成独立账号绑定；请先完成或重试这些会话的切换，再修改主机账号");
   }
+}
+
+async function bindLaunchedSessionProfile(host, sessionId, matchedProfile) {
+  const key = sessionKey(host, sessionId);
+  const assignment = matchedProfile
+    ? {
+        profile: matchedProfile.slug,
+        desiredProfile: matchedProfile.slug,
+        status: "applied",
+        ...(matchedProfile.account ? { account: matchedProfile.account } : {}),
+        verifiedAt: new Date().toISOString(),
+        error: null,
+      }
+    : null;
+  const closedSession = managementState.sessions[key]?.closedSession;
+  managementState.sessions[key] = {
+    ...managementState.sessions[key],
+    profileAssignment: assignment,
+    ...(closedSession && matchedProfile
+      ? {
+          closedSession: {
+            ...closedSession,
+            connectionKey: sessionProfileKey(matchedProfile.slug),
+          },
+        }
+      : {}),
+  };
+  await persistManagementState();
+  await persistAppServerSessions();
+  notifyClients();
+  return assignment;
 }
 
 const sessionProfiles = new SessionProfileAssignments({
@@ -3390,7 +3532,7 @@ const handleCliConversations = cliConversationRoutes(cliConversations, { readJso
 cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 const handleMaintenance = maintenanceRoutes(maintenance);
-const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, checkedProfileSlug, findAgent, hostRuntimeConfig, jsonResponse, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, persistAppServerSessions, readInstalledModels, readJsonBody, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
+const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, bindLaunchedSessionProfile, checkedProfileSlug, findAgent, getManagementState: () => managementState, hostRuntimeConfig, jsonResponse, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, persistAppServerSessions, readInstalledModels, readJsonBody, resolveCatalogCodex, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
 const appServerWake = createAppServerWakeController(() => ({
   TAKEOVER_TIMEOUT_MS,
   appServerManager,
@@ -3454,7 +3596,7 @@ const accountQuotas = createAccountQuotaService({
 });
 cliConversations.start();
 process.once("exit", () => cliConversations.stop());
-const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, normalizeProfileName, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
+const handleAccounts = authRoutes(() => ({accountQuotas, appServerActiveAuthFailoverJobs, assertProfileNotActivelyWorking, assertProfileNotBound, auditLifecycle, authProfileManager, authRestartJobs, checkedProfileSlug, deleteAuthProfile, hostCodexExecutable, jsonResponse, latestAuthRestartJob, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, normalizeProfileName, prepareProfileDeletion, publicAuthRestartJob, publicProfileFailoverJob, readJsonBody, readLocalAuthProfiles: () => readLocalAuthProfiles({ localCodex }), runProfileWrite, saveHostRuntimeConfig, snapshot, startAuthRestart}));
 const handleWorkbench = workbenchRoutes(workbench, { readJsonBody, jsonResponse });
 const handleDirectories = directoryRoutes({ local: (input, creating) => localDirectories(input, creating, localCodex.defaultCwd), getHost: alias => snapshot.hosts.find(host => host.alias === alias), run: runSshCommand, readJsonBody, jsonResponse, listScript: REMOTE_DIRECTORY_PROBE, shellQuote, cleanError: cleanSshError });
 const handleRemoteFiles = remoteFileRoutes({
@@ -3510,7 +3652,11 @@ const pluginHostServices = createBridgePluginServices({
   cliConversations,
   sessionCatalog,
   appServerManager,
+  bindLaunchedSessionProfile,
+  checkedProfileSlug,
   ensureAppServerConnected: appServerWake.ensureConnected,
+  listAuthProfiles,
+  localNativeCliSupported: LOCAL_NATIVE_CLI_SUPPORTED,
   recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -3763,6 +3909,8 @@ const handleSessionLifecycle = sessionLifecycleRoutes(() => ({
   appServerManager,
   appServerRestoreFailures,
   auditLifecycle,
+  bindLaunchedSessionProfile,
+  checkedProfileSlug,
   cleanSshError,
   clients,
   codexExecutable,
@@ -3775,6 +3923,7 @@ const handleSessionLifecycle = sessionLifecycleRoutes(() => ({
   hostConfigRestarts,
   hostRuntimeConfig,
   jsonResponse,
+  listAuthProfiles,
   localCodex,
   localDirectory,
   localNativeCliSupported: LOCAL_NATIVE_CLI_SUPPORTED,
