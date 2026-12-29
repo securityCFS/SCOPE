@@ -1,0 +1,45 @@
+.scope-update-anchor { position: relative; }
+.scope-update-popover {
+  position: absolute; inset: calc(100% + 8px) 0 auto auto; z-index: 95;
+  width: min(372px, calc(100vw - 24px)); box-shadow: var(--overlay-shadow); border-radius: 12px;
+  max-height: calc(100dvh - 76px); overflow-y: auto;
+}
+.scope-update-card {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 15px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; font-size: 12px; font-weight: 400; line-height: 1.5;
+  text-align: left; white-space: normal; box-shadow: var(--card-shadow);
+}
+.scope-update-card header, .scope-update-actions, .scope-update-version, .scope-update-command,
+.scope-update-card a { display: flex; align-items: center; gap: 7px; }
+.scope-update-actions, .scope-update-version { flex-wrap: wrap; }
+.scope-update-card strong { font-size: 14px; margin-right: auto; }
+.scope-update-version { color: var(--muted); font-variant-numeric: tabular-nums; }
+.scope-update-version b { color: var(--amber); }
+.scope-update-card a, .scope-update-card small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.scope-update-card a:hover { color: var(--text); }
+.scope-update-card [role="alert"] { color: var(--red); }
+.scope-update-pill, .scope-update-card button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 9px;
+  min-height: 32px; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  font-family: inherit; font-size: 12px; font-weight: 500; border-radius: 8px; cursor: pointer;
+}
+.scope-update-pill { white-space: nowrap; }
+.scope-update-pill.warm {
+  color: var(--amber); border-radius: 20px; border-color: color-mix(in srgb, var(--amber) 28%, var(--line));
+  background: color-mix(in srgb, var(--amber) 9%, var(--panel));
+}
+.scope-update-card button.primary { color: var(--button-text); background: var(--button-fill); }
+.scope-update-card button:disabled { opacity: .5; cursor: default; }
+.scope-update-pill:hover, .scope-update-card button:enabled:hover { box-shadow: var(--focus-ring); }
+.scope-update-command, .scope-update-card pre {
+  padding: 8px; background: var(--panel-2); border-radius: 7px; overflow-wrap: anywhere;
+}
+.scope-update-command code { flex: 1; user-select: all; }
+.scope-update-command button, .scope-update-card header button {
+  min-height: 26px; padding: 0 6px; color: var(--muted); background: transparent; border: none;
+}
+.scope-update-card pre { max-height: 150px; margin: 0; overflow: auto; white-space: pre-wrap; }
+@media (max-width: 700px) {
+  .scope-update-popover { position: fixed; inset: 60px 12px auto auto; }
+}

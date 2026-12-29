@@ -6,6 +6,8 @@ import { SubagentDisplayToggles } from "@/components/subagent-display-toggles";
 import { PeerCoordinationCard } from "@/features/settings/PeerCoordinationCard";
 import { SubagentHistoryCard } from "@/features/settings/SubagentHistoryCard";
 import { TrustedDevicesCard } from "@/features/settings/TrustedDevicesCard";
+import { UpdateStatusCard } from "@/features/updates/UpdateBanner";
+import type { UpdateController } from "@/features/updates/use-update-status";
 import type { WorkbenchConfig, WorkbenchState } from "@/features/command-center/types";
 import type { Host, ModelOption } from "@/features/workspace/types";
 import { bridgeUrl } from "@/features/workspace/shared";
@@ -25,6 +27,7 @@ export function GeneralSettingsTab({
   hosts,
   operatorName,
   onSaveOperatorName,
+  updates,
 }: {
   draft: WorkbenchConfig;
   update: (value: WorkbenchConfig) => void;
@@ -32,6 +35,7 @@ export function GeneralSettingsTab({
   hosts: Host[];
   operatorName: string;
   onSaveOperatorName?: (name: string) => Promise<void>;
+  updates?: UpdateController;
 }) {
   const { tr } = useLocale();
   const {
@@ -242,6 +246,8 @@ export function GeneralSettingsTab({
           <p className={`settings-status-banner ${protoNotice.kind}`}>{protoNotice.text}</p>
         )}
       </div>
+
+      {updates && <UpdateStatusCard updates={updates} />}
 
       <div className="settings-card">
         <div className="settings-card-head">

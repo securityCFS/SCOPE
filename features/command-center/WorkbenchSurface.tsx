@@ -1,5 +1,6 @@
 "use client";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
+import type { UpdateController } from "@/features/updates/use-update-status";
 import { bridgeUrl } from "@/features/workspace/shared";
 import { readJsonResponse } from "@/lib/http-json";
 import type { SettingsTab } from "@/lib/i18n";
@@ -22,6 +23,7 @@ export function WorkbenchSurface({
   workspace,
   settingsTab,
   onSettingsTabChange,
+  updates,
 }: {
   client: WorkbenchClient;
   section: Section;
@@ -29,6 +31,7 @@ export function WorkbenchSurface({
   workspace: WorkspaceController;
   settingsTab?: SettingsTab;
   onSettingsTabChange?: (next: SettingsTab) => void;
+  updates?: UpdateController;
 }) {
   const { tr } = useLocale();
   const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
@@ -114,6 +117,7 @@ export function WorkbenchSurface({
               onTabChange={onSettingsTabChange}
               operatorName={workspace.operatorName}
               onSaveOperatorName={saveOperatorNameFromSettings}
+              updates={updates}
             />
           ) : (
             <>

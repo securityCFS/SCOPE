@@ -58,6 +58,8 @@ import { createSkillsService } from "./skills/service.mjs";
 import { skillsRoutes } from "./skills/routes.mjs";
 import { createAgentApiService } from "./agent-api/service.mjs";
 import { agentApiRoutes } from "./agent-api/routes.mjs";
+import { createUpdateService } from "./updates/service.mjs";
+import { updateRoutes } from "./updates/routes.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -78,6 +80,7 @@ import { codexWorkbenchAdapter } from "./providers/codex-workbench.mjs";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   AppServerManager,
   JsonlAppServerConnection,
@@ -3866,6 +3869,19 @@ const handleAgentApi = agentApiRoutes(agentApiService, {
   readJsonBody,
   jsonResponse,
 });
+const PACKAGE_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+const updateService = createUpdateService({
+  packageRoot: PACKAGE_ROOT,
+});
+const handleUpdates = updateRoutes(updateService, {
+  readJsonBody,
+  jsonResponse,
+  trustedOrigins: TRUSTED_BROWSER_ORIGINS,
+  verifyToken: (token) => subagentService.verifyToken(token),
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -3887,6 +3903,7 @@ const handleSystem = systemRoutes(() => ({
       peerFederation.decorateHosts(snapshot.hosts),
       { window, maxPoints },
     ),
+  getUpdateBootInfo: () => updateService.bootInfo(),
   historicalAgent,
   historicalSessions,
   jsonResponse,
@@ -4016,6 +4033,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handlePeerCoordination(request, response, url)) return;
   if (await handleSkills(request, response, url)) return;
   if (await handleAgentApi(request, response, url)) return;
+  if (await handleUpdates(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;
@@ -4079,6 +4097,7 @@ resourceStatsHistory = updateResourceStatsHistory(
 
 server.listen(PORT, HOST, () => {
   workbench.start();
+  void updateService.check().catch(() => {});
   peerFederation.start().catch((error) =>
     console.error(`peer 联邦启动失败：${error.message}`),
   );

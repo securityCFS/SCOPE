@@ -160,17 +160,39 @@ const childSpecs = [
 ];
 let stopping = false;
 const children = new Set();
+const childrenByName = new Map();
 const restartAttempts = new Map();
 const restartTimers = new Set();
 
 function launchChild(spec) {
   if (stopping) return;
   const startedAt = Date.now();
-  const child = spawn(process.execPath, spec.args, { stdio: "inherit" });
+  const child = spawn(process.execPath, spec.args, {
+    stdio: "inherit",
+    env: { ...process.env, SCOPE_SUPERVISOR_PID: String(process.pid) },
+  });
   children.add(child);
+  childrenByName.set(spec.name, child);
   child.on("exit", (code, signal) => {
     children.delete(child);
+    if (childrenByName.get(spec.name) === child) {
+      childrenByName.delete(spec.name);
+    }
     if (stopping) return;
+    // Intentional self-restart from Bridge (exit 0) refreshes both Bridge and UI cleanly.
+    if (spec.name === "Bridge" && code === 0 && !signal) {
+      restartAttempts.set("Bridge", 0);
+      restartAttempts.set("UI", 0);
+      const uiChild = childrenByName.get("UI");
+      if (uiChild && !uiChild.killed) uiChild.kill("SIGTERM");
+      console.log("[scope] Bridge 请求重启，正在同步刷新 Bridge 与 UI…");
+      const timer = setTimeout(() => {
+        restartTimers.delete(timer);
+        launchChild(spec);
+      }, 300);
+      restartTimers.add(timer);
+      return;
+    }
     const previousAttempts =
       Date.now() - startedAt >= 60_000
         ? 0

@@ -18,6 +18,7 @@ export function systemRoutes(context) {
       enrichAgentRelations,
       getSnapshot,
       getResourceStatsSummary = null,
+      getUpdateBootInfo = null,
       historicalAgent,
       historicalSessions,
       jsonResponse,
@@ -39,9 +40,18 @@ export function systemRoutes(context) {
     if (url.pathname === "/api/health" && _request.method === "GET") {
       const snapshot = getSnapshot();
       const memory = process.memoryUsage();
+      const bootInfo =
+        typeof getUpdateBootInfo === "function" ? getUpdateBootInfo() : null;
       jsonResponse(response, 200, {
         ok: true,
         service: "scope-bridge",
+        ...(bootInfo
+          ? {
+              version: bootInfo.currentVersion,
+              serverBootId: bootInfo.serverBootId,
+              distBuildId: bootInfo.distBuildId,
+            }
+          : {}),
         generatedAt: snapshot.generatedAt,
         scanning: snapshot.scanning,
         clients: clients.size,

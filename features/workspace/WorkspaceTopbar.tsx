@@ -22,6 +22,8 @@ import type { WorkspaceController } from "./use-workspace-controller";
 import type { Section } from "@/features/command-center/types";
 import { ScopeLogo } from "@/components/scope-logo";
 import { PluginTopbarSlots } from "@/features/plugins/PluginConversationSlots";
+import { UpdateTopbarControl } from "@/features/updates/UpdateBanner";
+import type { UpdateController } from "@/features/updates/use-update-status";
 import { useLocale, type SettingsTab } from "@/lib/i18n";
 
 export function WorkspaceTopbar({
@@ -52,6 +54,7 @@ export function WorkspaceTopbar({
   onNavigate,
   onOpenSettings,
   onOpenLayoutPrefs,
+  updates,
 }: Pick<
   WorkspaceController,
   | "setMobileHostsOpen"
@@ -82,6 +85,7 @@ export function WorkspaceTopbar({
   onNavigate?: (next: Section) => void;
   onOpenSettings?: (tab?: SettingsTab) => void;
   onOpenLayoutPrefs?: () => void;
+  updates?: UpdateController;
 }) {
   const { locale, toggleLocale, tr } = useLocale();
   return (
@@ -171,6 +175,7 @@ export function WorkspaceTopbar({
           cwd={selectedProject?.cwd}
           onChanged={refresh}
         />
+        {updates && <UpdateTopbarControl updates={updates} />}
         <details className="system-status-menu">
           <summary className="connection-badge system-status-summary">
             <Wifi size={13} /> {tr("系统状态", "Status")}

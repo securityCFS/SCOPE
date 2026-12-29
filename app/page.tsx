@@ -21,6 +21,7 @@ import { WorkspaceTools } from "@/features/conversation/WorkspaceTools";
 import { managementKey } from "@/features/workspace/shared";
 import { SubmissionDialog } from "@/features/workspace/SubmissionDialog";
 import { WorkspaceTopbar } from "@/features/workspace/WorkspaceTopbar";
+import { useUpdateStatus } from "@/features/updates/use-update-status";
 import { useWorkspaceController } from "@/features/workspace/use-workspace-controller";
 import { useMobileViewport } from "@/features/workspace/hooks/use-mobile-viewport";
 import { LocaleProvider, type SettingsTab } from "@/lib/i18n";
@@ -55,6 +56,7 @@ function HomeShell() {
   const [section, setSection] = useState<Section>("manager");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const workspace = useWorkspaceController();
+  const updates = useUpdateStatus({ bridgeState: workspace.bridgeState });
   const workbench = useWorkbench({ active: section !== "projects" });
   const catalog = useSessionCatalog(workspace);
   const archives = useSessionArchives((host, id) => {
@@ -236,6 +238,7 @@ function HomeShell() {
     >
       <WorkspaceTopbar
         {...navigationWorkspace}
+        updates={updates}
         section={section}
         onNavigate={navigate}
         onOpenLayoutPrefs={() => setLayoutPrefsOpen(true)}
@@ -295,6 +298,7 @@ function HomeShell() {
             workspace={navigationWorkspace}
             settingsTab={settingsTab}
             onSettingsTabChange={setSettingsTab}
+            updates={updates}
           />
         ) : catalog.selected ? (
           <NativeConversation

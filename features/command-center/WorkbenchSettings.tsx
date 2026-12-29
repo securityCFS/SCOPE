@@ -22,6 +22,7 @@ import { AgentsAccountsTab } from "@/features/settings/AgentsAccountsTab";
 import { SkillsSettingsTab } from "@/features/settings/SkillsSettingsTab";
 import { ApiConfigSettingsTab } from "@/features/settings/ApiConfigSettingsTab";
 import { EmailSettingsTab } from "@/features/settings/EmailSettingsTab";
+import type { UpdateController } from "@/features/updates/use-update-status";
 import "@/features/settings/settings-hub.css";
 import { useLocale, type SettingsTab } from "@/lib/i18n";
 
@@ -35,6 +36,7 @@ export function WorkbenchSettings({
   onTabChange,
   operatorName = "Operator",
   onSaveOperatorName,
+  updates,
 }: Pick<WorkbenchClient, "busy" | "mutate"> & {
   state: WorkbenchState;
   hosts: Host[];
@@ -43,6 +45,7 @@ export function WorkbenchSettings({
   onTabChange?: (next: SettingsTab) => void;
   operatorName?: string;
   onSaveOperatorName?: (name: string) => Promise<void>;
+  updates?: UpdateController;
 }) {
   const { tr } = useLocale();
   const [localTab, setLocalTab] = useState<SettingsTab>("general");
@@ -141,6 +144,7 @@ export function WorkbenchSettings({
               hosts={hosts}
               operatorName={operatorName}
               onSaveOperatorName={onSaveOperatorName}
+              updates={updates}
             />
           ) : (
             <AgentsAccountsTab
