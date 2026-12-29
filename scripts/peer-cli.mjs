@@ -9,6 +9,7 @@ import { createPeerStore } from "../bridge/peers/peer-store.mjs";
 const USAGE = `Usage: scope peer <command>
 
   add <id> <baseUrl> [--allow-host H]... [--allow-cwd DIR]... [--deny WORD]... [--poll SEC]
+                     [--same-owner] [--cf-access-id ID --cf-access-secret SECRET] [--clear-headers]
                          Add or replace a peer SCOPE gateway (outbound only)
   login <id> <link>      Consume a single-use login link from the peer's \`scope token --url\`
   logout <id>            Forget the stored gateway session for a peer
@@ -25,6 +26,8 @@ const USAGE = `Usage: scope peer <command>
 Peer hosts appear in the workbench as \`peer:<id>/<alias>\`. Write actions and
 terminals are only allowed on --allow-host hosts, starting under --allow-cwd.`;
 
+const BOOL_FLAGS = new Set(["--clear-headers", "--same-owner"]);
+
 function flagValues(args, name) {
   const values = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -36,6 +39,7 @@ function flagValues(args, name) {
 function positional(args) {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
+    if (BOOL_FLAGS.has(args[i])) continue;
     if (args[i].startsWith("--")) i += 1;
     else out.push(args[i]);
   }
@@ -63,15 +67,35 @@ async function main(argv) {
       if (!id || !baseUrl) throw new Error(USAGE);
       const existing = (await store.readConfig()).peers.find((item) => item.id === id);
       const poll = flagValues(rest, "--poll")[0];
+      const hostFlags = flagValues(rest, "--allow-host");
+      const cwdFlags = flagValues(rest, "--allow-cwd");
+      const denyFlags = flagValues(rest, "--deny");
       const peer = await store.upsertPeer({
         ...(existing || {}),
         id,
         baseUrl,
-        allowedHosts: [...(existing?.allowedHosts || []), ...flagValues(rest, "--allow-host")],
-        allowedCwdPrefixes: [...(existing?.allowedCwdPrefixes || []), ...flagValues(rest, "--allow-cwd")],
-        denylist: [...(existing?.denylist || []), ...flagValues(rest, "--deny")],
+        allowedHosts: [...new Set([...(existing?.allowedHosts || []), ...hostFlags])],
+        allowedCwdPrefixes: [...new Set([...(existing?.allowedCwdPrefixes || []), ...cwdFlags])],
+        denylist: [...new Set([...(existing?.denylist || []), ...denyFlags])],
+        sameOwner: rest.includes("--same-owner") ? true : Boolean(existing?.sameOwner),
         ...(poll ? { pollSeconds: Number(poll) } : {}),
       });
+      if (rest.includes("--clear-headers")) {
+        await store.clearHeaders(peer.id);
+      }
+      const cfId = flagValues(rest, "--cf-access-id")[0];
+      const cfSecret = flagValues(rest, "--cf-access-secret")[0];
+      if (cfId || cfSecret) {
+        if (!cfId || !cfSecret) {
+          throw new Error("请同时提供 --cf-access-id 与 --cf-access-secret");
+        }
+        const prevHeaders = await store.readHeaders(peer.id);
+        await store.writeHeaders(peer.id, {
+          ...prevHeaders,
+          "CF-Access-Client-Id": cfId,
+          "CF-Access-Client-Secret": cfSecret,
+        });
+      }
       console.log(`peer ${peer.id} 已保存到 ${store.configFile}`);
       return;
     }
@@ -79,7 +103,8 @@ async function main(argv) {
       const [id, link] = args;
       if (!id || !link) throw new Error(USAGE);
       const peer = await findPeer(id);
-      const cookie = await createPeerClient().login(peer, link);
+      const headers = await store.readHeaders(peer.id);
+      const cookie = await createPeerClient().login(peer, link, { headers });
       await store.writeCookie(peer.id, cookie);
       console.log(`peer ${peer.id} 登录成功；会话已以 0600 权限保存`);
       return;
@@ -100,9 +125,11 @@ async function main(argv) {
       if (!peers.length) console.log("（尚未配置 peer）");
       for (const peer of peers) {
         const loggedIn = Boolean(await store.readCookie(peer.id));
+        const headers = await store.readHeaders(peer.id);
+        const hasCfAccess = Boolean(headers["CF-Access-Client-Id"]);
         console.log(
           [
-            `${peer.id}  ${peer.baseUrl}  ${loggedIn ? "已登录" : "未登录"}`,
+            `${peer.id}  ${peer.baseUrl}  ${loggedIn ? "已登录" : "未登录"}${peer.sameOwner ? "  (sameOwner)" : ""}${hasCfAccess ? "  (CF-Access Service Token)" : ""}`,
             `  allowedHosts: ${peer.allowedHosts.join(", ") || "(无，仅只读)"}`,
             `  allowedCwdPrefixes: ${peer.allowedCwdPrefixes.join(", ") || "(无，禁止新建会话)"}`,
             `  denylist: ${peer.denylist.length} 项；pollSeconds: ${peer.pollSeconds}`,
@@ -115,7 +142,11 @@ async function main(argv) {
       const peer = await findPeer(args[0]);
       const file = flagValues(rest, "--file")[0];
       const text = file ? await readFile(file, "utf8") : args.slice(1).join(" ");
-      const reasons = scanOutbound(text, { denylist: peer.denylist, allowIps: peer.allowIps });
+      const reasons = scanOutbound(text, {
+        denylist: peer.denylist,
+        allowIps: peer.allowIps,
+        ...(peer.sameOwner ? { identifiers: [] } : {}),
+      });
       if (reasons.length) {
         console.error(`会被拦截：${reasons.join("；")}`);
         process.exitCode = 3;
@@ -130,14 +161,20 @@ async function main(argv) {
       const peer = await findPeer(id);
       const cookie = await store.readCookie(peer.id);
       if (!cookie) throw new Error(`peer ${peer.id} 尚未登录（scope peer login）`);
+      const headers = await store.readHeaders(peer.id);
       const timeout = Number(flagValues(rest, "--timeout")[0]);
       try {
-        const result = await execOnPeer(peer, cookie, {
-          host: `peer:${peer.id}/${host}`,
-          cwd: flagValues(rest, "--cwd")[0] || "",
-          command: remoteCommand,
-          ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout * 1000 } : {}),
-        });
+        const result = await execOnPeer(
+          peer,
+          cookie,
+          {
+            host: `peer:${peer.id}/${host}`,
+            cwd: flagValues(rest, "--cwd")[0] || "",
+            command: remoteCommand,
+            ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout * 1000 } : {}),
+          },
+          { headers },
+        );
         if (result.output) process.stdout.write(`${result.output}\n`);
         process.exitCode = result.exitCode;
       } catch (error) {
@@ -152,10 +189,16 @@ async function main(argv) {
       const peer = await findPeer(id);
       const cookie = await store.readCookie(peer.id);
       if (!cookie) throw new Error(`peer ${peer.id} 尚未登录（scope peer login）`);
-      await shellOnPeer(peer, cookie, {
-        host: `peer:${peer.id}/${host}`,
-        cwd: flagValues(rest, "--cwd")[0] || "",
-      });
+      const headers = await store.readHeaders(peer.id);
+      await shellOnPeer(
+        peer,
+        cookie,
+        {
+          host: `peer:${peer.id}/${host}`,
+          cwd: flagValues(rest, "--cwd")[0] || "",
+        },
+        { headers },
+      );
       return;
     }
     default:

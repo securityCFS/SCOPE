@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeCommands } from "./native-commands.mjs";
 
-export function cliConversationRoutes(service, { readJsonBody, jsonResponse, models, commands, defaultAgyProfile = null }) {
+export function cliConversationRoutes(service, { readJsonBody, jsonResponse, models, commands, defaultAgyProfile = null, decorateEntries = null }) {
   return async (request, response, url) => {
     if (!url.pathname.startsWith("/api/cli-conversations")) return false;
     try {
@@ -54,7 +54,12 @@ export function cliConversationRoutes(service, { readJsonBody, jsonResponse, mod
         });
       } else if (url.pathname === "/api/cli-conversations" && request.method === "GET") {
         const key = url.searchParams.get("key");
-        const result = key ? await service.read(key) : { entries: service.entries() };
+        const rawEntries = key ? null : service.entries();
+        const entries =
+          !key && typeof decorateEntries === "function"
+            ? decorateEntries(rawEntries)
+            : rawEntries;
+        const result = key ? await service.read(key) : { entries };
         if (!result) {
           jsonResponse(response, 404, { error: "会话不存在" });
         } else {

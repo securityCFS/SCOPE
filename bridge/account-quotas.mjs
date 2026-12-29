@@ -5,6 +5,11 @@ import path from "node:path";
 import { normalizeAccountQuota } from "../lib/account-quota.js";
 import { LOCAL_HOST } from "../lib/execution-host.js";
 import { JsonlAppServerConnection } from "./app-server-client.mjs";
+import {
+  readLocalAgentApiEnv,
+  resolveGeminiCliRuntime,
+} from "./local/cli-discovery.mjs";
+import { detectGeminiOrAgyAuth } from "./local/cli-unification.mjs";
 import { runLocalPython } from "./local/python-probe.mjs";
 import { localCommandEnv } from "./transport/host-command.mjs";
 
@@ -83,6 +88,15 @@ def find_exe(preferred):
         return hit
     candidates = [
         home / ".local/bin" / preferred,
+        *(
+            [
+                home / ".local/bin" / (preferred + ".exe"),
+                pathlib.Path(os.environ.get("LOCALAPPDATA") or (home / "AppData/Local")) / "agy/bin" / (preferred + ".exe"),
+                home / "AppData/Local/agy/bin" / (preferred + ".exe"),
+            ]
+            if os.name == "nt" and preferred and not preferred.lower().endswith(".exe")
+            else []
+        ),
         home / ".npm-global/bin" / preferred,
         pathlib.Path("/usr/local/bin") / preferred,
         pathlib.Path("/opt/homebrew/bin") / preferred,
@@ -530,16 +544,17 @@ def _probe_agy_dir(exe, agy_dir, extra_env=None, profile_name=""):
         out["profile"] = profile_name
     tok_path = agy_dir / "antigravity-oauth-token"
     unified = agy_dir / "antigravity-oauth-token-unified"
-    if exe and (unified.is_file() or cfg.get("loginOnly")):
-        # An SSH login can coexist with an older desktop/file account. Ask
-        # the CLI for its actual identity using the same backend as the worker.
+    if exe and (unified.is_file() or cfg.get("loginOnly") or (not profile_name and agy_dir.is_dir() and not tok_path.is_file() and (os.name == "nt" or sys.platform == "darwin"))):
+        # An SSH login or Windows Credential Manager / macOS Keychain account
+        # may not store a plaintext token file in agy_dir. Ask the CLI directly.
         extra_env = dict(extra_env or os.environ)
         if unified.is_file() and not any(extra_env.get(k) for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY")):
             extra_env["SSH_CLIENT"] = "127.0.0.1 0 0"
         try:
             result = run_cli([exe, "login", "--status"], timeout=cli_timeout(5), env=extra_env)
-            out["loggedIn"] = result.returncode == 0
-            match = re.search(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+)", result.stdout or "")
+            combined_out = (result.stdout or "") + "\\n" + (result.stderr or "")
+            out["loggedIn"] = result.returncode == 0 and not re.search(r"not\\s+logged\\s+in|not\\s+signed\\s+in", combined_out, re.I)
+            match = re.search(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+)", combined_out)
             if out["loggedIn"] and match:
                 out["email"] = match[1][:320]
                 out["authMethod"] = "Google OAuth"
@@ -1146,6 +1161,37 @@ export function createAccountQuotaService({
         ]);
         claudeRaw = claudeRes?.claude || null;
         agyRaw = agyRes?.antigravity || null;
+      }
+      if (
+        hostAlias === LOCAL_HOST &&
+        !agyRaw?.installed &&
+        (!agyCfg.executable || agyCfg.executable === "agy" || /gemini/i.test(agyCfg.executable))
+      ) {
+        const geminiRt = resolveGeminiCliRuntime(process.env, process.platform, {
+          configuredExecutable: agyCfg.executable,
+        });
+        if (geminiRt.flavor === "gemini") {
+          const geminiAuth = detectGeminiOrAgyAuth(
+            os.homedir(),
+            "gemini",
+            readLocalAgentApiEnv(),
+          );
+          agyRaw = {
+            installed: true,
+            cliFlavor: "gemini",
+            executable: geminiRt.displayPath || "",
+            loggedIn: geminiAuth.loggedIn,
+            email: geminiAuth.email || "",
+            authMethod:
+              geminiAuth.authMethod || "Gemini CLI (@google/gemini-cli)",
+            defaultModel: "auto",
+            useG1Credits: false,
+            quota: null,
+            quotaError: null,
+            profiles: [],
+            error: null,
+          };
+        }
       }
       if (
         hostAlias === LOCAL_HOST &&

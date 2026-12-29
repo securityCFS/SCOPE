@@ -25,6 +25,15 @@ import { localHistoryReader } from "./local/history.mjs";
 import { LOCAL_HOST, workingDirectory } from "../lib/execution-host.js";
 import { LocalCodexRuntime } from "./local/runtime.mjs";
 import {
+  resolveClaudeRuntime,
+  resolveGeminiCliRuntime,
+} from "./local/cli-discovery.mjs";
+import {
+  inspectLocalPcClis,
+  localCliRoutes,
+  unifyLocalPcClis,
+} from "./local/cli-unification.mjs";
+import {
   LocalAntigravityRuntime,
   createRoutedAntigravityAdapter,
 } from "./local/antigravity.mjs";
@@ -797,7 +806,7 @@ async function recoveryAgent(agent, activeAgent, requestedCwd) {
 }
 
 const runSshCommand = createSshCommand({ inventoryOperations, operationCounts: sshOperationCounts, connectTimeoutMs: SSH_TIMEOUT_MS, audit: auditLifecycle });
-const LOCAL_NATIVE_CLI_SUPPORTED = process.platform !== "win32";
+const LOCAL_NATIVE_CLI_SUPPORTED = true;
 const runHostCommand = createHostCommand(runSshCommand, { allowLocal: LOCAL_NATIVE_CLI_SUPPORTED });
 
 async function resumeAgentInTmux(
@@ -1002,7 +1011,7 @@ async function readInstalledModels(host, force = false, connectionKey = "active"
       spawnConnection: () => {
         if (host.alias === LOCAL_HOST) {
           const localProfile = LOCAL_NATIVE_CLI_SUPPORTED ? target.profile || "" : "";
-          if (LOCAL_NATIVE_CLI_SUPPORTED && hostRuntimeConfig(host.alias).preLaunchCommand) {
+          if (process.platform !== "win32" && LOCAL_NATIVE_CLI_SUPPORTED && hostRuntimeConfig(host.alias).preLaunchCommand) {
             return spawn("bash", ["-c", command], {
               env: localCommandEnv(),
               windowsHide: true,
@@ -1074,6 +1083,24 @@ function spawnRemoteProfileAppServer({ host, executable = "codex", profile }) {
   if (host === LOCAL_HOST) {
     if (!LOCAL_NATIVE_CLI_SUPPORTED) {
       throw new Error("本机当前系统暂不支持独立账号 Profile 登录");
+    }
+    if (process.platform === "win32") {
+      const winProfileHome = path.join(
+        os.homedir(),
+        ".codex",
+        "scope-auth-profiles",
+        profile.slug,
+        "home",
+      );
+      return spawn(
+        resolvedExecutable,
+        ["-c", "cli_auth_credentials_store=file", "app-server", "--listen", "stdio://"],
+        {
+          env: { ...localCommandEnv(), CODEX_HOME: winProfileHome },
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
     }
     return spawn("bash", ["-c", command], {
       env: localCommandEnv(),
@@ -1403,6 +1430,9 @@ async function prepareProfileDeletion(host, slug) {
     releasedSessions += 1;
   }
   appServerManager.closeConnection(host, targetConnKey);
+  if (host === LOCAL_HOST) {
+    await localCodex.retireProfile(slug).catch(() => {});
+  }
   if (host !== LOCAL_HOST || LOCAL_NATIVE_CLI_SUPPORTED) {
     await runHostCommand(
       host,
@@ -3410,7 +3440,11 @@ const antigravityAdapter = createRoutedAntigravityAdapter({
   local: localAntigravity,
   remote: cliAdapter,
   localHost: LOCAL_HOST,
-  preferLocal: !LOCAL_NATIVE_CLI_SUPPORTED,
+  preferLocal: () =>
+    !resolveGeminiCliRuntime(process.env, process.platform, {
+      configuredExecutable:
+        workbench?.store?.read?.()?.config?.providers?.antigravity?.executable || "",
+    }).nativeCli,
 });
 const workbench = new WorkbenchService({
   taskQueueEnabled: deployment.taskQueue,
@@ -3418,14 +3452,20 @@ const workbench = new WorkbenchService({
   snapshot: publicSnapshot,
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
-  allowedLocalProviders: () => [
-    "codex",
-    ...(LOCAL_NATIVE_CLI_SUPPORTED
-      ? ["claude", "antigravity"]
-      : localAntigravity.isAvailable()
-        ? ["antigravity"]
-        : []),
-  ],
+  allowedLocalProviders: () => {
+    const allowed = [];
+    if (localCodex.resolveExecutable()) allowed.push("codex");
+    if (process.platform !== "win32" || resolveClaudeRuntime().available) {
+      allowed.push("claude");
+    }
+    if (
+      process.platform !== "win32" ||
+      resolveGeminiCliRuntime(process.env, process.platform, { localAntigravity }).available
+    ) {
+      allowed.push("antigravity");
+    }
+    return allowed.length ? allowed : ["codex"];
+  },
   adapters: {
     codex: codexWorkbenchAdapter({ archives: sessionArchives, manager: appServerManager, getHost: alias => snapshot.hosts.find(h => h.alias === alias), readModels: readInstalledModels, connectionKey: newSessionConnectionKey }),
     claude: cliAdapter,
@@ -3495,7 +3535,13 @@ function resolveCatalogCodex(host, sessionId) {
     return null;
   }
 }
-const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody, resolveCodex: resolveCatalogCodexEntry });
+const handleCatalog = catalogRoutes(sessionCatalog, {
+  jsonResponse,
+  readJsonBody,
+  resolveCodex: resolveCatalogCodexEntry,
+  decorateState: (state) => peerFederation.decorateCatalogState(state),
+  resolvePeerCodex: (key) => peerFederation.resolveCatalogCodex(key),
+});
 const nativeModels = new NativeModels({
   hosts: () => snapshot.hosts,
   run: runHostCommand,
@@ -3533,7 +3579,14 @@ const cliConversations = await new CliConversations({
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
 }).load();
-const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands, defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "" });
+const handleCliConversations = cliConversationRoutes(cliConversations, {
+  readJsonBody,
+  jsonResponse,
+  models: nativeModels,
+  commands: nativeCommands,
+  defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
+  decorateEntries: (entries) => peerFederation.decorateCliEntries(entries),
+});
 cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 const handleMaintenance = maintenanceRoutes(maintenance);
@@ -3871,6 +3924,29 @@ const handleAgentApi = agentApiRoutes(agentApiService, {
   readJsonBody,
   jsonResponse,
 });
+const handleLocalClis = localCliRoutes({
+  inspect: () =>
+    inspectLocalPcClis({
+      localAntigravity,
+      probeVersions: true,
+    }),
+  unify: async (body = {}) => {
+    const operatorName =
+      typeof body?.operatorName === "string" && body.operatorName.trim()
+        ? body.operatorName.trim()
+        : managementState.operatorName;
+    return unifyLocalPcClis({
+      operatorName,
+      localAntigravity,
+    });
+  },
+  readJsonBody,
+  jsonResponse,
+  onSynced: async () => {
+    await scanAll({ force: true, hosts: [LOCAL_HOST] }).catch(() => {});
+    await sessionCatalog.refresh(true).catch(() => {});
+  },
+});
 const PACKAGE_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -4072,6 +4148,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handlePeerCoordination(request, response, url)) return;
   if (await handleSkills(request, response, url)) return;
   if (await handleAgentApi(request, response, url)) return;
+  if (await handleLocalClis(request, response, url)) return;
   if (await handleUpdates(request, response, url)) return;
   if (await handleSchedules(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;

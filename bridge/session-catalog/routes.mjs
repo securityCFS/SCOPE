@@ -1,10 +1,19 @@
-export function catalogRoutes(catalog, { jsonResponse, readJsonBody, resolveCodex }) {
+import { createHash } from "node:crypto";
+
+export function catalogRoutes(catalog, { jsonResponse, readJsonBody, resolveCodex, decorateState = null, resolvePeerCodex = null }) {
   return async (request, response, url) => {
     if (!url.pathname.startsWith("/api/session-catalog")) return false;
     try {
       if (url.pathname === "/api/session-catalog" && request.method === "GET") {
         void catalog.refresh();
-        const { state, etag } = catalog.state();
+        let { state, etag } = catalog.state();
+        if (typeof decorateState === "function") {
+          const decorated = decorateState(state);
+          if (decorated && decorated !== state) {
+            state = decorated;
+            etag = `"${createHash("sha1").update(JSON.stringify(state)).digest("hex")}"`;
+          }
+        }
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("ETag", etag);
         if (request.headers["if-none-match"] === etag) { response.writeHead(304); response.end(); }
@@ -24,7 +33,14 @@ export function catalogRoutes(catalog, { jsonResponse, readJsonBody, resolveCode
           version: url.searchParams.get("version"),
         }));
       } else if (url.pathname === "/api/session-catalog/select" && request.method === "POST") {
-        const entry = catalog.get((await readJsonBody(request)).key);
+        const rawKey = (await readJsonBody(request)).key;
+        const peerAgent =
+          typeof resolvePeerCodex === "function" ? resolvePeerCodex(rawKey) : null;
+        if (peerAgent) {
+          jsonResponse(response, 200, { agent: peerAgent });
+          return true;
+        }
+        const entry = catalog.get(rawKey);
         if (!entry || entry.provider !== "codex") throw new Error("不是 Codex 会话");
         jsonResponse(response, 200, { agent: resolveCodex(entry) });
       } else jsonResponse(response, 404, { error: "接口不存在" });

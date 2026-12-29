@@ -20,6 +20,7 @@ STATE_FILE = SCOPE_CFG_DIR / "agent-api.json"
 ENV_FILE = SCOPE_CFG_DIR / "agent-api.env"
 CLAUDE_SETTINGS_FILE = home / ".claude" / "settings.json"
 CODEX_CONFIG_FILE = home / ".codex" / "config.toml"
+GEMINI_ENV_FILE = home / ".gemini" / ".env"
 
 PROVIDERS = ("claude", "codex", "antigravity")
 MANAGED_CLAUDE_BASE_KEYS = (
@@ -152,6 +153,38 @@ def apply_codex_native(entry):
         atomic_write(CODEX_CONFIG_FILE, out, 0o600)
     elif CODEX_CONFIG_FILE.is_file() and (existing != (cleaned + ("\n" if cleaned else ""))):
         atomic_write(CODEX_CONFIG_FILE, (cleaned + "\n") if cleaned else "", 0o600)
+
+def apply_gemini_native(entry):
+    existing_lines = []
+    if GEMINI_ENV_FILE.is_file():
+        try:
+            existing_lines = [
+                ln for ln in GEMINI_ENV_FILE.read_text(encoding="utf-8").splitlines()
+                if "# scope-agent-api" not in ln
+            ]
+        except OSError:
+            existing_lines = []
+    while existing_lines and not existing_lines[-1].strip():
+        existing_lines.pop()
+    managed = []
+    if entry.get("enabled"):
+        if entry.get("apiKey"):
+            managed.append(f'GEMINI_API_KEY={toml_quote(entry["apiKey"])}  # scope-agent-api')
+        if entry.get("baseUrl"):
+            managed.append(f'GOOGLE_GEMINI_BASE_URL={toml_quote(entry["baseUrl"])}  # scope-agent-api')
+        if entry.get("model"):
+            managed.append(f'GEMINI_MODEL={toml_quote(entry["model"])}  # scope-agent-api')
+        for ek, ev in (entry.get("extraEnv") or {}).items():
+            if ek and ev:
+                managed.append(f"{ek}={toml_quote(ev)}  # scope-agent-api")
+    combined = [*existing_lines, *managed]
+    if combined:
+        atomic_write(GEMINI_ENV_FILE, "\n".join(combined) + "\n", 0o600)
+    elif GEMINI_ENV_FILE.is_file():
+        try:
+            GEMINI_ENV_FILE.unlink()
+        except OSError:
+            pass
 
 def write_env_file(state):
     exports = [
@@ -328,6 +361,8 @@ if op == "save":
         apply_claude_native(entry, prev_extra_keys)
     elif p == "codex":
         apply_codex_native(entry)
+    elif p == "antigravity":
+        apply_gemini_native(entry)
     print(json.dumps(build_public_view(state), ensure_ascii=False))
     sys.exit(0)
 

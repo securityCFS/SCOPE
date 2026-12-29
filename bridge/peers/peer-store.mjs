@@ -46,6 +46,45 @@ function stringList(value) {
     : [];
 }
 
+function normalizeCwdPrefix(prefix) {
+  const norm = String(prefix || "")
+    .trim()
+    .replace(/^\\\\\?\\([A-Za-z]:[\\/])/, "$1")
+    .replace(/^\/\/\?\/([A-Za-z]:\/)/, "$1")
+    .replaceAll("\\", "/");
+  return norm.endsWith("/") ? norm : `${norm}/`;
+}
+
+const HEADER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
+const RESERVED_HEADERS = new Set([
+  "cookie",
+  "host",
+  "content-length",
+  "content-type",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+]);
+
+export function sanitizePeerHeaders(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const name = String(key || "").trim();
+    const val = typeof value === "string" ? value.trim() : "";
+    if (!name || !val) continue;
+    if (!HEADER_NAME_RE.test(name)) throw new Error(`peer 请求头名称无效：${name}`);
+    if (RESERVED_HEADERS.has(name.toLowerCase())) {
+      throw new Error(`不允许覆盖保留请求头：${name}`);
+    }
+    if (/[\r\n\x00-\x1f]/.test(val)) {
+      throw new Error(`peer 请求头 ${name} 包含非法控制字符`);
+    }
+    out[name] = val;
+  }
+  return out;
+}
+
 export function normalizePeer(raw) {
   if (!raw || typeof raw !== "object") throw new Error("peer 配置必须是对象");
   const id = String(raw.id || "").trim();
@@ -68,11 +107,10 @@ export function normalizePeer(raw) {
     id,
     baseUrl: base.origin,
     allowedHosts: stringList(raw.allowedHosts),
-    allowedCwdPrefixes: stringList(raw.allowedCwdPrefixes).map((prefix) =>
-      prefix.endsWith("/") ? prefix : `${prefix}/`,
-    ),
+    allowedCwdPrefixes: stringList(raw.allowedCwdPrefixes).map(normalizeCwdPrefix),
     denylist: stringList(raw.denylist),
     allowIps: stringList(raw.allowIps),
+    sameOwner: Boolean(raw.sameOwner),
     pollSeconds: Number.isFinite(pollSeconds) ? Math.min(300, Math.max(5, pollSeconds)) : 15,
   };
 }
@@ -83,6 +121,10 @@ export function createPeerStore(stateDir) {
   const cookieFile = (id) => {
     if (!PEER_ID.test(id)) throw new Error(`peer id 无效：${id}`);
     return path.join(cookieDir, `${id}.cookie`);
+  };
+  const headersFile = (id) => {
+    if (!PEER_ID.test(id)) throw new Error(`peer id 无效：${id}`);
+    return path.join(cookieDir, `${id}.headers.json`);
   };
 
   async function readConfig() {
@@ -124,6 +166,7 @@ export function createPeerStore(stateDir) {
       const { peers } = await readConfig();
       await writeConfig({ peers: peers.filter((item) => item.id !== id) });
       await rm(cookieFile(id), { force: true });
+      await rm(headersFile(id), { force: true });
     },
     async readCookie(id) {
       try {
@@ -141,6 +184,34 @@ export function createPeerStore(stateDir) {
     },
     async clearCookie(id) {
       await rm(cookieFile(id), { force: true });
+    },
+    async readHeaders(id) {
+      try {
+        const raw = JSON.parse(await readFile(headersFile(id), "utf8"));
+        return sanitizePeerHeaders(raw);
+      } catch (error) {
+        if (error.code === "ENOENT") return {};
+        throw error;
+      }
+    },
+    async writeHeaders(id, rawHeaders) {
+      const sanitized = sanitizePeerHeaders(rawHeaders);
+      if (!Object.keys(sanitized).length) {
+        await rm(headersFile(id), { force: true });
+        return {};
+      }
+      await mkdir(cookieDir, { recursive: true, mode: 0o700 });
+      await chmod(cookieDir, 0o700);
+      await writeFile(
+        headersFile(id),
+        `${JSON.stringify(sanitized, null, 2)}\n`,
+        { mode: 0o600 },
+      );
+      await chmod(headersFile(id), 0o600);
+      return sanitized;
+    },
+    async clearHeaders(id) {
+      await rm(headersFile(id), { force: true });
     },
   };
 }

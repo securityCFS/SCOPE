@@ -50,20 +50,29 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   const { newSession: newSessionSlots } = usePluginSlots();
   const [slotEnabled, setSlotEnabled] = useState<Record<string, boolean>>({});
   const [slotFields, setSlotFields] = useState<Record<string, Record<string, string>>>({});
+  const selectedHostEntry = w.snapshot.hosts.find(
+    (item) => item.alias === w.newTaskDraft.host,
+  );
   const localHostEntry = w.snapshot.hosts.find(
     (item) => item.alias === LOCAL_HOST,
   );
+  const targetLocalEntry =
+    selectedHostEntry?.kind === "local" ? selectedHostEntry : localHostEntry;
   const localProviderSupported =
     provider === "codex"
-      ? Boolean(localHostEntry?.reachable)
+      ? Boolean(targetLocalEntry?.localProviders?.codex ?? targetLocalEntry?.reachable)
       : Boolean(
-          localHostEntry?.localProviders?.[provider] ??
-            localHostEntry?.nativeCliSupported,
+          targetLocalEntry?.localProviders?.[provider] ??
+            targetLocalEntry?.nativeCliSupported,
         );
   const hostBlockedForCli =
-    provider !== "codex" &&
-    w.newTaskDraft.host === LOCAL_HOST &&
+    (w.newTaskDraft.host === LOCAL_HOST || selectedHostEntry?.kind === "local") &&
     !localProviderSupported;
+  const antigravityChoiceLabel =
+    (w.newTaskDraft.host === LOCAL_HOST || selectedHostEntry?.kind === "local") &&
+    targetLocalEntry?.localCliFlavors?.antigravity === "gemini"
+      ? "Gemini CLI"
+      : "Antigravity";
   const agyName = useAgyAccountName(w.newTaskDraft.host || "");
   const activeAgyAuth =
     agyAuthCache?.host === w.newTaskDraft.host ? agyAuthCache.auth : null;
@@ -229,7 +238,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
           </button>
         </header>
         <fieldset disabled={busy} className="new-conversation-fields">
-          <NewAgentChoice value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(next === "antigravity" ? (hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "") : ""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
+          <NewAgentChoice antigravityLabel={antigravityChoiceLabel} value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(next === "antigravity" ? (hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "") : ""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
           <ChoiceMenu
             label={tr("设备", "Device")}
             fieldLabel={tr("设备", "Device")}
@@ -238,9 +247,9 @@ function Dialog({ workspace: w }: { workspace: Props }) {
               { value: "", label: tr("选择设备", "Select host") },
               ...w.snapshot.hosts.map((host) => {
                 const localReady =
-                  host.alias === LOCAL_HOST
+                  host.alias === LOCAL_HOST || host.kind === "local"
                     ? provider === "codex"
-                      ? Boolean(host.reachable)
+                      ? Boolean(host.localProviders?.codex ?? host.reachable)
                       : Boolean(
                           host.localProviders?.[provider] ??
                             host.nativeCliSupported,

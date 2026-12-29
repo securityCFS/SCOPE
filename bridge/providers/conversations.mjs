@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { LOCAL_HOST, workingDirectory } from "../../lib/execution-host.js";
 import { inferCrossModelSubagentOf } from "../../lib/subagent-detect.js";
+import { resolveGeminiCliRuntime } from "../local/cli-discovery.mjs";
 import {
   formatUserPromptPreview,
   normalizeTurnAttachments,
@@ -129,10 +130,35 @@ export class CliConversations {
       if (entry.expiresAt && entry.expiresAt <= now) cache.delete(id);
     }
   }
-  localAdapterFor(host, provider) {
-    if (host !== LOCAL_HOST || this.allowLocal) return null;
+  localAdapterFor(host, provider, hints = null) {
+    if (host !== LOCAL_HOST) return null;
     const candidate = this.localAdapters?.[provider];
-    return candidate?.isAvailable?.() ? candidate : null;
+    if (!this.allowLocal) {
+      return candidate?.isAvailable?.() ? candidate : null;
+    }
+    if (provider === "antigravity") {
+      const isDesktopHint = Boolean(
+        hints?.desktop || hints?.job?.localDesktop || hints?.localDesktop,
+      );
+      if (isDesktopHint) {
+        return candidate?.isAvailable?.() ? candidate : null;
+      }
+      const isExplicitCliHint = Boolean(
+        hints?.geminiCli ||
+          hints?.cliFlavor === "gemini" ||
+          hints?.cliFlavor === "agy",
+      );
+      if (isExplicitCliHint) {
+        return null;
+      }
+      if (!candidate?.isAvailable?.()) return null;
+      const config = this.settings?.(provider, host) || {};
+      const rt = resolveGeminiCliRuntime(process.env, process.platform, {
+        configuredExecutable: config.executable,
+      });
+      if (!rt.nativeCli) return candidate;
+    }
+    return null;
   }
   async load() {
     let needsSave = false;
@@ -205,7 +231,7 @@ export class CliConversations {
   }
   entries() {
     return [...this.sessions.values()].map((session) => {
-      const { key, host, provider, sessionId, cwd, projectCwdPinned, title, model, status, updatedAt, phase, subagents, agyProfile, agyHistoryProfile } = session;
+      const { key, host, provider, sessionId, cwd, projectCwdPinned, title, model, status, updatedAt, phase, subagents, agyProfile, agyHistoryProfile, desktop, geminiCli, cliFlavor } = session;
       const subagentOf =
         (typeof this.lookupSubagent === "function"
           ? this.lookupSubagent({ key, host, provider, sessionId: sessionId || "" })
@@ -224,6 +250,9 @@ export class CliConversations {
         updatedAt,
         phase,
         managed: true,
+        ...(desktop ? { desktop: true } : {}),
+        ...(geminiCli ? { geminiCli: true } : {}),
+        ...(cliFlavor ? { cliFlavor } : {}),
         ...(projectCwdPinned ? { projectCwdPinned: true } : {}),
         ...(provider === "antigravity" ? { profile: agyHistoryProfile ?? agyProfile ?? "", agyProfile: agyProfile ?? "" } : {}),
         ...(subagentOf ? { subagentOf } : {}),
@@ -480,7 +509,43 @@ export class CliConversations {
     if (!rawPrompt && !hasRawAttachments) throw new Error("请输入消息（不超过 60000 字符）");
     if (!["claude", "antigravity"].includes(provider)) throw new Error("不支持此 Agent");
     const host = session?.host || existing?.host || body.host;
-    const localAdapter = this.localAdapterFor(host, provider);
+    const isDesktopSession =
+      host === LOCAL_HOST &&
+      provider === "antigravity" &&
+      Boolean(session?.desktop || session?.job?.localDesktop || existing?.desktop);
+    const isGeminiCliSession =
+      host === LOCAL_HOST &&
+      provider === "antigravity" &&
+      !isDesktopSession &&
+      Boolean(
+        session?.geminiCli ||
+          existing?.geminiCli ||
+          session?.cliFlavor === "gemini" ||
+          existing?.cliFlavor === "gemini",
+      );
+    const isExistingAgyCliSession =
+      host === LOCAL_HOST &&
+      provider === "antigravity" &&
+      !isDesktopSession &&
+      !isGeminiCliSession &&
+      Boolean(session?.sessionId || existing?.sessionId);
+    const targetCliFlavor = isGeminiCliSession
+      ? "gemini"
+      : isExistingAgyCliSession
+        ? "agy"
+        : "";
+    if (isDesktopSession && !this.localAdapters?.antigravity?.isAvailable?.()) {
+      const err = new Error(
+        "本机 Antigravity Desktop 当前未运行；请先启动 Antigravity 桌面客户端后再唤醒此桌面会话。",
+      );
+      err.beforeLaunch = true;
+      throw err;
+    }
+    const localAdapter = this.localAdapterFor(host, provider, {
+      desktop: isDesktopSession,
+      geminiCli: isGeminiCliSession,
+      cliFlavor: targetCliFlavor,
+    });
     if (host === LOCAL_HOST && !this.allowLocal && !localAdapter) throw new Error("Claude / Antigravity 网页会话暂需选择远程设备；本机历史可浏览");
     if (!this.hostAvailable(host, provider)) throw new Error("设备当前离线");
     const defaultProfile =
@@ -535,15 +600,16 @@ export class CliConversations {
       agyExpectedEmail = body.expectedEmail.trim().toLowerCase().slice(0, 320);
     }
     const agyNeedsProbe =
+      !localAdapter &&
       provider === "antigravity" &&
       (Boolean(model) || Boolean(effort) || permissionMode === "auto" || permissionMode === "plan");
     const agyModelOpts = agyProfile ? { agyProfile } : undefined;
     const preflightTasks = [];
-    if (rawPrompt && this.commands?.validate) {
+    if (!localAdapter && rawPrompt && this.commands?.validate) {
       preflightTasks.push(this.commands.validate(host, provider, cwd, rawPrompt));
     }
     let agyResolveTask = null;
-    if (provider === "claude") {
+    if (provider === "claude" && !localAdapter) {
       if (this.models?.validateClaudeOptions) {
         preflightTasks.push(this.models.validateClaudeOptions(host, model, effort, permissionMode));
       }
@@ -557,7 +623,7 @@ export class CliConversations {
       })();
       preflightTasks.push(agyResolveTask);
     }
-    if (resumeId && this.lifecycle) {
+    if (resumeId && this.lifecycle && !localAdapter) {
       const lockOptions = deferred
         ? { agyProfile: historyProfile, agyTargetProfile: agyProfile }
         : historyProfile ? { agyProfile: historyProfile } : undefined;
@@ -583,6 +649,7 @@ export class CliConversations {
       body.subagentOf && typeof body.subagentOf === "object"
         ? body.subagentOf
         : inferCrossModelSubagentOf({ cwd, prompt: rawPrompt });
+    const activeAdapter = localAdapter || this.adapter;
     if (!session) {
       const key = existing?.key || `cli:${randomUUID()}`;
       session = {
@@ -591,6 +658,9 @@ export class CliConversations {
         cwd,
         provider,
         sessionId: existing?.sessionId || null,
+        ...(isDesktopSession || activeAdapter.localDesktop === true ? { desktop: true } : {}),
+        ...(isGeminiCliSession ? { geminiCli: true, cliFlavor: "gemini" } : {}),
+        ...(targetCliFlavor && !isGeminiCliSession ? { cliFlavor: targetCliFlavor } : {}),
         ...(agyProfile ? { agyProfile } : {}),
         ...(explicitSubagentOf ? { subagentOf: explicitSubagentOf } : {}),
         title: (rawPrompt || attachments.map((a) => a.name).join(", ")).slice(0, 120),
@@ -598,6 +668,15 @@ export class CliConversations {
       };
       this.sessions.set(key, session);
     } else {
+      if (isDesktopSession || activeAdapter.localDesktop === true) {
+        session.desktop = true;
+      }
+      if (isGeminiCliSession) {
+        session.geminiCli = true;
+        session.cliFlavor = "gemini";
+      } else if (targetCliFlavor && !session.cliFlavor) {
+        session.cliFlavor = targetCliFlavor;
+      }
       if (deferred) {
         session.agyHistoryProfile = historyProfile;
         session.agyFallbackProfile = session.agyProfile ?? "";
@@ -608,7 +687,6 @@ export class CliConversations {
         session.subagentOf = explicitSubagentOf;
       }
     }
-    const activeAdapter = localAdapter || this.adapter;
     const task = {
       id: randomUUID(),
       host,
@@ -617,6 +695,7 @@ export class CliConversations {
       interactive: true,
       supportsControl: activeAdapter.supportsControl !== false,
       localDesktop: activeAdapter.localDesktop === true,
+      ...(targetCliFlavor ? { cliFlavor: targetCliFlavor } : {}),
       prompt: effectivePrompt,
       permissionMode,
       effort,
@@ -649,6 +728,9 @@ export class CliConversations {
         session.sessionId = launched.sessionId;
         task.conversationId = launched.conversationId || launched.sessionId;
         task.launchedAt = launched.launchedAt || Date.now();
+      }
+      if (launched?.kind === "local-antigravity") {
+        task.remote = launched;
       }
       session.status = "running";
       session.turns.at(-1).status = "running";
@@ -770,7 +852,10 @@ export class CliConversations {
         control.answers = body.answers;
       }
     } else if (body.action !== "stop") throw new Error("不支持的控制操作");
-    const activeAdapter = this.localAdapterFor(session.host, session.provider) || this.adapter;
+    const activeAdapter =
+      (session.job?.localDesktop ? this.localAdapters?.[session.provider] : null) ||
+      this.localAdapterFor(session.host, session.provider, session) ||
+      this.adapter;
     await activeAdapter.control(session.job, control);
     const isSteer = body.action === "steer" || (body.action === "message" && control.mode === "steer");
     return { controlId: control.id, status: isSteer ? "steering" : "queued" };
@@ -799,8 +884,15 @@ export class CliConversations {
     if (!this.lifecycle) throw new Error("远端归档服务不可用");
     this.launchingKeys.add(entry.key);
     try {
+      const desktopAdapter =
+        entry.host === LOCAL_HOST &&
+        (entry.desktop || session?.desktop || session?.job?.localDesktop)
+          ? this.localAdapters?.[entry.provider]
+          : null;
       const agyProfile = entry.provider === "antigravity" ? (entry.agyHistoryProfile ?? entry.agyProfile ?? entry.profile ?? "") : "";
-      const result = await this.lifecycle(entry.host, entry.sessionId, action, entry.provider, agyProfile ? { agyProfile } : undefined);
+      const result = desktopAdapter?.changeState
+        ? await desktopAdapter.changeState(entry.sessionId, action)
+        : await this.lifecycle(entry.host, entry.sessionId, action, entry.provider, agyProfile ? { agyProfile } : undefined);
       for (const item of this.sessions.values()) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
       // Update the cached catalog immediately, then reconcile against remote state.
       for (const item of this.catalog.records?.values() || []) if (item.host === entry.host && item.provider === entry.provider && item.sessionId === entry.sessionId) item.phase = result.phase;
@@ -824,7 +916,10 @@ export class CliConversations {
   }
   async poll(session) {
     try {
-      const activeAdapter = this.localAdapterFor(session.host, session.provider) || this.adapter;
+      const activeAdapter =
+        (session.job?.localDesktop ? this.localAdapters?.[session.provider] : null) ||
+        this.localAdapterFor(session.host, session.provider, session) ||
+        this.adapter;
       const result = await activeAdapter.poll(session.job);
       const snapVersion = result?.[LOCAL_SNAPSHOT_VERSION];
       if (

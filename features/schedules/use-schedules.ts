@@ -79,8 +79,11 @@ export function useSchedules(
   const [version, setVersion] = useState(0);
   const [list, setList] = useState<ScheduleList>();
   const [calendar, setCalendar] = useState<CalendarData & { query: string }>();
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [errorState, setErrorState] = useState<{ key: string; text: string }>({
+    key: "",
+    text: "",
+  });
+  const [settledKey, setSettledKey] = useState("");
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const query = new URLSearchParams({
@@ -89,6 +92,10 @@ export function useSchedules(
     category,
     status,
   }).toString();
+  const requestKey = `${query}::${version}`;
+  const loading = settledKey !== requestKey;
+  const error = errorState.key === requestKey ? errorState.text : "";
+  const setError = (text: string) => setErrorState({ key: requestKey, text });
 
   function refresh() {
     setVersion((v) => v + 1);
@@ -97,8 +104,6 @@ export function useSchedules(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setLoading(true);
-    setError("");
     // Keep the global counts stable while switching chips.
     Promise.all([
       request<ScheduleList>("", "GET", undefined, signal),
@@ -108,15 +113,18 @@ export function useSchedules(
         if (signal.aborted) return;
         setList(result);
         setCalendar({ ...data, query });
+        setErrorState({ key: requestKey, text: "" });
       })
       .catch((err) => {
-        if (!signal.aborted) setError(String(err));
+        if (!signal.aborted) {
+          setErrorState({ key: requestKey, text: String(err) });
+        }
       })
       .finally(() => {
-        if (!signal.aborted) setLoading(false);
+        if (!signal.aborted) setSettledKey(requestKey);
       });
     return () => controller.abort();
-  }, [query, version]);
+  }, [query, requestKey]);
 
   async function mutate(path: string, method: string, input?: unknown) {
     if (submitting.current) return false;

@@ -25,7 +25,51 @@ roots = {
     "codex": os.path.join(os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex")), "sessions"),
     "claude": os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude")), "projects"),
     "antigravity": os.path.expanduser("~/.gemini/antigravity-cli"),
+    "gemini_cli": os.path.join(os.environ.get("GEMINI_CLI_HOME", os.path.expanduser("~/.gemini")), "tmp"),
 }
+
+
+def _normalize_cwd(raw):
+    cwd = str(raw or "").strip()
+    if not cwd:
+        return ""
+    if os.name == "nt":
+        if cwd.startswith("\\\\?\\"):
+            cwd = cwd[4:]
+        cwd = cwd.replace("\\", "/")
+        if len(cwd) >= 3 and cwd[0] == "/" and cwd[2] == ":":
+            cwd = cwd[1].upper() + cwd[2:]
+        elif len(cwd) >= 2 and cwd[1] == ":":
+            cwd = cwd[0].upper() + cwd[1:]
+        if len(cwd) > 3 and cwd.endswith("/"):
+            cwd = cwd.rstrip("/")
+    return cwd
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
 
 def text(content):
     if isinstance(content, str):
@@ -103,6 +147,12 @@ def metadata(provider, filename):
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             if row.get("type") == "session_meta":
                 item.update(sessionId=payload.get("id") or item["sessionId"], cwd=payload.get("cwd") or item["cwd"])
+                parent_tid = payload.get("parent_thread_id")
+                src_info = payload.get("source")
+                if (isinstance(parent_tid, str) and parent_tid.strip()) or (
+                    isinstance(src_info, dict) and bool(src_info.get("subagent"))
+                ):
+                    item["isCodexSubagent"] = True
             if row.get("type") == "turn_context":
                 item["model"] = payload.get("model") or item["model"]
             if row.get("type") == "response_item" and payload.get("role") == "user":
@@ -124,6 +174,7 @@ def metadata(provider, filename):
                 item["title"] = (row.get("summary") or item["title"])[:160]
     if provider == "claude" and not item["model"]:
         item["model"] = extract_claude_model_fallback(filename)
+    item["cwd"] = _normalize_cwd(item["cwd"])
     item["title"] = item["title"] or f"{provider} · {item['sessionId'][:8]}"
     return item
 
@@ -353,9 +404,7 @@ def _infer_cross_model_subagent_from_text(*texts, cwd=""):
     return meta
 
 def detect_scope_active_runs(target_provider=None, target_sid=None):
-    """Detect live SCOPE-managed Claude/Antigravity runs on this host from shared disk state."""
-    if os.name == "nt":
-        return {}
+    """Detect live SCOPE-managed Claude/Antigravity/Gemini runs on this host from shared disk state."""
     runs = {}
     scope_state_root = Path.home() / ".local/state/scope"
     runs_dir = scope_state_root / "runs"
@@ -381,11 +430,7 @@ def detect_scope_active_runs(target_provider=None, target_sid=None):
                 pid = int(st.get("pid") or 0)
             except (TypeError, ValueError):
                 continue
-            if pid <= 0:
-                continue
-            try:
-                os.kill(pid, 0)
-            except OSError:
+            if pid <= 0 or not _pid_alive(pid):
                 continue
             cfg = {}
             cfg_file = rd / "claude-config.json"
@@ -410,7 +455,7 @@ def detect_scope_active_runs(target_provider=None, target_sid=None):
             provider = str(cfg.get("provider") or "").strip().lower()
             if provider not in ("claude", "antigravity"):
                 exe_name = Path(str(cfg.get("executable") or "")).name.lower()
-                if "agy" in exe_name or "antigravity" in exe_name:
+                if "agy" in exe_name or "antigravity" in exe_name or "gemini" in exe_name:
                     provider = "antigravity"
                 elif "claude" in exe_name:
                     provider = "claude"
@@ -1139,6 +1184,7 @@ def agy_entries():
             has_parent = "parent_conversation_id" in columns
             has_spawner = "spawner_conversation_id" in columns
             has_non_top_level = "non_top_level" in columns
+            has_nesting_depth = "nesting_depth" in columns
             has_status = "status" in columns
             select_cols = ["conversation_id", "title", "preview", "workspace_uris", "last_modified_time"]
             if has_project:
@@ -1149,6 +1195,8 @@ def agy_entries():
                 select_cols.append("spawner_conversation_id")
             if has_non_top_level:
                 select_cols.append("non_top_level")
+            if has_nesting_depth:
+                select_cols.append("nesting_depth")
             if has_status:
                 select_cols.append("status")
             rows = connection.execute("SELECT " + ",".join(select_cols) + " FROM conversation_summaries").fetchall()
@@ -1170,6 +1218,9 @@ def agy_entries():
                 non_top_level = row[idx] if has_non_top_level else 0
                 if has_non_top_level:
                     idx += 1
+                nesting_depth = row[idx] if has_nesting_depth else 0
+                if has_nesting_depth:
+                    idx += 1
                 row_status = row[idx] if has_status else ""
                 owner_id = (
                     parent_id.strip()
@@ -1178,7 +1229,9 @@ def agy_entries():
                     if isinstance(spawner_id, str) and spawner_id.strip()
                     else ""
                 )
-                is_non_top = non_top_level in (1, True, "1", "true", "True")
+                is_non_top = non_top_level in (1, True, "1", "true", "True") or (
+                    isinstance(nesting_depth, (int, float)) and nesting_depth > 0
+                )
                 if owner_id or is_non_top:
                     if owner_id and isinstance(row_status, str) and "RUNNING" in row_status.upper():
                         active_db_children[owner_id] = active_db_children.get(owner_id, 0) + 1
@@ -1193,10 +1246,9 @@ def agy_entries():
                     workspaces = [workspaces]
                 workspace = next((value for value in workspaces if isinstance(value, str)), "")
                 cwd = unquote(urlparse(workspace).path) if workspace.startswith("file:") else workspace
-                if os.name == "nt" and len(cwd) > 2 and cwd[0] == "/" and cwd[2] == ":":
-                    cwd = cwd[1].upper() + cwd[2:]
-                elif os.name == "nt" and len(cwd) > 1 and cwd[1] == ":":
-                    cwd = cwd[0].upper() + cwd[1:]
+                cwd = _normalize_cwd(cwd)
+                if not cwd and is_desktop:
+                    cwd = _normalize_cwd(str(Path.home()))
                 item = {"provider": "antigravity", "sessionId": sid, "cwd": cwd, "title": (title or preview or sid)[:160], "preview": (preview or "")[:1000], "model": "", "updatedAt": str(updated or ""), "path": filename}
                 if profile_name:
                     item["profile"] = profile_name
@@ -1265,6 +1317,287 @@ def codex_labels():
         pass
     return labels
 
+
+def _gemini_part_list_to_text(content):
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, dict):
+        if isinstance(content.get("text"), str):
+            return content["text"].strip()
+        return ""
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+                parts.append(item["text"].strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _parse_gemini_cli_conversation(filename):
+    """Parse @google/gemini-cli session-*.json and session-*.jsonl conversation files."""
+    try:
+        raw_text = Path(filename).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    stripped = raw_text.strip()
+    if not stripped:
+        return None
+
+    # 1. Legacy single-JSON format: {"sessionId": ..., "messages": [...]}
+    if stripped.startswith("{") and "\n" not in stripped or (stripped.startswith("{") and stripped.endswith("}") and '"messages"' in stripped[:4096]):
+        try:
+            single = json.loads(stripped)
+            if isinstance(single, dict) and isinstance(single.get("messages"), list):
+                return single
+        except ValueError:
+            pass
+
+    # 2. Modern JSONL record accumulator format (metadata + message rows + $patch/$set/$rewindTo)
+    meta = {}
+    msg_order = []
+    msg_map = {}
+    for line in stripped.splitlines():
+        ln = line.strip()
+        if not ln:
+            continue
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if "$rewindTo" in rec:
+            target_id = rec.get("$rewindTo")
+            if target_id in msg_order:
+                idx = msg_order.index(target_id)
+                for rid in msg_order[idx:]:
+                    msg_map.pop(rid, None)
+                del msg_order[idx:]
+            else:
+                msg_order.clear()
+                msg_map.clear()
+            continue
+        if "$patch" in rec and isinstance(rec["$patch"], dict):
+            p = rec["$patch"]
+            updates = p.get("updates") if isinstance(p.get("updates"), list) else ([p] if "id" in p else [])
+            for u in updates:
+                if not isinstance(u, dict):
+                    continue
+                mid = u.get("id")
+                existing = msg_map.get(mid)
+                if existing is not None:
+                    if "content" in u and u["content"] is not None:
+                        existing["content"] = u["content"]
+                    if "toolCalls" in u and isinstance(u["toolCalls"], list):
+                        existing["toolCalls"] = u["toolCalls"]
+            continue
+        if "$set" in rec and isinstance(rec["$set"], dict):
+            meta.update(rec["$set"])
+            continue
+        if "type" in rec and rec.get("type") in ("user", "gemini", "model", "assistant", "info", "error", "warning"):
+            mid = str(rec.get("id") or f"m-{len(msg_order)}")
+            if mid not in msg_map:
+                msg_order.append(mid)
+            msg_map[mid] = dict(rec)
+            continue
+        if "sessionId" in rec:
+            if isinstance(rec.get("messages"), list):
+                return rec
+            meta.update(rec)
+    if not meta and not msg_order:
+        return None
+    meta["messages"] = [msg_map[mid] for mid in msg_order if mid in msg_map]
+    return meta
+
+
+def _gemini_project_map():
+    gemini_home = Path(roots["gemini_cli"]).parent
+    by_short_id = {}
+    projects_file = gemini_home / "projects.json"
+    if projects_file.is_file():
+        try:
+            data = json.loads(projects_file.read_text(encoding="utf-8", errors="replace"))
+            projects = data.get("projects") if isinstance(data, dict) else None
+            if isinstance(projects, dict):
+                for raw_cwd, short_id in projects.items():
+                    if isinstance(raw_cwd, str) and isinstance(short_id, str) and short_id.strip():
+                        norm_cwd = _normalize_cwd(raw_cwd)
+                        by_short_id[short_id.strip()] = norm_cwd
+                        by_short_id[hashlib.sha256(raw_cwd.encode("utf-8")).hexdigest()] = norm_cwd
+                        if norm_cwd != raw_cwd:
+                            by_short_id[hashlib.sha256(norm_cwd.encode("utf-8")).hexdigest()] = norm_cwd
+        except (OSError, ValueError):
+            pass
+    return by_short_id
+
+
+def gemini_cli_entries():
+    tmp_root = Path(roots["gemini_cli"])
+    if not tmp_root.is_dir():
+        return []
+    proj_map = _gemini_project_map()
+    found = {}
+    try:
+        proj_dirs = list(tmp_root.iterdir())
+    except OSError:
+        return []
+    for proj_dir in proj_dirs:
+        if not proj_dir.is_dir():
+            continue
+        chats_dir = proj_dir / "chats"
+        if not chats_dir.is_dir():
+            continue
+        cwd = ""
+        proj_root_marker = proj_dir / ".project_root"
+        if proj_root_marker.is_file():
+            try:
+                cwd = _normalize_cwd(proj_root_marker.read_text(encoding="utf-8", errors="replace").strip())
+            except OSError:
+                cwd = ""
+        if not cwd:
+            cwd = proj_map.get(proj_dir.name, "")
+        try:
+            chat_files = sorted(chats_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for cf in chat_files:
+            if not cf.is_file():
+                continue
+            if not cf.name.startswith("session-") or not (cf.name.endswith(".json") or cf.name.endswith(".jsonl")):
+                continue
+            try:
+                st = cf.stat()
+            except OSError:
+                continue
+            parsed = _parse_gemini_cli_conversation(str(cf))
+            if not isinstance(parsed, dict):
+                continue
+            if str(parsed.get("kind") or "").lower() == "subagent":
+                continue
+            sid = str(parsed.get("sessionId") or "").strip()
+            if not sid:
+                stem = cf.stem
+                sid = stem[len("session-"):] if stem.startswith("session-") else stem
+            if not sid:
+                continue
+            msgs = parsed.get("messages") if isinstance(parsed.get("messages"), list) else []
+            first_user = ""
+            last_text = ""
+            model = ""
+            has_turn = False
+            for msg in msgs:
+                if not isinstance(msg, dict):
+                    continue
+                mtype = str(msg.get("type") or "").lower()
+                txt = _gemini_part_list_to_text(msg.get("content"))
+                if mtype == "user" and txt and not txt.startswith("<"):
+                    has_turn = True
+                    if not first_user:
+                        first_user = txt
+                    last_text = txt
+                elif mtype in ("gemini", "model", "assistant"):
+                    if isinstance(msg.get("model"), str) and msg["model"].strip():
+                        model = msg["model"].strip()[:120]
+                    if txt:
+                        has_turn = True
+                        last_text = txt
+            if not has_turn:
+                continue
+            summary = str(parsed.get("summary") or "").strip()
+            updated_raw = parsed.get("lastUpdated") or parsed.get("startTime")
+            updated_ms = _updated_at_ms(updated_raw) or int(st.st_mtime * 1000)
+            item = {
+                "provider": "antigravity",
+                "cliFlavor": "gemini",
+                "geminiCli": True,
+                "sessionId": sid,
+                "path": str(cf),
+                "cwd": cwd,
+                "title": (summary or first_user or f"gemini · {sid[:8]}")[:160],
+                "preview": (last_text or summary or first_user)[:1000],
+                "model": model,
+                "updatedAt": updated_ms,
+                "historyVersion": f"gemini:{st.st_mtime_ns}:{st.st_size}",
+            }
+            prev = found.get(sid)
+            if prev is None or _updated_at_ms(item["updatedAt"]) >= _updated_at_ms(prev["updatedAt"]):
+                found[sid] = item
+    return list(found.values())
+
+
+def gemini_cli_dialogue(filename):
+    parsed = _parse_gemini_cli_conversation(filename)
+    if not isinstance(parsed, dict):
+        return {"messages": [], "limited": False}
+    msgs = parsed.get("messages") if isinstance(parsed.get("messages"), list) else []
+    out = []
+    for idx, msg in enumerate(msgs):
+        if not isinstance(msg, dict):
+            continue
+        mtype = str(msg.get("type") or "").lower()
+        mid = str(msg.get("id") or f"gm-{idx}")
+        ts = msg.get("timestamp")
+        txt = _gemini_part_list_to_text(msg.get("content"))
+        if mtype == "user":
+            if txt:
+                out.append({
+                    "id": f"u-{mid}",
+                    "role": "user",
+                    "text": txt[:30_000],
+                    **({"createdAt": ts} if isinstance(ts, str) and ts else {}),
+                })
+        elif mtype in ("gemini", "model", "assistant"):
+            thoughts = msg.get("thoughts")
+            if isinstance(thoughts, list) and thoughts:
+                t_lines = []
+                for th in thoughts:
+                    if isinstance(th, dict):
+                        subj = str(th.get("subject") or "").strip()
+                        desc = str(th.get("description") or "").strip()
+                        if subj and desc:
+                            t_lines.append(f"**{subj}**: {desc}")
+                        elif desc or subj:
+                            t_lines.append(desc or subj)
+                    elif isinstance(th, str) and th.strip():
+                        t_lines.append(th.strip())
+                if t_lines:
+                    out.append({
+                        "id": f"th-{mid}",
+                        "role": "thinking",
+                        "text": "\n\n".join(t_lines)[:20_000],
+                        **({"createdAt": ts} if isinstance(ts, str) and ts else {}),
+                    })
+            if txt:
+                out.append({
+                    "id": f"a-{mid}",
+                    "role": "assistant",
+                    "text": txt[:30_000],
+                    **({"createdAt": ts} if isinstance(ts, str) and ts else {}),
+                })
+        elif mtype == "error" and txt:
+            out.append({
+                "id": f"err-{mid}",
+                "role": "error",
+                "text": txt[:4000],
+                **({"createdAt": ts} if isinstance(ts, str) and ts else {}),
+            })
+    try:
+        st = os.stat(filename)
+        version = f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        version = ""
+    sid = str(parsed.get("sessionId") or "").strip()
+    return {
+        "messages": out[-120:],
+        "limited": len(out) > 120,
+        "summaryOnly": False,
+        **({"version": version} if version else {}),
+        **({"scopeRun": detect_scope_active_runs("antigravity", sid).get(("antigravity", sid))} if sid else {}),
+    }
+
 if config.get("operation") == "subagent_workflow":
     provider, filename = config["provider"], os.path.realpath(config["path"])
     root = os.path.realpath(roots.get(provider, ""))
@@ -1275,6 +1608,11 @@ if config.get("operation") == "subagent_workflow":
 elif config.get("operation") == "dialogue":
     provider, filename = config["provider"], os.path.realpath(config["path"])
     root = os.path.realpath(roots.get(provider, ""))
+    if provider == "gemini_cli":
+        if os.path.commonpath([root, filename]) != root or not (filename.endswith(".json") or filename.endswith(".jsonl")):
+            raise ValueError("不支持读取这个 Gemini CLI 会话路径")
+        print(json.dumps(gemini_cli_dialogue(filename), ensure_ascii=False))
+        sys.exit(0)
     if provider not in ("codex", "claude") or os.path.commonpath([root, filename]) != root or not filename.endswith(".jsonl"):
         raise ValueError("不支持读取这个会话路径")
     messages = []
@@ -1704,10 +2042,12 @@ else:
                 sub_dir = Path(filename).with_suffix("") / "subagents" if provider == "claude" else None
                 sub_mtime = os.stat(sub_dir).st_mtime if sub_dir and sub_dir.is_dir() else 0
                 recent = (now_ts - max(stat.st_mtime, sub_mtime)) < 600
-                stamp = [3, stat.st_mtime_ns, stat.st_size]
+                stamp = [5, stat.st_mtime_ns, stat.st_size]
                 saved = cache.get(filename)
                 item = dict(saved["item"]) if saved and saved.get("stamp") == stamp else metadata(provider, filename)
                 next_cache[filename] = {"stamp": stamp, "item": item}
+                if provider == "codex" and item.get("isCodexSubagent"):
+                    continue
                 if provider == "claude":
                     if recent and sub_dir and sub_dir.is_dir():
                         sub_list, _ = claude_subagents(filename, now_ts, limit=32)
@@ -1734,10 +2074,13 @@ else:
             continue
         label = labels.get(item["sessionId"], {})
         item["title"] = (label.get("name") or label.get("title") or item["title"])[:160]
-        item["cwd"] = label.get("cwd") or item["cwd"]
+        item["cwd"] = _normalize_cwd(label.get("cwd") or item["cwd"])
         item["model"] = label.get("model") or item["model"]
+    seen_agy_sids = set()
     try:
         for agy_item in agy_entries():
+            if agy_item.get("sessionId"):
+                seen_agy_sids.add(agy_item["sessionId"])
             ext = agy_locks.get(agy_item.get("sessionId"))
             if ext:
                 agy_item["externalLock"] = ext
@@ -1751,6 +2094,18 @@ else:
             entries.append(agy_item)
     except (sqlite3.Error, ValueError, TypeError) as error:
         errors.append("antigravity: " + str(error))
+    try:
+        for g_item in gemini_cli_entries():
+            if g_item.get("sessionId") in seen_agy_sids:
+                continue
+            sr = scope_runs.get(("antigravity", g_item.get("sessionId")))
+            if sr:
+                g_item["scopeRun"] = sr
+                if sr.get("updatedAt", 0) > _updated_at_ms(g_item.get("updatedAt")):
+                    g_item["updatedAt"] = sr["updatedAt"]
+            entries.append(g_item)
+    except (OSError, ValueError, TypeError) as error:
+        errors.append("gemini_cli: " + str(error))
     for item in entries:
         sub_marker = subagent_markers.get((item.get("provider"), item.get("sessionId")))
         if sub_marker:

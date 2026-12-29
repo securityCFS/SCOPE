@@ -510,6 +510,11 @@ export type Host = {
     claude?: boolean;
     antigravity?: boolean;
   };
+  localCliFlavors?: {
+    codex?: string | null;
+    claude?: string | null;
+    antigravity?: "agy" | "gemini" | "desktop" | null;
+  };
   latencyMs: number;
   error: string | null;
   inventoryError?: string | null;

@@ -74,6 +74,23 @@ if cleared_active:
         write_active_marker(promoted)
 removed = False
 if os.path.isdir(target):
+    # Safely unlink any shared directory junctions or symlinks inside home/ before rmtree
+    # so deleting an isolated Windows/POSIX profile never traverses into ~/.codex/sessions.
+    home_sub = os.path.join(target, "home")
+    if os.path.isdir(home_sub):
+        for entry_name in os.listdir(home_sub):
+            entry_path = os.path.join(home_sub, entry_name)
+            try:
+                is_junc = hasattr(os.path, "isjunction") and os.path.isjunction(entry_path)
+                st = os.lstat(entry_path)
+                is_reparse = bool(getattr(st, "st_file_attributes", 0) & 0x400)
+                if os.path.islink(entry_path) or is_junc or is_reparse:
+                    try:
+                        os.unlink(entry_path)
+                    except OSError:
+                        os.rmdir(entry_path)
+            except OSError:
+                pass
     shutil.rmtree(target)
     removed = True
 print(json.dumps({

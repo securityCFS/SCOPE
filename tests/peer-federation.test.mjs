@@ -456,3 +456,298 @@ test("scope peer exec runs a command through the peer terminal and returns its e
   );
   assert.equal(dialled, false, "blocked commands never open a connection");
 });
+
+test("Windows peer:@local paths, CF-Access headers, and full 3-CLI catalog/conversation federation", async (t) => {
+  const { hostLabel, workingDirectory } = await import("../lib/execution-host.js");
+  const { projectIdentity } = await import("../lib/projects.js");
+  const { within } = await import("../bridge/peers/federation.mjs");
+
+  assert.equal(hostLabel("peer:pc/@local"), "本机 @pc");
+  assert.equal(hostLabel("peer:pc/@local", "en"), "Local @pc");
+  assert.equal(workingDirectory("peer:pc/@local", "\\\\?\\d:\\codespace\\scope\\"), "D:/codespace/scope");
+  assert.deepEqual(projectIdentity("peer:pc/@local", "D:\\codespace\\scope"), {
+    host: "peer:pc/@local",
+    cwd: "D:/codespace/scope",
+    key: '["peer:pc/@local","D:/codespace/scope"]',
+  });
+  assert.equal(projectIdentity("ssh-host", "C:\\work"), null);
+  assert.equal(within("D:\\codespace\\scope", ["D:/", "C:/"]), true);
+  assert.equal(within("\\\\?\\c:\\Users\\demo\\work", ["C:/Users/"]), true);
+  assert.equal(within("E:\\other", ["D:/", "C:/"]), false);
+
+  const received = [];
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url, "http://x");
+    // Enforce Cloudflare Access Service Token headers on every gateway request!
+    if (
+      request.headers["cf-access-client-id"] !== "cf-id-test.access" ||
+      request.headers["cf-access-client-secret"] !== "cf-secret-test-val"
+    ) {
+      response.writeHead(403, { "Content-Type": "text/plain" });
+      response.end("CF Access Denied");
+      return;
+    }
+    if (url.searchParams.get("scope_login") === "pc-code") {
+      response.writeHead(303, {
+        Location: "/",
+        "Set-Cookie": "scope_private=d.pc.tok; HttpOnly; Path=/",
+      });
+      response.end();
+      return;
+    }
+    if (request.headers.cookie !== "scope_private=d.pc.tok") {
+      response.writeHead(401, { "Content-Type": "application/json" });
+      response.end('{"code":"gateway_auth_required"}');
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    received.push({
+      method: request.method,
+      path: url.pathname,
+      query: Object.fromEntries(url.searchParams),
+      body,
+    });
+    response.writeHead(200, { "Content-Type": "application/json" });
+    if (url.pathname === "/scope-api/api/snapshot") {
+      response.end(
+        JSON.stringify({
+          generatedAt: "2026-12-29T15:00:00Z",
+          hosts: [
+            {
+              alias: "@local",
+              kind: "local",
+              reachable: true,
+              nativeCliSupported: true,
+              localProviders: { codex: true, claude: true, antigravity: true },
+              agents: [],
+              sessions: [],
+            },
+          ],
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/session-catalog") {
+      response.end(
+        JSON.stringify({
+          entries: [
+            {
+              key: '["@local","codex","codex-pc-1"]',
+              host: "@local",
+              provider: "codex",
+              sessionId: "codex-pc-1",
+              cwd: "D:/codespace/demo",
+              title: "PC Codex Session",
+              model: "gpt-5.4",
+              updatedAt: 1798550000000,
+            },
+            {
+              key: '["@local","antigravity","agy-pc-1"]',
+              host: "@local",
+              provider: "antigravity",
+              desktop: true,
+              sessionId: "agy-pc-1",
+              cwd: "D:/codespace/demo",
+              title: "PC Antigravity Desktop Session",
+              model: "pro",
+              updatedAt: 1798550001000,
+            },
+          ],
+          scans: [{ host: "@local", count: 2, errors: [] }],
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/cli-conversations" && !url.searchParams.get("key")) {
+      response.end(
+        JSON.stringify({
+          entries: [
+            {
+              key: "cli:uuid-123",
+              host: "@local",
+              provider: "claude",
+              sessionId: "claude-pc-1",
+              cwd: "D:/codespace/demo",
+              title: "PC Claude Live Session",
+              model: "sonnet",
+              status: "running",
+              managed: true,
+              updatedAt: 1798550002000,
+            },
+          ],
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/cli-conversations") {
+      response.end(
+        JSON.stringify({
+          key: url.searchParams.get("key"),
+          host: "@local",
+          provider: "claude",
+          sessionId: "claude-pc-1",
+          status: "completed",
+          turns: [{ id: "t1", prompt: "hi", text: "hello from pc claude", status: "completed" }],
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/session-catalog/dialogue") {
+      response.end(
+        JSON.stringify({
+          messages: [{ id: "m1", role: "assistant", text: "PC AGY history" }],
+          summaryOnly: false,
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/cli-conversations/models") {
+      response.end(JSON.stringify({ models: [{ id: "pro", label: "Pro" }] }));
+    } else if (url.pathname === "/scope-api/api/cli-conversations/send") {
+      response.end(
+        JSON.stringify({
+          key: body.key || "cli:new-pc-conv",
+          host: "@local",
+          provider: body.provider || "antigravity",
+          sessionId: "agy-pc-1",
+          cwd: body.cwd || "D:/codespace/demo",
+          status: "running",
+          turns: [{ id: "t2", prompt: body.prompt, text: "", status: "running" }],
+        }),
+      );
+    } else if (url.pathname === "/scope-api/api/cli-conversations/control") {
+      response.end(JSON.stringify({ controlId: body.id, status: "steering" }));
+    } else if (url.pathname === "/scope-api/api/session/ensure-connected") {
+      response.end(JSON.stringify({ ok: true, woken: true, host: "@local", sessionId: body.sessionId }));
+    } else {
+      response.end(JSON.stringify({ ok: true, host: body?.host || url.searchParams.get("host") }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const stateDir = mkdtempSync(path.join(tmpdir(), "scope-peer-pc-"));
+  t.after(() => {
+    server.close();
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  const store = createPeerStore(stateDir);
+  await store.upsertPeer({
+    id: "pc",
+    baseUrl,
+    allowedHosts: ["@local"],
+    allowedCwdPrefixes: ["D:\\codespace"],
+  });
+  await store.writeHeaders("pc", {
+    "CF-Access-Client-Id": "cf-id-test.access",
+    "CF-Access-Client-Secret": "cf-secret-test-val",
+  });
+
+  const federation = createPeerFederation({
+    store,
+    client: createPeerClient(),
+    peekJsonBody,
+    jsonResponse: (res, status, body) => Object.assign(res, { status, body }),
+    identifiers: IDENTIFIERS,
+    log: () => {},
+  });
+  const call = async (method, pathname, body) => {
+    const request = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
+    request.method = method;
+    const response = fakeResponse();
+    const handled = await federation.handle(request, response, new URL(pathname, "http://bridge"));
+    return { handled, ...response };
+  };
+
+  await federation.start();
+  t.after(() => federation.stop());
+
+  // Login succeeds through CF-Access header gate and never leaks secrets in /api/peers
+  const login = await call("POST", "/api/peers/login", {
+    id: "pc",
+    link: `${baseUrl}/?scope_login=pc-code`,
+  });
+  assert.equal(login.status, 200);
+  const peersJson = JSON.stringify((await call("GET", "/api/peers")).body);
+  assert.equal(peersJson.includes("cf-secret-test-val"), false);
+
+  // Catalog & CLI conversations are merged with peer:pc/@local namespace
+  const decoratedCat = federation.decorateCatalogState({ entries: [], scans: [], scanning: false });
+  assert.equal(decoratedCat.entries.length, 2);
+  assert.equal(decoratedCat.entries[0].host, "peer:pc/@local");
+  assert.equal(decoratedCat.entries[0].key, '["peer:pc/@local","codex","codex-pc-1"]');
+  assert.equal(decoratedCat.entries[1].key, '["peer:pc/@local","antigravity","agy-pc-1"]');
+
+  const selectedCodex = federation.resolveCatalogCodex('["peer:pc/@local","codex","codex-pc-1"]');
+  assert.equal(selectedCodex.host, "peer:pc/@local");
+  assert.equal(selectedCodex.rollout.id, "codex-pc-1");
+
+  const decoratedCli = federation.decorateCliEntries([]);
+  assert.equal(decoratedCli.length, 1);
+  assert.equal(decoratedCli[0].host, "peer:pc/@local");
+  assert.equal(decoratedCli[0].key, "cli:peer:pc:%40local:uuid-123");
+
+  // Wake Codex session via /api/session/ensure-connected
+  const wakeCodex = await call("POST", "/api/session/ensure-connected", {
+    host: "peer:pc/@local",
+    sessionId: "codex-pc-1",
+    cwd: "D:\\codespace\\demo",
+  });
+  assert.equal(wakeCodex.status, 200);
+  assert.equal(wakeCodex.body.woken, true);
+  assert.equal(wakeCodex.body.host, "peer:pc/@local");
+
+  // Read AGY dialogue & models and wake/reply to PC Antigravity session
+  const agyHist = await call(
+    "GET",
+    `/api/session-catalog/dialogue?key=${encodeURIComponent('["peer:pc/@local","antigravity","agy-pc-1"]')}`,
+  );
+  assert.equal(agyHist.status, 200);
+  assert.equal(agyHist.body.messages[0].text, "PC AGY history");
+
+  const cliModels = await call(
+    "GET",
+    "/api/cli-conversations/models?host=peer%3Apc%2F%40local&provider=antigravity",
+  );
+  assert.equal(cliModels.status, 200);
+  assert.equal(cliModels.body.models[0].id, "pro");
+
+  const sendAgy = await call("POST", "/api/cli-conversations/send", {
+    key: '["peer:pc/@local","antigravity","agy-pc-1"]',
+    host: "peer:pc/@local",
+    cwd: "D:\\codespace\\demo",
+    provider: "antigravity",
+    prompt: "Check build status",
+  });
+  assert.equal(sendAgy.status, 200);
+  assert.equal(sendAgy.body.host, "peer:pc/@local");
+  assert.equal(sendAgy.body.key, '["peer:pc/@local","antigravity","agy-pc-1"]');
+
+  const createAgy = await call("POST", "/api/cli-conversations/send", {
+    host: "peer:pc/@local",
+    cwd: "D:\\codespace\\demo",
+    provider: "antigravity",
+    prompt: "Start fresh PC session",
+  });
+  assert.equal(createAgy.status, 200);
+  assert.equal(createAgy.body.host, "peer:pc/@local");
+  assert.equal(createAgy.body.key, "cli:peer:pc:%40local:new-pc-conv");
+
+  // Disallowed Windows drive outside D:\codespace is blocked with 403
+  const blockedSend = await call("POST", "/api/cli-conversations/send", {
+    host: "peer:pc/@local",
+    cwd: "C:\\Windows\\System32",
+    provider: "claude",
+    prompt: "list files",
+  });
+  assert.equal(blockedSend.status, 403);
+
+  // Control & detail poll on federated CLI key
+  const detail = await call(
+    "GET",
+    `/api/cli-conversations?key=${encodeURIComponent("cli:peer:pc:%40local:uuid-123")}`,
+  );
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.key, "cli:peer:pc:%40local:uuid-123");
+
+  const ctrl = await call("POST", "/api/cli-conversations/control", {
+    key: "cli:peer:pc:%40local:uuid-123",
+    id: "11111111-2222-3333-4444-555555555555",
+    action: "steer",
+    prompt: "focus on unit tests",
+  });
+  assert.equal(ctrl.status, 200);
+  assert.equal(ctrl.body.status, "steering");
+});

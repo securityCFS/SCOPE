@@ -74,14 +74,16 @@ async function readLimited(response) {
 }
 
 export function createPeerClient({ fetchImpl = globalThis.fetch } = {}) {
-  async function login(peer, link, { timeoutMs = 20_000 } = {}) {
+  async function login(peer, link, { timeoutMs = 20_000, headers: extraHeaders = {} } = {}) {
     const url = loginUrlFor(peer, link);
     let response;
     try {
+      const hasExtra = extraHeaders && Object.keys(extraHeaders).length > 0;
       response = await fetchImpl(url, {
         method: "GET",
         redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
+        ...(hasExtra ? { headers: { ...extraHeaders } } : {}),
       });
     } catch (error) {
       throw new PeerRequestError(`无法连接 peer ${peer.id}：${error.message}`);
@@ -97,7 +99,7 @@ export function createPeerClient({ fetchImpl = globalThis.fetch } = {}) {
     return cookie;
   }
 
-  async function request(peer, cookie, method, apiPath, { query, body, timeoutMs = 30_000 } = {}) {
+  async function request(peer, cookie, method, apiPath, { query, body, headers: extraHeaders = {}, timeoutMs = 30_000 } = {}) {
     if (!apiPath.startsWith("/api/")) throw new Error(`非法 peer 路径：${apiPath}`);
     if (!cookie) {
       throw new PeerRequestError(`peer ${peer.id} 尚未登录`, { statusCode: 401, authRequired: true });
@@ -113,6 +115,7 @@ export function createPeerClient({ fetchImpl = globalThis.fetch } = {}) {
         redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
+          ...(extraHeaders || {}),
           Cookie: `${GATEWAY_COOKIE}=${cookie}`,
           Accept: "application/json",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
