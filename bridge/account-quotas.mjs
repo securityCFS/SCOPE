@@ -13,12 +13,13 @@ const PROVIDER_QUOTA_CACHE_TTL_MS = Math.max(
   QUOTA_CACHE_TTL_MS,
   Number(process.env.SCOPE_PROVIDER_QUOTA_TTL_MS || 5 * 60_000),
 );
+const PROVIDER_ERROR_CACHE_TTL_MS = 15_000;
 const PROVIDER_PROBE_TIMEOUT_MS = 25_000;
 // Reserve time for SSH startup, process cleanup and returning the JSON result.
 const PROVIDER_CLI_BUDGET_SECONDS = (PROVIDER_PROBE_TIMEOUT_MS - 7_000) / 1000;
 
 export const PROVIDER_AUTH_PROBE_PY = `
-import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, time
+import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
 
 cfg = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "=="))
 home = pathlib.Path.home()
@@ -153,16 +154,22 @@ def parse_claude_reset(text, now=None):
     raw = re.sub(r"\\s+at\\s+", ", ", raw.replace(".", ""), flags=re.IGNORECASE)
     raw = re.sub(r"\\s+", " ", raw).strip()
     now = now or datetime.datetime.now(tz)
-    for fmt, has_date in (
-        ("%b %d, %I:%M%p", True), ("%b %d, %I%p", True),
-        ("%b %d %I:%M%p", True), ("%b %d %I%p", True),
-        ("%I:%M%p", False), ("%I%p", False),
+    for fmt, has_date, has_year in (
+        ("%b %d, %Y, %I:%M%p", True, True), ("%b %d, %Y, %I%p", True, True),
+        ("%b %d, %Y %I:%M%p", True, True), ("%b %d, %Y %I%p", True, True),
+        ("%b %d %Y, %I:%M%p", True, True), ("%b %d %Y, %I%p", True, True),
+        ("%b %d %Y %I:%M%p", True, True), ("%b %d %Y %I%p", True, True),
+        ("%b %d, %I:%M%p", True, False), ("%b %d, %I%p", True, False),
+        ("%b %d %I:%M%p", True, False), ("%b %d %I%p", True, False),
+        ("%I:%M%p", False, False), ("%I%p", False, False),
     ):
         try:
             parsed = datetime.datetime.strptime(raw, fmt)
         except ValueError:
             continue
-        if has_date:
+        if has_year:
+            dt = parsed.replace(tzinfo=tz)
+        elif has_date:
             dt = parsed.replace(year=now.year, tzinfo=tz)
             if dt < now - datetime.timedelta(days=30):
                 dt = dt.replace(year=now.year + 1)
@@ -196,21 +203,74 @@ def parse_claude_usage_text(text):
             groups.append({"name": name, "primary": None, "secondary": win})
     return primary, secondary, groups
 
+def _build_claude_usage_overlay():
+    # On Linux, Claude Code /usage scans every JSONL transcript under
+    # $CLAUDE_CONFIG_DIR/projects/ to build local usage tips, which can take
+    # 30-50s on active hosts and exhaust our probe timeout. Overlaying an empty
+    # projects/ directory lets the unmodified Claude CLI fetch subscription
+    # quota in a few seconds without ever reading any config or auth files.
+    # Skip on macOS because Keychain service names hash CLAUDE_CONFIG_DIR.
+    if os.name != "posix" or sys.platform == "darwin":
+        return None, None
+    if getattr(subprocess.run, "__module__", "") != "subprocess":
+        return None, None
+    real_dir = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or (home / ".claude"))
+    if not real_dir.is_dir() or not (real_dir / "projects").is_dir():
+        return None, None
+    try:
+        tmp = tempfile.TemporaryDirectory(prefix="scope-claude-usage-")
+        tdir = pathlib.Path(tmp.name)
+        (tdir / "projects").mkdir(mode=0o700)
+        for entry in real_dir.iterdir():
+            if entry.name == "projects":
+                continue
+            try:
+                os.symlink(entry, tdir / entry.name)
+            except OSError:
+                pass
+        env = dict(os.environ)
+        env["CLAUDE_CONFIG_DIR"] = str(tdir)
+        return tmp, env
+    except Exception:
+        return None, None
+
 def run_claude_usage(exe):
     # Ask the unmodified Claude Code binary for its own /usage report. It is a
     # local slash command (zero tokens); SCOPE never reads Claude credentials.
     base = [exe, "-p", "/usage", "--output-format", "json"]
     hardening = ["--no-session-persistence", "--strict-mcp-config"]
+    tmp, overlay_env = _build_claude_usage_overlay()
     proc = None
-    for argv in (base + hardening, base):
-        proc = run_cli(
-            argv,
-            timeout=cli_timeout(25),
-            cwd=str(home),
-        )
-        err = (proc.stderr or "").lower()
-        if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
-            break
+    try:
+        for argv in (base + hardening, base):
+            proc = run_cli(
+                argv,
+                timeout=cli_timeout(25),
+                cwd=str(home),
+                env=overlay_env,
+            )
+            err = (proc.stderr or "").lower()
+            if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
+                break
+        if overlay_env is not None and proc is not None and proc.returncode == 0:
+            parsed = parse_json_object((proc.stdout or "").strip())
+            res_text = str(parsed.get("result") or "") if isinstance(parsed, dict) else ""
+            if "estimated cost:" in res_text.lower() and not any(parse_claude_usage_text(res_text)):
+                for argv in (base + hardening, base):
+                    proc = run_cli(
+                        argv,
+                        timeout=cli_timeout(25),
+                        cwd=str(home),
+                    )
+                    err = (proc.stderr or "").lower()
+                    if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
+                        break
+    finally:
+        if tmp is not None:
+            try:
+                tmp.cleanup()
+            except Exception:
+                pass
     return proc
 
 def classify_claude_usage_error(text):
@@ -655,24 +715,29 @@ export function createAccountQuotaService({
   function getCached(key, ttlMs = QUOTA_CACHE_TTL_MS) {
     const hit = cache.get(key);
     if (!hit) return null;
-    if (Date.now() - hit.fetchedAt > ttlMs) return null;
+    const effectiveTtl = Number.isFinite(hit.ttlMs) ? hit.ttlMs : ttlMs;
+    if (Date.now() - hit.fetchedAt > effectiveTtl) return null;
     return hit.value;
   }
 
-  function setCached(key, value) {
-    cache.set(key, { fetchedAt: Date.now(), value });
+  function setCached(key, value, ttlMs = QUOTA_CACHE_TTL_MS) {
+    cache.set(key, { fetchedAt: Date.now(), ttlMs, value });
     return value;
   }
 
   async function runCoalesced(key, force, worker, ttlMs = QUOTA_CACHE_TTL_MS) {
+    const fallbackTtl = typeof ttlMs === "function" ? QUOTA_CACHE_TTL_MS : ttlMs;
     if (!force) {
-      const hit = getCached(key, ttlMs);
+      const hit = getCached(key, fallbackTtl);
       if (hit) return hit;
     }
     if (inflight.has(key)) return inflight.get(key);
     const job = Promise.resolve()
       .then(worker)
-      .then((value) => setCached(key, value))
+      .then((value) => {
+        const resolvedTtl = typeof ttlMs === "function" ? ttlMs(value) : ttlMs;
+        return setCached(key, value, resolvedTtl);
+      })
       .finally(() => inflight.delete(key));
     inflight.set(key, job);
     return job;
@@ -1108,7 +1173,12 @@ export function createAccountQuotaService({
         claude: normalizeProviderEntry(claudeRaw),
         antigravity: normalizeProviderEntry(agyRaw),
       };
-    }, PROVIDER_QUOTA_CACHE_TTL_MS);
+    }, (value) => {
+      const hasTransientQuotaError =
+        (value?.claude?.loggedIn && !value?.claude?.quota && value?.claude?.quotaError) ||
+        (value?.antigravity?.loggedIn && !value?.antigravity?.quota && value?.antigravity?.quotaError);
+      return hasTransientQuotaError ? PROVIDER_ERROR_CACHE_TTL_MS : PROVIDER_QUOTA_CACHE_TTL_MS;
+    });
     const activeProfile = String(
       hostRuntimeConfig?.(hostAlias)?.defaultAgyProfile || "",
     ).trim();

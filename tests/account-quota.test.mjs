@@ -764,3 +764,67 @@ ${PROVIDER_AUTH_PROBE_PY}
   assert.match(antigravity.profiles[0].quotaError, /验证/);
   assert.doesNotMatch(result.stdout, /private=1|test-only/);
 });
+
+test("Claude /usage parser handles year-qualified reset dates and skips huge Linux projects dir via empty overlay", { skip: process.platform === "win32" }, async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-claude-overlay-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const claudeDir = path.join(home, ".claude");
+  const projectsDir = path.join(claudeDir, "projects");
+  await mkdir(projectsDir, { recursive: true });
+  await writeFile(path.join(projectsDir, "huge-session.jsonl"), "should-not-be-scanned\n");
+  await writeFile(path.join(claudeDir, "settings.json"), '{"model":"opus"}');
+
+  const markerFile = path.join(home, "seen-config-dir.txt");
+  const pyHelper = path.join(home, "fake_claude.py");
+  const usageText = [
+    "You are currently using your subscription to power your Claude Code usage",
+    "",
+    "Current week (all models): 72% used · day 2 of 7 · resets Jan 3, 2027, 6pm (UTC)",
+    "Current week (Fable): 3% used · resets Jan 3, 2027, 6pm (UTC)",
+  ].join("\n");
+  await writeFile(pyHelper, [
+    "import json, os, pathlib, sys",
+    "args = sys.argv[1:]",
+    "if 'auth' in args and 'status' in args:",
+    '    print(json.dumps({"loggedIn": True, "email": "dev@example.com", "authMethod": "claude.ai", "subscriptionType": "max", "planTier": "max_20x"}))',
+    "elif '/usage' in args:",
+    `    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")`,
+    `    proj_entries = os.listdir(os.path.join(cfg_dir, "projects")) if cfg_dir and os.path.isdir(os.path.join(cfg_dir, "projects")) else ["REAL_DIR"]`,
+    `    settings_ok = bool(cfg_dir and os.path.isfile(os.path.join(cfg_dir, "settings.json")))`,
+    `    pathlib.Path(${JSON.stringify(markerFile)}).write_text(json.dumps({"cfgDir": cfg_dir, "projEntries": proj_entries, "settingsOk": settings_ok}))`,
+    `    print(json.dumps({"is_error": False, "result": ${JSON.stringify(usageText)}}))`,
+  ].join("\n"));
+  const claudeExe = path.join(home, "fake-claude");
+  await writeFile(claudeExe, `#!/bin/sh\nexec "${pythonExecutable()}" "${pyHelper}" "$@"\n`);
+  await chmod(claudeExe, 0o755);
+
+  const service = createAccountQuotaService({
+    providerSettings: (p) => (p === "claude" ? { executable: claudeExe } : { executable: "/nonexistent/agy" }),
+    localPython: async (script, args) => {
+      const res = spawnSync(pythonExecutable(), ["-", ...args], {
+        input: script,
+        encoding: "utf8",
+        env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: "", PYTHONIOENCODING: "utf-8" },
+      });
+      return { code: res.status ?? 1, stdout: res.stdout || "", stderr: res.stderr || "" };
+    },
+  });
+
+  const status = await service.readProviderAuthStatuses(LOCAL_HOST, { force: true });
+  assert.equal(status.claude?.quotaError, null);
+  assert.equal(status.claude?.quota?.primary, null);
+  assert.equal(status.claude?.quota?.secondary?.usedPercent, 72);
+  assert.equal(status.claude?.quota?.secondary?.remainingPercent, 28);
+  assert.equal(status.claude?.quota?.secondary?.resetsAt, Math.floor(Date.UTC(2027, 0, 3, 18, 0, 0) / 1000));
+  assert.equal(status.claude?.quota?.groups?.length, 2);
+  assert.equal(status.claude?.quota?.groups?.[1]?.name, "Fable");
+  assert.equal(status.claude?.quota?.groups?.[1]?.secondary?.usedPercent, 3);
+  assert.equal(status.claude?.quota?.groups?.[1]?.secondary?.resetsAt, Math.floor(Date.UTC(2027, 0, 3, 18, 0, 0) / 1000));
+
+  if (process.platform === "linux") {
+    const seen = JSON.parse(await readFile(markerFile, "utf8"));
+    assert.ok(seen.cfgDir && seen.cfgDir !== claudeDir, "Linux /usage should run with isolated overlay CLAUDE_CONFIG_DIR");
+    assert.deepEqual(seen.projEntries, [], "overlay projects/ directory must be empty");
+    assert.equal(seen.settingsOk, true, "non-projects files must remain visible via symlinks");
+  }
+});
