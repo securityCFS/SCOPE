@@ -137,6 +137,7 @@ export type ClosedSessionRecord = {
 export type SessionManagement = {
   archive?: ArchiveRecord;
   closedSession?: ClosedSessionRecord | null;
+  profileAssignment?: ProfileAssignment | null;
   priority?: "P0" | "P1" | "P2" | "P3" | "paused";
   priorityUpdatedAt?: string;
   reserved?: boolean;

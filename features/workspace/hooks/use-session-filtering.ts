@@ -218,11 +218,24 @@ export function useSessionFiltering({
   const modelCatalogSessionId = hostModelOpen
     ? ""
     : selectedAgent?.rollout?.id || "";
-  const modelCatalogConnectionKey = snapshot.appServer?.sessions.find(
-    (session) =>
-      session.host === modelCatalogHost &&
-      session.sessionId === modelCatalogSessionId,
-  )?.connectionKey;
+  const modelCatalogSessionManagement =
+    modelCatalogHost && modelCatalogSessionId
+      ? snapshot.management?.sessions?.[
+          `${modelCatalogHost}:${modelCatalogSessionId}`
+        ]
+      : undefined;
+  const boundCatalogProfile =
+    modelCatalogSessionManagement?.profileAssignment?.status === "applied"
+      ? modelCatalogSessionManagement.profileAssignment.profile
+      : undefined;
+  const modelCatalogConnectionKey =
+    snapshot.appServer?.sessions.find(
+      (session) =>
+        session.host === modelCatalogHost &&
+        session.sessionId === modelCatalogSessionId,
+    )?.connectionKey ||
+    (boundCatalogProfile ? `account-${boundCatalogProfile}` : undefined) ||
+    modelCatalogSessionManagement?.closedSession?.connectionKey;
   const modelCatalogKey =
     modelCatalogSessionId && modelCatalogHost
       ? sessionModelCatalogKey(

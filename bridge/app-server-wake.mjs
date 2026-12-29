@@ -1,5 +1,6 @@
 import { LOCAL_HOST } from "../lib/execution-host.js";
 import { APP_SERVER_HANDOFF_PROBE } from "./probes/app-server-handoff-probe.mjs";
+import { boundConnectionKey } from "./session-profiles.mjs";
 
 function isTemporaryRemoteCwd(value) {
   return /^\/(?:tmp|var\/tmp)(?:\/|$)/.test(String(value || ""));
@@ -174,9 +175,17 @@ export function createAppServerWakeController(context) {
         resumedAgent.rollout.reasoningEffort ||
         null;
 
-      const originalWriter = closedRecord?.connectionKey
-        ? { connectionKey: closedRecord.connectionKey }
-        : await detectRemoteSessionWriter(agent.host, agent.rollout.id);
+      const managementState = context().getManagementState?.() || { sessions: {} };
+      const profileAssignment =
+        context().sessionProfileAssignment?.(agent.host, agent.rollout.id) ||
+        managementState.sessions?.[key]?.profileAssignment ||
+        null;
+      const boundKey = boundConnectionKey(profileAssignment, "");
+      const originalWriter = boundKey
+        ? { connectionKey: boundKey }
+        : closedRecord?.connectionKey
+          ? { connectionKey: closedRecord.connectionKey }
+          : await detectRemoteSessionWriter(agent.host, agent.rollout.id);
       const recoveryConnectionKey =
         originalWriter?.connectionKey ||
         (await newSessionConnectionKey(agent.host));

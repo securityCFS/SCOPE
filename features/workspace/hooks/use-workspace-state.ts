@@ -203,6 +203,7 @@ export function useWorkspaceState() {
     host: "",
     cwd: "",
     prompt: "",
+    profile: "",
     model: "",
     effort: "",
     preLaunchCommand: "",

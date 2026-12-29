@@ -235,6 +235,7 @@ export async function deleteAuthProfile(
     postJson,
     setDeviceLoginJob,
     loadAccountProfiles,
+    reloadModelsForHost,
     setActionNotice,
   }: {
     accountHost: string;
@@ -245,23 +246,22 @@ export async function deleteAuthProfile(
     ) => Promise<T & { error?: string | undefined }>;
     setDeviceLoginJob: Dispatch<SetStateAction<DeviceLoginJob | null>>;
     loadAccountProfiles: (host?: string) => Promise<void>;
+    reloadModelsForHost?: (host: string) => void;
     setActionNotice: Dispatch<
       SetStateAction<{ kind: "success" | "error"; text: string } | null>
     >;
   },
   profile: AuthProfile,
 ) {
-  if (!accountHost || profile.active) return;
-  if (
-    !window.confirm(
-      `从设备 ${hostLabel(accountHost)} 永久删除 Profile“${profile.name}”？只删除这套登录凭据，不会退出当前账号，也不会重启 Session。`,
-    )
-  ) {
-    return;
-  }
+  if (!accountHost || !profile?.slug) return;
   setBusyAction(`profile-delete:${profile.slug}`);
   try {
-    await postJson("/api/auth/profiles/delete", {
+    const result = await postJson<{
+      removed?: boolean;
+      clearedActive?: boolean;
+      promotedProfile?: string | null;
+      unboundSessions?: number;
+    }>("/api/auth/profiles/delete", {
       host: accountHost,
       slug: profile.slug,
       confirmation: `${accountHost}:${profile.slug}`,
@@ -272,9 +272,21 @@ export async function deleteAuthProfile(
         : current,
     );
     await loadAccountProfiles(accountHost);
+    reloadModelsForHost?.(accountHost);
+    const notes: string[] = [];
+    if (result.unboundSessions && result.unboundSessions > 0) {
+      notes.push(`已自动解绑 ${result.unboundSessions} 个关联会话`);
+    }
+    if (result.promotedProfile) {
+      notes.push(`新会话默认已切换到 ${result.promotedProfile}`);
+    } else if (result.clearedActive) {
+      notes.push("新会话默认已切回设备基础登录");
+    }
     setActionNotice({
       kind: "success",
-      text: `${profile.name} 已从 ${hostLabel(accountHost)} 删除；当前账号和运行中的 Session 未改变。`,
+      text: `${profile.name} 已从 ${hostLabel(accountHost)} 删除${
+        notes.length ? `（${notes.join("，")}）` : ""
+      }。`,
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });

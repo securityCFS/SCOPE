@@ -1,6 +1,7 @@
 import { LOCAL_HOST } from "../../lib/execution-host.js";
 import { APP_SERVER_HANDOFF_PROBE, NEW_SESSION_PREFLIGHT } from "../probes/index.mjs";
 import { renderInstructionWithAttachments } from "../session-attachments.mjs";
+import { resolveCodexLaunchProfile } from "../session-profiles.mjs";
 import {
   buildExactTmuxTerminateCommand,
   normalizeTmuxSessionName,
@@ -18,6 +19,8 @@ export function sessionLifecycleRoutes(context) {
       appServerManager,
       appServerRestoreFailures,
       auditLifecycle,
+      bindLaunchedSessionProfile,
+      checkedProfileSlug,
       cleanSshError,
       clients,
       codexExecutable,
@@ -30,6 +33,7 @@ export function sessionLifecycleRoutes(context) {
       hostConfigRestarts,
       hostRuntimeConfig,
       jsonResponse,
+      listAuthProfiles,
       localCodex,
       localDirectory,
       localNativeCliSupported,
@@ -119,6 +123,21 @@ export function sessionLifecycleRoutes(context) {
                 (candidate === "codex" || candidate.endsWith("/codex")),
             ) || "codex";
         const transport = body.transport === "tmux" ? "tmux" : "app-server";
+        const launchProfile =
+          transport === "tmux" && !body.profile
+            ? { connectionKey: "active", boundProfile: null }
+            : !body.profile
+              ? {
+                  connectionKey: await newSessionConnectionKey(host.alias),
+                  boundProfile: null,
+                }
+              : await resolveCodexLaunchProfile(host.alias, body.profile, {
+                  transport,
+                  localNativeCliSupported,
+                  listAuthProfiles,
+                  checkedProfileSlug,
+                  newSessionConnectionKey,
+                });
         const runtime = await saveHostRuntimeConfig(host.alias, {
           preLaunchCommand: body.preLaunchCommand,
           yolo: body.yolo,
@@ -142,10 +161,21 @@ export function sessionLifecycleRoutes(context) {
             ? await appServerManager.createDetachedSession(sessionOptions)
             : await appServerManager.createSession({
                 ...sessionOptions,
-                connectionKey: await newSessionConnectionKey(host.alias),
+                connectionKey: launchProfile.connectionKey,
                 prompt,
                 attachments,
               });
+        if (
+          transport !== "tmux" &&
+          launchProfile.boundProfile &&
+          typeof bindLaunchedSessionProfile === "function"
+        ) {
+          await bindLaunchedSessionProfile(
+            host.alias,
+            session.sessionId,
+            launchProfile.boundProfile,
+          );
+        }
         if (transport === "tmux") {
           const agent = {
             host: host.alias,
@@ -211,7 +241,7 @@ export function sessionLifecycleRoutes(context) {
         });
         setTimeout(() => scanAll({ hosts: [host.alias] }).catch(() => {}), 700);
       } catch (error) {
-        jsonResponse(response, 502, {
+        jsonResponse(response, error.statusCode || 502, {
           error: `新建任务失败：${error.message}`,
         });
       }

@@ -928,6 +928,7 @@ export class CrossModelSubagentService {
     const model = String(input.model || "").trim().slice(0, 120);
     const effort = String(input.effort || "").trim().slice(0, 32);
     const agyProfile = String(input.agyProfile || "").trim().slice(0, 64);
+    const codexProfile = String(input.codexProfile || input.profile || "").trim().slice(0, 64);
 
     // Guardrail 1: Recursion depth check (env + registry double check)
     const parentDepth = this.#resolveParentDepth(parentSessionId, parentKey, input.depth);
@@ -997,6 +998,7 @@ export class CrossModelSubagentService {
       model,
       effort,
       agyProfile: provider === "antigravity" ? agyProfile : "",
+      codexProfile: provider === "codex" ? codexProfile : "",
       isolation,
       parentKey,
       parentProvider,
@@ -1041,6 +1043,7 @@ export class CrossModelSubagentService {
         effort,
         permissionMode,
         ...(provider === "antigravity" && agyProfile ? { agyProfile } : {}),
+        ...(provider === "codex" && codexProfile ? { codexProfile } : {}),
         subagentDepth: nextDepth,
         subagentOf: this.#subagentMeta(record),
       });

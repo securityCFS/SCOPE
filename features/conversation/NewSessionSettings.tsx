@@ -5,6 +5,7 @@ import { bridgeUrl } from "@/features/workspace/shared";
 import { readJsonResponse } from "@/lib/http-json";
 import type { ModelOption } from "@/features/workspace/types";
 import type { WorkspaceController } from "@/features/workspace/use-workspace-controller";
+import { CodexAccountSelect } from "./codex-accounts";
 
 export function NewSessionSettings({
   workspace: w,
@@ -12,30 +13,35 @@ export function NewSessionSettings({
   workspace: WorkspaceController;
 }) {
   const [catalog, setCatalog] = useState<{
-    host: string;
+    requestKey: string;
     models: ModelOption[];
     error: string;
   } | null>(null);
-  const { host, model, effort, yolo } = w.newTaskDraft;
+  const { host, profile, model, effort, yolo, transport } = w.newTaskDraft;
   const [reload, setReload] = useState(0);
+  const effectiveProfile = transport === "tmux" ? "" : profile;
+  const requestKey = host ? `${host}\0${effectiveProfile}` : "";
   useEffect(() => {
     if (!host) return;
     const controller = new AbortController();
-    fetch(bridgeUrl(`/api/models?host=${encodeURIComponent(host)}`), {
+    const query =
+      `/api/models?host=${encodeURIComponent(host)}` +
+      (effectiveProfile ? `&profile=${encodeURIComponent(effectiveProfile)}` : "");
+    fetch(bridgeUrl(query), {
       signal: controller.signal,
     })
       .then(async (response) => {
         const result = await readJsonResponse(response, "无法读取模型");
         if (!response.ok) throw new Error(result.error || "无法读取模型");
-        setCatalog({ host, models: result.models || [], error: "" });
+        setCatalog({ requestKey, models: result.models || [], error: "" });
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setCatalog({ host, models: [], error: error.message });
+          setCatalog({ requestKey, models: [], error: error.message });
       });
     return () => controller.abort();
-  }, [host, reload]);
-  const models = catalog?.host === host ? catalog.models : [];
+  }, [host, effectiveProfile, requestKey, reload]);
+  const models = catalog?.requestKey === requestKey ? catalog.models : [];
   const selected = models.find((option) => option.id === model);
   const labels: Record<string, string> = {
     low: "低",
@@ -46,6 +52,19 @@ export function NewSessionSettings({
   };
   return (
     <div className="new-session-settings">
+      <CodexAccountSelect
+        host={host}
+        value={effectiveProfile}
+        disabled={transport === "tmux"}
+        onChange={(nextProfile) =>
+          w.setNewTaskDraft((value) => ({
+            ...value,
+            profile: nextProfile,
+            model: "",
+            effort: "",
+          }))
+        }
+      />
       <div className="new-conversation-grid">
         <ChoiceMenu
           label="模型"
@@ -89,7 +108,7 @@ export function NewSessionSettings({
           }
         />
       </div>
-      {catalog?.host === host && catalog.error && (
+      {catalog?.requestKey === requestKey && catalog.error && (
         <p className="form-error" role="alert">
           <span>{catalog.error}</span>
           <button type="button" onClick={() => setReload((value) => value + 1)}>

@@ -19,6 +19,7 @@ import { bridgeUrl, hostRuntimeConfig } from "@/features/workspace/shared";
 import type {
   AntigravityAuthStatus,
   ManagementState,
+  ModelOption,
   ProviderAuthStatusesResponse,
   TaskGroup,
   TaskGroupSession,
@@ -26,6 +27,7 @@ import type {
 import { hostLabel, LOCAL_HOST } from "@/lib/execution-host";
 import { readJsonResponse } from "@/lib/http-json";
 import { useLocale } from "@/lib/i18n";
+import { CodexAccountSelect } from "./codex-accounts";
 import { NativeModelControl } from "./NativeModelControl";
 import {
   NativePermissionControl,
@@ -172,6 +174,11 @@ export function TaskHandoffModal({
       ? defaultHostAgyProfile
       : defaultHostAgyProfile,
   );
+  const [targetCodexProfile, setTargetCodexProfile] = useState("");
+  const [codexYolo, setCodexYolo] = useState(
+    management ? hostRuntimeConfig(management, source.host).yolo : true,
+  );
+  const [codexModels, setCodexModels] = useState<ModelOption[]>([]);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [permissionMode, setPermissionMode] = useState<NativePermission>("auto");
@@ -287,6 +294,31 @@ export function TaskHandoffModal({
     return () => controller.abort();
   }, [open, targetProvider, source.host, blockedOnLocal]);
 
+  useEffect(() => {
+    if (!open || targetProvider !== "codex" || !source.host || blockedOnLocal) {
+      return;
+    }
+    const controller = new AbortController();
+    const query =
+      `/api/models?host=${encodeURIComponent(source.host)}` +
+      (targetCodexProfile
+        ? `&profile=${encodeURIComponent(targetCodexProfile)}`
+        : "");
+    fetch(bridgeUrl(query), {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await readJsonResponse<{ models?: ModelOption[] }>(res);
+        if (!controller.signal.aborted) {
+          setCodexModels(data.models || []);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [open, targetProvider, source.host, targetCodexProfile, blockedOnLocal]);
+
   const agyName = useAgyAccountName(source.host);
   if (!open) return null;
 
@@ -370,10 +402,17 @@ export function TaskHandoffModal({
           ...(targetProvider === "antigravity"
             ? { targetAgyProfile }
             : {}),
+          ...(targetProvider === "codex" && targetCodexProfile
+            ? { targetCodexProfile }
+            : {}),
           model,
           effort,
           permissionMode:
-            targetProvider === "codex" ? "" : permissionMode,
+            targetProvider === "codex"
+              ? codexYolo
+                ? "yolo"
+                : "workspace"
+              : permissionMode,
         }),
       });
       const body = await readJsonResponse<{
@@ -638,6 +677,75 @@ export function TaskHandoffModal({
                   }}
                 />
               </div>
+
+              {targetProvider === "codex" && !blockedOnLocal && (
+                <div className="task-handoff-cli-row">
+                  <CodexAccountSelect
+                    compact
+                    host={source.host}
+                    value={targetCodexProfile}
+                    onChange={(next) => {
+                      setTargetCodexProfile(next);
+                      setModel("");
+                      setEffort("");
+                    }}
+                  />
+                  <ChoiceMenu
+                    label={tr("Codex 模型", "Codex Model")}
+                    searchable
+                    searchPlaceholder={tr("搜索模型…", "Search models…")}
+                    value={model}
+                    options={[
+                      { value: "", label: tr("主机默认模型", "Host default model") },
+                      ...codexModels.map((item) => ({
+                        value: item.id,
+                        label: item.displayName || item.id,
+                      })),
+                    ]}
+                    onChange={(nextModel) => {
+                      const opt = codexModels.find((item) => item.id === nextModel);
+                      setModel(nextModel);
+                      setEffort(opt?.defaultReasoningEffort || "");
+                    }}
+                  />
+                  <ChoiceMenu
+                    label={tr("推理强度", "Reasoning effort")}
+                    value={effort}
+                    disabled={
+                      !codexModels.find((item) => item.id === model)
+                        ?.supportedReasoningEfforts?.length
+                    }
+                    options={[
+                      { value: "", label: tr("默认推理强度", "Default effort") },
+                      ...(
+                        codexModels.find((item) => item.id === model)
+                          ?.supportedReasoningEfforts || []
+                      ).map((v) => ({
+                        value: v,
+                        label: v,
+                      })),
+                    ]}
+                    onChange={setEffort}
+                  />
+                  <ChoiceMenu
+                    label={tr("权限", "Permissions")}
+                    value={codexYolo ? "yolo" : "workspace"}
+                    options={[
+                      {
+                        value: "workspace",
+                        label: tr("工作区权限", "Workspace"),
+                        description: tr("越界操作按需审批", "Ask before out-of-workspace ops"),
+                      },
+                      {
+                        value: "yolo",
+                        label: tr("完全访问", "Full access"),
+                        description: tr("不请求工具审批", "No tool approval prompts"),
+                      },
+                    ]}
+                    onChange={(next) => setCodexYolo(next === "yolo")}
+                  />
+                </div>
+              )}
 
               {targetProvider !== "codex" && !blockedOnLocal && (
                 <div className="task-handoff-cli-row">

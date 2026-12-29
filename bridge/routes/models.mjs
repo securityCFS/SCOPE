@@ -1,12 +1,15 @@
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { boundConnectionKey, sessionProfileKey } from "../session-profiles.mjs";
 /** Domain routes. Context is read per request so replaced snapshot state stays current. */
 export function modelRoutes(context) {
   return async (request, response, url) => {
     const {
       appServerManager,
       auditLifecycle,
+      bindLaunchedSessionProfile,
       checkedProfileSlug,
       findAgent,
+      getManagementState,
       hostRuntimeConfig,
       jsonResponse,
       listAuthProfiles,
@@ -14,6 +17,7 @@ export function modelRoutes(context) {
       persistAppServerSessions,
       readInstalledModels,
       readJsonBody,
+      resolveCatalogCodex,
       selectTmuxModel,
       sessionProfileAssignment,
       sessionProfiles,
@@ -29,17 +33,38 @@ export function modelRoutes(context) {
           jsonResponse(response, 404, { error: "所选 SSH 主机当前不可连接" });
           return true;
         }
+        const sessionIdParam = (url.searchParams.get("sessionId") || "").trim();
         const managedSession = appServerManager
           .sessionRecords()
           .find(
             (s) =>
               s.host === host.alias &&
-              s.sessionId === url.searchParams.get("sessionId"),
+              s.sessionId === sessionIdParam,
           );
+        const requestedProfile = (url.searchParams.get("profile") || "").trim();
+        let requestedConnectionKey = "";
+        if (requestedProfile) {
+          if (requestedProfile === "__host_default__") {
+            requestedConnectionKey = "active";
+          } else if (host.alias === LOCAL_HOST && !localProfilesSupported) {
+            requestedConnectionKey = "active";
+          } else {
+            requestedConnectionKey = sessionProfileKey(
+              checkedProfileSlug(requestedProfile),
+            );
+          }
+        }
+        const boundKey =
+          !requestedConnectionKey && sessionIdParam && typeof sessionProfileAssignment === "function"
+            ? boundConnectionKey(
+                sessionProfileAssignment(host.alias, sessionIdParam),
+                managedSession?.connectionKey || "active",
+              )
+            : "";
         const catalog = await readInstalledModels(
           host,
           url.searchParams.get("refresh") === "1",
-          managedSession?.connectionKey || "active",
+          requestedConnectionKey || boundKey || managedSession?.connectionKey || "active",
         );
         jsonResponse(response, 200, { host: host.alias, ...catalog });
       } catch (error) {
@@ -64,20 +89,74 @@ export function modelRoutes(context) {
         const session = appServerManager
           .sessionRecords()
           .find((s) => s.host === body.host && s.sessionId === body.sessionId);
-        if (!session) throw new Error("请先将这个 Session 恢复到 App Server");
+        const dormantAgent =
+          !session && body.sessionId
+            ? findAgent?.(body.host, body.sessionId) ||
+              resolveCatalogCodex?.(body.host, body.sessionId) ||
+              getManagementState?.()?.sessions?.[`${body.host}:${body.sessionId}`]
+                ?.closedSession ||
+              null
+            : null;
+        if (!session && !dormantAgent) {
+          throw new Error("未找到对应的 Codex Session");
+        }
         if (request.method === "POST") {
           if (body.host === LOCAL_HOST && !localProfilesSupported) {
             throw new Error("本机会话沿用本机 Codex 登录；Profile 切换暂不支持当前本机平台");
           }
-          const assignment =
-            body.action === "cancel"
-              ? await sessionProfiles.cancel(body.host, body.sessionId)
-              : await sessionProfiles.assign(
-                  body.host,
-                  body.sessionId,
-                  checkedProfileSlug(body.slug),
-                );
-          await persistAppServerSessions();
+          let assignment = null;
+          if (session) {
+            if (body.action === "unbind") {
+              if (session.status === "working" || session.turnStarting) {
+                throw new Error("该 Session 正在执行 turn，请在本轮结束后解除固定");
+              }
+              assignment =
+                typeof sessionProfiles.unbind === "function"
+                  ? await sessionProfiles.unbind(body.host, body.sessionId)
+                  : await sessionProfiles.cancel(body.host, body.sessionId);
+            } else {
+              assignment =
+                body.action === "cancel"
+                  ? await sessionProfiles.cancel(body.host, body.sessionId)
+                  : await sessionProfiles.assign(
+                      body.host,
+                      body.sessionId,
+                      checkedProfileSlug(body.slug),
+                    );
+            }
+            await persistAppServerSessions();
+          } else {
+            if (body.action === "cancel" || body.action === "unbind") {
+              assignment = null;
+              if (typeof bindLaunchedSessionProfile === "function") {
+                await bindLaunchedSessionProfile(body.host, body.sessionId, null);
+              }
+            } else {
+              const slug = checkedProfileSlug(body.slug);
+              const profiles = await listAuthProfiles(body.host);
+              const matched = (profiles?.profiles || []).find(
+                (p) => p.slug === slug && p.ready,
+              );
+              if (!matched) {
+                throw new Error(`该 Profile「${slug}」不存在或尚未登录`);
+              }
+              assignment =
+                typeof bindLaunchedSessionProfile === "function"
+                  ? await bindLaunchedSessionProfile(
+                      body.host,
+                      body.sessionId,
+                      matched,
+                    )
+                  : {
+                      profile: slug,
+                      desiredProfile: slug,
+                      status: "applied",
+                      ...(matched.account ? { account: matched.account } : {}),
+                      verifiedAt: new Date().toISOString(),
+                      error: null,
+                    };
+            }
+          }
           await auditLifecycle("session-profile-assigned", {
             host: body.host,
             sessionId: body.sessionId,
@@ -88,10 +167,14 @@ export function modelRoutes(context) {
           jsonResponse(response, 200, { assignment });
         } else {
           const profiles = await listAuthProfiles(body.host);
-          let account = null;
+          const currentAssignment = sessionProfileAssignment(
+            body.host,
+            body.sessionId,
+          );
+          let account = currentAssignment?.account || null;
           let accountError = null;
           let rateLimits = null;
-          if (appServerManager.isConnected(body.host, body.sessionId)) {
+          if (session && appServerManager.isConnected(body.host, body.sessionId)) {
             try {
               [{ account }, rateLimits] = await Promise.all([
                 appServerManager.getAccount(
@@ -114,11 +197,13 @@ export function modelRoutes(context) {
           jsonResponse(response, 200, {
             profiles: profiles.profiles,
             activeProfile: profiles.activeProfile,
-            assignment: sessionProfileAssignment(body.host, body.sessionId),
+            assignment: currentAssignment,
             account,
             accountError,
             rateLimits,
-            connectionKey: session.connectionKey,
+            connectionKey:
+              session?.connectionKey ||
+              boundConnectionKey(currentAssignment, "active"),
           });
         }
       } catch (error) {
