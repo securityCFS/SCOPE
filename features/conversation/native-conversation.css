@@ -163,13 +163,17 @@
   font-size: 11px;
 }
 .native-thinking {
-  margin: 14px 0;
-  padding: 9px 12px;
+  margin: 12px 0;
+  padding: 8px 12px;
   border: 1px solid var(--line-soft);
   border-radius: 10px;
-  background: var(--panel);
+  background: transparent;
   font-size: 12px;
   color: var(--muted);
+}
+.native-thinking[open] {
+  border-color: var(--line);
+  background: var(--panel);
 }
 .native-thinking summary {
   cursor: pointer;
@@ -530,16 +534,17 @@
 }
 .native-subagents-card {
   max-width: min(100%, var(--conversation-max-width, 780px));
-  margin: 12px 0 18px;
+  margin: 10px 0 16px;
   padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel);
+  box-shadow: var(--card-shadow);
   font-size: 12px;
 }
 .native-subagents-card.is-working {
-  border-color: color-mix(in srgb, var(--blue, #68b5ff) 45%, var(--line));
-  background: color-mix(in srgb, var(--blue, #68b5ff) 6%, var(--panel));
+  border-color: color-mix(in srgb, var(--blue, #68b5ff) 26%, var(--line));
+  background: var(--panel);
 }
 .native-subagents-head {
   display: flex;
@@ -560,19 +565,24 @@ details.native-subagents-card > summary.native-subagents-head::-webkit-details-m
 }
 .native-subagents-list {
   display: grid;
-  gap: 6px;
+  gap: 0;
   margin-top: 8px;
+  border-top: 1px solid var(--line-soft);
 }
 .native-subagent-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--panel-2);
-  border: 1px solid var(--line-soft);
+  padding: 8px 6px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
   min-width: 0;
+}
+.native-subagent-row:last-child {
+  border-bottom: 0;
 }
 .native-subagent-meta {
   display: flex;
@@ -953,14 +963,14 @@ details.native-subagents-card > summary.native-subagents-head::-webkit-details-m
 }
 .monitor-shell[data-ui-theme] .compose-delivery-toggle button.is-active.is-steer,
 .compose-delivery-toggle button.is-active.is-steer {
-  background: color-mix(in srgb, var(--blue, #3b82f6) 16%, var(--panel));
-  color: var(--blue, #3b82f6);
+  background: var(--panel);
+  color: var(--text);
 }
 .monitor-shell[data-ui-theme] .native-composer footer > button[type="submit"].is-steer-submit,
 .monitor-shell[data-ui-theme] .session-reply-actions .primary-action.is-steer-submit {
-  background: var(--blue, #3b82f6);
-  border-color: var(--blue, #3b82f6);
-  color: #fff;
+  background: var(--button-fill);
+  border-color: var(--button-fill);
+  color: var(--button-text);
 }
 
 /* Account selection sits with model and permission controls. */

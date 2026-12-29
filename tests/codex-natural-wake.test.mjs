@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { LOCAL_HOST } from "../lib/execution-host.js";
@@ -364,8 +363,9 @@ test("silent background idle reclaim preserves dialogue access and re-wakes on n
   assert.equal(calls.startTurn[0].prompt, "继续下一步实验");
 });
 
-test("concurrent wake requests for the same session coalesce and external terminal sessions stay protected", async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "scope-wake-coalesce-"));
+test("concurrent wake requests for the same session coalesce and external terminal sessions stay protected", async (t) => {
+  const tmpDir = await mkdtemp(path.join(process.cwd(), ".scope-wake-coalesce-"));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
   let resumeCount = 0;
   const { wake, deliveryHandler } = makeHarness({
     findLiveAgent: (host, id) =>

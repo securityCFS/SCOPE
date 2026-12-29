@@ -6,40 +6,40 @@
  * --inset is a recessed track sitting on the canvas or a panel; --raised is the segment floating in it.
  */
 .monitor-shell[data-ui-theme="light"], .bridge-gate[data-ui-theme="light"] {
-  --bg: #f6f6f4; --panel: #ffffff; --panel-2: #f4f4f2; --panel-3: #eaeae6;
-  --line: #e2e2dd; --line-soft: #ecece8; --text: #171716;
-  --muted: #60605b; --muted-2: #8a8a84; --green: #3d3d3a; --green-dim: #6c6c67;
-  --accent-soft: #e8e8e3; --success: #16794f; --amber: #a85507;
-  --red: #c93338; --blue: #3561ad; --surface: #ffffff;
-  --sidebar: #f2f2ef; --selection: #e9e9e5; --hover: #f0f0ed;
-  --button-fill: #181817; --button-text: #ffffff;
-  --inset: #ebebe7; --raised: #ffffff;
-  --card-shadow: 0 1px 3px rgba(15, 15, 12, 0.04), 0 1px 2px rgba(15, 15, 12, 0.02);
-  --control-shadow: 0 1px 1.5px rgba(15, 15, 12, 0.04);
-  --overlay-shadow: 0 18px 44px -10px rgba(15, 15, 12, 0.14), 0 4px 12px rgba(15, 15, 12, 0.06), 0 0 0 1px rgba(15, 15, 12, 0.04);
-  --focus-ring: 0 0 0 3px rgba(15, 15, 12, 0.07);
+  --bg: #f7f8fa; --panel: #ffffff; --panel-2: #f2f4f7; --panel-3: #e8ebf0;
+  --line: #dfe3e8; --line-soft: #ebeef2; --text: #141619;
+  --muted: #5b616a; --muted-2: #868d98; --green: #333740; --green-dim: #666c76;
+  --accent-soft: #e6e9ef; --success: #157a52; --amber: #9e5608;
+  --red: #c93338; --blue: #2f5cad; --surface: #ffffff;
+  --sidebar: #f2f4f7; --selection: #e6e9ef; --hover: #edf0f4;
+  --button-fill: #16181c; --button-text: #ffffff;
+  --inset: #eaeef3; --raised: #ffffff;
+  --card-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  --control-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.04);
+  --overlay-shadow: 0 18px 44px -10px rgba(15, 23, 42, 0.13), 0 4px 12px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --focus-ring: 0 0 0 3px rgba(15, 23, 42, 0.07);
   color: var(--text); color-scheme: light; background: var(--bg);
 }
 .monitor-shell[data-ui-theme="dark"], .bridge-gate[data-ui-theme="dark"] {
-  --bg: #121211; --panel: #191918; --panel-2: #21211f; --panel-3: #2a2a27;
-  --line: #2e2e2b; --line-soft: #242422; --text: #eeeeec;
-  --muted: #9e9e97; --muted-2: #75756f; --green: #dcdcd8; --green-dim: #a5a59e;
-  --accent-soft: #2c2c29; --success: #5cc995; --amber: #e5b25d;
-  --red: #f0837a; --blue: #8cb2f2; --surface: #1d1d1c;
-  --sidebar: #0e0e0d; --selection: #282825; --hover: #222220;
-  --button-fill: #f0f0ed; --button-text: #141413;
-  --inset: #1c1c1a; --raised: #2d2d2a;
+  --bg: #111215; --panel: #17191d; --panel-2: #1f2227; --panel-3: #282c32;
+  --line: #2b2f36; --line-soft: #22262c; --text: #edeff2;
+  --muted: #989ea8; --muted-2: #707681; --green: #d8dce3; --green-dim: #9ea4ae;
+  --accent-soft: #272b31; --success: #5cc995; --amber: #e5b25d;
+  --red: #f0837a; --blue: #8cb2f2; --surface: #1b1e23;
+  --sidebar: #0d0e11; --selection: #252930; --hover: #202329;
+  --button-fill: #eef0f3; --button-text: #131518;
+  --inset: #191c20; --raised: #282c33;
   --card-shadow: 0 2px 8px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.03);
   --control-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   --overlay-shadow: 0 24px 52px -12px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --focus-ring: 0 0 0 3px rgba(255, 255, 255, 0.08);
   color: var(--text); color-scheme: dark; background: var(--bg);
 }
-/* Fills tuned for white panels disappear on the porcelain canvas and sidebar, so step them down there. */
-.monitor-shell[data-ui-theme="light"] :is(.session-conversation, .manager-conversation, .setup-callout, .subagent-drawer, .file-preview-drawer) {
-  --panel-2: #ecece8; --hover: #e6e6e1;
+/* Fills tuned for white panels step down cleanly on the neutral canvas and sidebar. */
+.monitor-shell[data-ui-theme="light"] :is(.session-conversation, .native-conversation, .manager-conversation, .setup-callout, .subagent-drawer, .file-preview-drawer) {
+  --panel-2: #eef1f5; --hover: #e7ebf0;
 }
-.monitor-shell[data-ui-theme="light"] .host-sidebar { --hover: #eaeae6; --selection: #e5e5e0; }
+.monitor-shell[data-ui-theme="light"] .host-sidebar { --hover: #e8ecf1; --selection: #e1e6ed; }
 .monitor-shell[data-ui-theme], .bridge-gate[data-ui-theme] { background: var(--bg); }
 .monitor-shell[data-ui-theme] .monitor-topbar, .bridge-gate[data-ui-theme] .gate-topbar {
   height: 56px; padding: 0 16px; border-color: var(--line); color: var(--text); background: var(--panel); box-shadow: none;
