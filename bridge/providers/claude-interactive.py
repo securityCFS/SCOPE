@@ -71,6 +71,10 @@ initialized = False
 partial = ""
 result_value = None
 last_snapshot = None
+last_save_at = 0.0
+last_saved_status = state["status"]
+last_saved_pending = 0
+SNAPSHOT_MIN_INTERVAL_SEC = max(0.0, float(os.environ.get("SCOPE_INTERACTIVE_SAVE_INTERVAL_SEC", "0.5")))
 signal_stage = 0
 inflight = set()
 agent_task_ids = set()
@@ -214,7 +218,7 @@ def classify_claude_error(text="", api_error="", stop_reason="", stop_details=No
     return code, summary, detail
 
 def save():
-    global last_snapshot
+    global last_snapshot, last_save_at, last_saved_status, last_saved_pending
     state["permissions"] = list(pending.values())
     state["queue"] = [
         {"id": item["id"], "prompt": item["display"][:4000], "createdAt": item["createdAt"]}
@@ -230,25 +234,35 @@ def save():
         preserved_users = [ev for ev in older if isinstance(ev, dict) and ev.get("kind") == "user"]
         state["events"] = preserved_users[-20:] + state["events"][-300:]
         state["truncated"] = True
-    while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800_000:
-        drop_idx = next((i for i, ev in enumerate(state["events"]) if not (isinstance(ev, dict) and ev.get("kind") == "user")), 0)
-        state["events"].pop(drop_idx)
-        state["truncated"] = True
     state["controlResults"] = state["controlResults"][-30:]
     sub_list = list(subagents.values())[-24:]
-    # Keep total subagent workflow buffer bounded inside interactive.json
-    while len(json.dumps(sub_list)) > 240_000:
-        trimmed = False
-        for item in sub_list:
-            steps = item.get("steps")
-            if isinstance(steps, list) and len(steps) > 4:
-                item["steps"] = ([steps[0]] + steps[2:]) if steps[0].get("kind") == "prompt" else steps[1:]
-                trimmed = True
-        if not trimmed:
-            break
     state["subagents"] = sub_list
     state["partial"] = partial[-60000:]
     encoded = json.dumps(state)
+    # Only incur extra size-bound serialization passes when total payload nears
+    # the combined events/subagents cap, avoiding 3x json.dumps on every save.
+    if len(encoded) > 850_000:
+        trimmed_any = False
+        while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800_000:
+            drop_idx = next((i for i, ev in enumerate(state["events"]) if not (isinstance(ev, dict) and ev.get("kind") == "user")), 0)
+            state["events"].pop(drop_idx)
+            state["truncated"] = True
+            trimmed_any = True
+        while len(json.dumps(sub_list)) > 240_000:
+            trimmed = False
+            for item in sub_list:
+                steps = item.get("steps")
+                if isinstance(steps, list) and len(steps) > 4:
+                    item["steps"] = ([steps[0]] + steps[2:]) if steps[0].get("kind") == "prompt" else steps[1:]
+                    trimmed = True
+                    trimmed_any = True
+            if not trimmed:
+                break
+        if trimmed_any:
+            encoded = json.dumps(state)
+    last_save_at = time.monotonic()
+    last_saved_status = state["status"]
+    last_saved_pending = len(pending)
     if encoded == last_snapshot: return
     temporary = root / "interactive.tmp"
     temporary.write_text(encoded, encoding="utf-8")
@@ -1095,10 +1109,10 @@ try:
         send({"type": "control_request", "request_id": "scope-init", "request": {"subtype": "initialize", "hooks": {}}})
         buffer = b""
         started = time.monotonic()
+        snapshot_dirty = False
         while child.poll() is None:
             # Keep the control loop responsive without encoding the entire event
-            # history on every idle selector timeout.
-            snapshot_dirty = False
+            # history on every idle selector timeout or every single token delta.
             for key, _ in selector.select(0.15):
                 chunk = os.read(key.fd, 65536)
                 if not chunk: continue
@@ -1229,7 +1243,19 @@ try:
                     dispatch_queued_item(target, delivery="steer")
                     snapshot_dirty = True
                 if snapshot_dirty or incoming:
-                    save()
+                    urgent_save = (
+                        bool(incoming)
+                        or last_save_at == 0.0
+                        or state["status"] != last_saved_status
+                        or len(pending) != last_saved_pending
+                        or finished
+                        or bool(stopping)
+                        or bool(closing)
+                        or bool(state["activity"].get("fatalApiError"))
+                    )
+                    if urgent_save or (time.monotonic() - last_save_at >= SNAPSHOT_MIN_INTERVAL_SEC):
+                        save()
+                        snapshot_dirty = False
             finally: fcntl.flock(mutex, fcntl.LOCK_UN)
             now = time.monotonic()
             if not initialized and now - started > 30: raise RuntimeError("Claude initialization timed out")

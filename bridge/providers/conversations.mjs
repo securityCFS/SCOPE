@@ -10,7 +10,7 @@ import {
 } from "../session-attachments.mjs";
 
 import { normalizeAgyProfile } from "./native-models.mjs";
-import { isPreLaunchSshFailure } from "./remote-cli.mjs";
+import { LOCAL_SNAPSHOT_VERSION, isPreLaunchSshFailure } from "./remote-cli.mjs";
 
 const TERMINAL_TURN_STATUSES = new Set(["completed", "failed", "stopped"]);
 export const MAX_STORED_TURNS = 12;
@@ -115,6 +115,10 @@ export class CliConversations {
   constructor({ filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments = null, allowLocal = false, localAdapters = {}, defaultAgyProfile = null, providerAuth = null, lookupSubagent = null }) {
     Object.assign(this, { filename, adapter, hosts, settings, catalog, models, commands, lifecycle, resolveAttachments, allowLocal, localAdapters, defaultAgyProfile, providerAuth, lookupSubagent });
     this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve();
+    this._saveLoop = null;
+    this._saveDirty = false;
+    this._nextSaveWaiters = [];
+    this.snapshotVersions = new Map();
     this.sendRequests = new Map();
     this.controlRequests = new Map();
     this.launchingKeys = new Set();
@@ -167,14 +171,37 @@ export class CliConversations {
     return this;
   }
   save() {
-    const data = JSON.stringify([...this.sessions.values()]);
-    this.writes = this.writes.catch(() => {}).then(async () => {
-      await mkdir(path.dirname(this.filename), { recursive: true });
-      const temporary = `${this.filename}.tmp`;
-      await writeFile(temporary, data, { mode: 0o600 });
-      await rename(temporary, this.filename);
+    this._saveDirty = true;
+    const waiter = new Promise((resolve, reject) => {
+      this._nextSaveWaiters.push({ resolve, reject });
     });
-    return this.writes;
+    if (!this._saveLoop) {
+      this._saveLoop = this.#drainSaves().finally(() => {
+        this._saveLoop = null;
+      });
+    }
+    this.writes = waiter;
+    return waiter;
+  }
+  async #drainSaves() {
+    while (this._saveDirty) {
+      this._saveDirty = false;
+      const batch = this._nextSaveWaiters;
+      this._nextSaveWaiters = [];
+      try {
+        const data = JSON.stringify([...this.sessions.values()]);
+        await mkdir(path.dirname(this.filename), { recursive: true });
+        const temporary = `${this.filename}.tmp`;
+        await writeFile(temporary, data, { mode: 0o600 });
+        await rename(temporary, this.filename);
+        for (const w of batch) w.resolve();
+      } catch (error) {
+        for (const w of batch) w.reject(error);
+      }
+      if (this._saveDirty) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
   }
   entries() {
     return [...this.sessions.values()].map((session) => {
@@ -799,6 +826,16 @@ export class CliConversations {
     try {
       const activeAdapter = this.localAdapterFor(session.host, session.provider) || this.adapter;
       const result = await activeAdapter.poll(session.job);
+      const snapVersion = result?.[LOCAL_SNAPSHOT_VERSION];
+      if (
+        snapVersion &&
+        this.snapshotVersions.get(session.key) === snapVersion &&
+        session.status === result.status
+      ) {
+        return;
+      }
+      if (snapVersion) this.snapshotVersions.set(session.key, snapVersion);
+      else this.snapshotVersions.delete(session.key);
       const turn = session.turns.at(-1);
       if (session.job.interactive) {
         session.sessionId = result.sessionId || session.sessionId;

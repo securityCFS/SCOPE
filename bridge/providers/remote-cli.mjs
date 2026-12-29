@@ -21,31 +21,85 @@ export function isPreLaunchSshFailure(message = "") {
   return PRE_LAUNCH_SSH_RE.test(String(message || ""));
 }
 
+export const LOCAL_SNAPSHOT_VERSION = Symbol("scope.localSnapshotVersion");
+const LOCAL_SNAPSHOT_CACHE_MAX = 256;
+
 // Both files are atomically replaced by the local workers. Only handle the
 // common live case here. The spool remains authoritative for startup, archives,
 // worker exits, final timestamps and any ambiguous state.
-async function readLocalLiveSnapshot(base, id) {
+async function readLocalLiveSnapshot(base, id, cache = null) {
   if (!base || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) return null;
   const dir = path.join(base, "runs", id);
   const receipt = path.join(dir, "status.json");
   const snapshot = path.join(dir, "interactive.json");
+  const cacheKey = cache ? `${base}:${id}` : "";
   try {
     const archived = await lstat(path.join(base, "archives", id)).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
-    if (archived) return null;
+    if (archived) {
+      if (cache) cache.delete(cacheKey);
+      return null;
+    }
     const [statusInfo, snapshotInfo] = await Promise.all([lstat(receipt), lstat(snapshot)]);
     if (!statusInfo.isFile() || statusInfo.size > 4096 ||
-        !snapshotInfo.isFile() || snapshotInfo.size > 7_000_000) return null;
-    const status = JSON.parse(await readFile(receipt, "utf8"));
-    if (status.status !== "running" || !Number.isSafeInteger(status.pid) || status.pid <= 0) return null;
-    process.kill(status.pid, 0); // Same liveness check as remote-job.py, no signal sent.
+        !snapshotInfo.isFile() || snapshotInfo.size > 7_000_000) {
+      if (cache) cache.delete(cacheKey);
+      return null;
+    }
+    const cached = cache?.get(cacheKey);
+    let pid;
+    if (
+      cached &&
+      cached.statusIno === statusInfo.ino &&
+      cached.statusMtimeMs === statusInfo.mtimeMs &&
+      cached.statusSize === statusInfo.size
+    ) {
+      pid = cached.pid;
+    } else {
+      const status = JSON.parse(await readFile(receipt, "utf8"));
+      if (status.status !== "running" || !Number.isSafeInteger(status.pid) || status.pid <= 0) {
+        if (cache) cache.delete(cacheKey);
+        return null;
+      }
+      pid = status.pid;
+    }
+    process.kill(pid, 0); // Same liveness check as remote-job.py, no signal sent.
+    if (
+      cached &&
+      cached.pid === pid &&
+      cached.snapIno === snapshotInfo.ino &&
+      cached.snapMtimeMs === snapshotInfo.mtimeMs &&
+      cached.snapSize === snapshotInfo.size
+    ) {
+      return cached.live;
+    }
     const live = JSON.parse(await readFile(snapshot, "utf8"));
     if (["running", "waiting_permission", "stopping", "finishing"].includes(live.status)) {
+      const version = `${snapshotInfo.ino}:${snapshotInfo.mtimeMs}:${snapshotInfo.size}`;
+      Object.defineProperty(live, LOCAL_SNAPSHOT_VERSION, { value: version, enumerable: false });
+      if (cache) {
+        if (cache.size >= LOCAL_SNAPSHOT_CACHE_MAX && !cache.has(cacheKey)) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey !== undefined) cache.delete(oldestKey);
+        }
+        cache.set(cacheKey, {
+          statusIno: statusInfo.ino,
+          statusMtimeMs: statusInfo.mtimeMs,
+          statusSize: statusInfo.size,
+          pid,
+          snapIno: snapshotInfo.ino,
+          snapMtimeMs: snapshotInfo.mtimeMs,
+          snapSize: snapshotInfo.size,
+          live,
+        });
+      }
       return live;
     }
+    if (cache) cache.delete(cacheKey);
   } catch {
+    if (cache) cache.delete(cacheKey);
     // Missing/transitional files or a dead supervisor require the normal poll.
   }
   return null;
@@ -57,6 +111,7 @@ export function remoteCliAdapter(runSsh, {
   localSpoolDir = process.platform === "win32" ? null : path.join(os.homedir(), ".local", "state", "scope"),
 } = {}) {
   const script = readFile(new URL("./remote-job.py", import.meta.url), "utf8");
+  const localLiveCache = new Map();
   async function call(host, payload) {
     const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
     const result = await runSsh(
@@ -143,7 +198,7 @@ export function remoteCliAdapter(runSsh, {
     async poll(task) {
       if (task.interactive) {
         if (task.host === LOCAL_HOST) {
-          const live = await readLocalLiveSnapshot(localSpoolDir, task.id);
+          const live = await readLocalLiveSnapshot(localSpoolDir, task.id, localLiveCache);
           if (live) return live;
         }
         const result = await call(task.host, { operation: "status", id: task.id });

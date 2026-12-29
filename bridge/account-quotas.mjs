@@ -9,12 +9,16 @@ import { runLocalPython } from "./local/python-probe.mjs";
 import { localCommandEnv } from "./transport/host-command.mjs";
 
 const QUOTA_CACHE_TTL_MS = 45_000;
+const PROVIDER_QUOTA_CACHE_TTL_MS = Math.max(
+  QUOTA_CACHE_TTL_MS,
+  Number(process.env.SCOPE_PROVIDER_QUOTA_TTL_MS || 5 * 60_000),
+);
 const PROVIDER_PROBE_TIMEOUT_MS = 25_000;
 // Reserve time for SSH startup, process cleanup and returning the JSON result.
 const PROVIDER_CLI_BUDGET_SECONDS = (PROVIDER_PROBE_TIMEOUT_MS - 7_000) / 1000;
 
 export const PROVIDER_AUTH_PROBE_PY = `
-import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, subprocess, sys, time
+import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, time
 
 cfg = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "=="))
 home = pathlib.Path.home()
@@ -27,6 +31,47 @@ def cli_timeout(limit):
     if remaining <= 0:
         raise subprocess.TimeoutExpired("provider probe", 0)
     return min(limit, remaining)
+
+def run_cli(argv, *, timeout, cwd=None, env=None):
+    # Preserve test monkey-patches on subprocess.run while isolating real CLI
+    # invocations in their own process group so timeouts kill descendant MCP/helper
+    # processes instead of leaking orphans.
+    if getattr(subprocess.run, "__module__", "") != "subprocess":
+        kwargs = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        if cwd is not None:
+            kwargs["cwd"] = cwd
+        if env is not None:
+            kwargs["env"] = env
+        return subprocess.run(argv, **kwargs)
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=cwd,
+        env=env,
+        start_new_session=(os.name == "posix"),
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 def find_exe(preferred):
     if preferred and (os.path.sep in preferred or "/" in preferred):
@@ -158,11 +203,8 @@ def run_claude_usage(exe):
     hardening = ["--no-session-persistence", "--strict-mcp-config"]
     proc = None
     for argv in (base + hardening, base):
-        proc = subprocess.run(
+        proc = run_cli(
             argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
             timeout=cli_timeout(25),
             cwd=str(home),
         )
@@ -246,11 +288,8 @@ def probe_claude(exe_name):
     }
     if exe:
         try:
-            proc = subprocess.run(
+            proc = run_cli(
                 [exe, "auth", "status"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
                 timeout=cli_timeout(8),
             )
             data = (
@@ -325,11 +364,8 @@ def parse_agy_usage_text(raw_text):
 
 def probe_agy_quota(exe, out, extra_env=None):
     try:
-        proc = subprocess.run(
+        proc = run_cli(
             [exe, "-p", "/usage", "--output-format", "json"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
             timeout=cli_timeout(15),
             env=extra_env,
         )
@@ -441,8 +477,7 @@ def _probe_agy_dir(exe, agy_dir, extra_env=None, profile_name=""):
         if unified.is_file() and not any(extra_env.get(k) for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY")):
             extra_env["SSH_CLIENT"] = "127.0.0.1 0 0"
         try:
-            result = subprocess.run([exe, "login", "--status"], stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=cli_timeout(5), env=extra_env)
+            result = run_cli([exe, "login", "--status"], timeout=cli_timeout(5), env=extra_env)
             out["loggedIn"] = result.returncode == 0
             match = re.search(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+)", result.stdout or "")
             if out["loggedIn"] and match:
@@ -617,10 +652,10 @@ export function createAccountQuotaService({
   const cache = new Map();
   const inflight = new Map();
 
-  function getCached(key) {
+  function getCached(key, ttlMs = QUOTA_CACHE_TTL_MS) {
     const hit = cache.get(key);
     if (!hit) return null;
-    if (Date.now() - hit.fetchedAt > QUOTA_CACHE_TTL_MS) return null;
+    if (Date.now() - hit.fetchedAt > ttlMs) return null;
     return hit.value;
   }
 
@@ -629,9 +664,9 @@ export function createAccountQuotaService({
     return value;
   }
 
-  async function runCoalesced(key, force, worker) {
+  async function runCoalesced(key, force, worker, ttlMs = QUOTA_CACHE_TTL_MS) {
     if (!force) {
-      const hit = getCached(key);
+      const hit = getCached(key, ttlMs);
       if (hit) return hit;
     }
     if (inflight.has(key)) return inflight.get(key);
@@ -1073,7 +1108,7 @@ export function createAccountQuotaService({
         claude: normalizeProviderEntry(claudeRaw),
         antigravity: normalizeProviderEntry(agyRaw),
       };
-    });
+    }, PROVIDER_QUOTA_CACHE_TTL_MS);
     const activeProfile = String(
       hostRuntimeConfig?.(hostAlias)?.defaultAgyProfile || "",
     ).trim();

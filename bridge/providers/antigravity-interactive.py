@@ -29,6 +29,8 @@ steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
 native_steer_supported, steer_retry_at = True, 0.0
 active_prompt_id, prompt_meta, last_subagent_active_at = None, {}, 0.0
 counter, last_snapshot, active_prompt, last_subagent_scan = 0, None, "", 0.0
+last_save_at, last_saved_status, last_saved_pending = 0.0, state["status"], 0
+SNAPSHOT_MIN_INTERVAL_SEC = max(0.0, float(os.environ.get("SCOPE_INTERACTIVE_SAVE_INTERVAL_SEC", "0.5")))
 saw_acp_thought, seen_brain_thoughts, turn_started_at = False, set(), time.time()
 preexisting_cids, baseline_captured = set(), False
 commands_received, deferred_prompt, deferred_prompt_deadline = False, None, 0.0
@@ -414,7 +416,7 @@ def sync_brain_subagents():
         pass
 
 def save():
-    global last_snapshot
+    global last_snapshot, last_save_at, last_saved_status, last_saved_pending
     state["permissions"] = [{k: v for k, v in p.items() if k != "rpcId"} for p in pending.values()]
     state["queue"] = [
         {"id": item["id"], "prompt": item["display"][:4000], "createdAt": item["createdAt"]}
@@ -430,15 +432,23 @@ def save():
         preserved_users = [ev for ev in older if isinstance(ev, dict) and ev.get("kind") == "user"]
         state["events"] = preserved_users[-20:] + state["events"][-300:]
         state["truncated"] = True
-    while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800000:
-        drop_idx = next((i for i, ev in enumerate(state["events"]) if not (isinstance(ev, dict) and ev.get("kind") == "user")), 0)
-        state["events"].pop(drop_idx); state["truncated"] = True
     state["controlResults"] = state["controlResults"][-30:]
     state["subagents"] = [
         {k: v for k, v in s.items() if not k.startswith("_")}
         for s in list(subagents.values())[-24:]
     ]
     encoded = json.dumps(state)
+    if len(encoded) > 820000:
+        trimmed_any = False
+        while len(state["events"]) > 1 and len(json.dumps(state["events"])) > 800000:
+            drop_idx = next((i for i, ev in enumerate(state["events"]) if not (isinstance(ev, dict) and ev.get("kind") == "user")), 0)
+            state["events"].pop(drop_idx); state["truncated"] = True
+            trimmed_any = True
+        if trimmed_any:
+            encoded = json.dumps(state)
+    last_save_at = time.monotonic()
+    last_saved_status = state["status"]
+    last_saved_pending = len(pending)
     if encoded != last_snapshot:
         (root / "interactive.tmp").write_text(encoded)
         (root / "interactive.tmp").replace(root / "interactive.json")
@@ -801,10 +811,13 @@ try:
         call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "scope", "version": "0.2.0"},
                             "clientCapabilities": {"elicitation": {"form": {}}}}, "initialize")
         buffer, started = b"", time.monotonic()
+        snapshot_dirty = True
         while child.poll() is None:
             # A quiet selector tick still checks controls and timers, but does
-            # not need to serialize an unchanged interactive snapshot.
-            snapshot_dirty = last_snapshot is None
+            # not need to serialize an unchanged interactive snapshot or rewrite
+            # disk on every streaming token chunk.
+            if last_snapshot is None:
+                snapshot_dirty = True
             for key, _ in selector.select(.15):
                 buffer += os.read(key.fd, 65536)
                 if len(buffer) > 8000000: raise RuntimeError("ACP event exceeds limit")
@@ -939,7 +952,17 @@ try:
                     sync_brain_subagents()
                     snapshot_dirty = True
                 if snapshot_dirty or incoming:
-                    save()
+                    urgent_save = (
+                        bool(incoming)
+                        or last_save_at == 0.0
+                        or state["status"] != last_saved_status
+                        or len(pending) != last_saved_pending
+                        or finished
+                        or bool(stopping)
+                    )
+                    if urgent_save or (time.monotonic() - last_save_at >= SNAPSHOT_MIN_INTERVAL_SEC):
+                        save()
+                        snapshot_dirty = False
             finally: fcntl.flock(mutex, fcntl.LOCK_UN)
             if not ready and time.monotonic() - started > 60: raise RuntimeError("AGY ACP 初始化超时")
             if stopping and time.monotonic() - stopping > 3: break

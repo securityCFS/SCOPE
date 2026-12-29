@@ -373,6 +373,7 @@ plugins.register(aliyunPlugin);
 
 let gpuUsageHistory = emptyGpuUsageHistory();
 let resourceStatsHistory = emptyResourceStatsHistory();
+let lastGpuUsagePersistAt = 0;
 let lastResourceStatsPersistAt = 0;
 let managementState = {
   operatorName: "Operator",
@@ -3135,15 +3136,18 @@ async function scanAll({ force = false, hosts: forcedHostList = [] } = {}) {
       hosts,
       statsNow,
     );
-    await persistGpuUsageHistory().catch((error) => {
-      console.error(`无法保存 GPU 占用历史: ${error.message}`);
-    });
+    if (force || statsNow - lastGpuUsagePersistAt >= 60_000) {
+      lastGpuUsagePersistAt = statsNow;
+      await persistGpuUsageHistory().catch((error) => {
+        console.error(`无法保存 GPU 占用历史: ${error.message}`);
+      });
+    }
     resourceStatsHistory = updateResourceStatsHistory(
       resourceStatsHistory,
       peerFederation.decorateHosts(hosts),
       statsNow,
     );
-    if (force || statsNow - lastResourceStatsPersistAt >= 30_000) {
+    if (force || statsNow - lastResourceStatsPersistAt >= 60_000) {
       lastResourceStatsPersistAt = statsNow;
       await persistResourceStatsHistory().catch((error) => {
         console.error(`无法保存资源利用率统计: ${error.message}`);

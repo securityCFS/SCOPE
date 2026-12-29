@@ -117,6 +117,12 @@ for line in sys.stdin:
                 text("promoted done")
                 emit({"type": "result", "session_id": "native-promoted", "is_error": False, "result": "promoted done"})
             threading.Thread(target=finish_promoted, daemon=True).start()
+        elif prompt == "stream-burst-throttle-test":
+            for i in range(40):
+                emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": f"tok{i} "}}})
+                time.sleep(0.008)
+            text("burst complete")
+            emit({"type": "result", "session_id": "native-burst", "is_error": False, "result": "burst complete"})
         elif prompt == "detached-child-survives-test":
             import subprocess as _sp
             # Spawn a detached background script in the SAME process group (like `nohup sleep 30 &`).
@@ -426,6 +432,28 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(act["thinkingTokens"], 312)
         self.assertGreaterEqual(act["thinkingChars"], len("verifying math"))
         self.assertEqual(act["phase"], "completed")
+        self.worker.wait(timeout=3)
+
+    def test_streaming_burst_throttles_interactive_snapshot_writes(self):
+        self.start("stream-burst-throttle-test")
+        seen_inodes = set()
+        snap_path = self.root / "interactive.json"
+        deadline = time.monotonic() + 6
+        done = None
+        while time.monotonic() < deadline:
+            try:
+                st = snap_path.stat()
+                seen_inodes.add((st.st_ino, st.st_mtime_ns))
+                data = json.loads(snap_path.read_text())
+                if data.get("status") == "completed":
+                    done = data
+                    break
+            except (FileNotFoundError, ValueError):
+                pass
+            time.sleep(0.005)
+        self.assertIsNotNone(done)
+        self.assertEqual(done["text"], "burst complete")
+        self.assertLessEqual(len(seen_inodes), 8, f"expected throttled writes, saw {len(seen_inodes)} revisions")
         self.worker.wait(timeout=3)
 
 if __name__ == "__main__": unittest.main()
