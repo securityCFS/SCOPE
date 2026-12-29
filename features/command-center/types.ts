@@ -1,6 +1,6 @@
 import type { defaultWorkbenchConfig } from "@/lib/workbench-config";
 
-export type Section = "manager" | "projects" | "resources" | "settings";
+export type Section = "manager" | "projects" | "resources" | "schedules" | "settings";
 export type ProviderId = "codex" | "claude" | "antigravity" | "dsh";
 export type WorkbenchConfig = ReturnType<typeof defaultWorkbenchConfig>;
 export type TaskDraft = {

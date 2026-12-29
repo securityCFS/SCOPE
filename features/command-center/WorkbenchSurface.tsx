@@ -10,6 +10,7 @@ import { LoaderCircle } from "lucide-react";
 import { useCallback, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ManagerChat } from "./ManagerChat";
 import { ResourceOverview } from "./ResourceOverview";
+import { ScheduleSurface } from "@/features/schedules/ScheduleSurface";
 import { TaskComposer } from "./TaskComposer";
 import { TaskQueue } from "./TaskQueue";
 import type { Section, TaskDraft } from "./types";
@@ -24,6 +25,7 @@ export function WorkbenchSurface({
   settingsTab,
   onSettingsTabChange,
   updates,
+  onOpenScheduleSession,
 }: {
   client: WorkbenchClient;
   section: Section;
@@ -32,6 +34,11 @@ export function WorkbenchSurface({
   settingsTab?: SettingsTab;
   onSettingsTabChange?: (next: SettingsTab) => void;
   updates?: UpdateController;
+  onOpenScheduleSession?: (
+    host: string,
+    sessionId: string,
+    sessionKey?: string | null,
+  ) => void;
 }) {
   const { tr } = useLocale();
   const { prefs: layoutPrefs, update: updateLayoutPrefs } = useLayoutPrefs();
@@ -99,7 +106,19 @@ export function WorkbenchSurface({
           {client.error || state?.error}
         </div>
       )}
-      {!state ? (
+      {section === "schedules" ? (
+        <ScheduleSurface
+          hosts={workspace.snapshot.hosts}
+          projects={workspace.projects}
+          defaultHost={
+            workspace.selectedProject?.host ||
+            state?.config?.manager?.host ||
+            workspace.snapshot.hosts[0]?.alias
+          }
+          defaultCwd={workspace.selectedProject?.cwd || ""}
+          onOpenSession={onOpenScheduleSession || openSession}
+        />
+      ) : !state ? (
         <div className="center-loading">
           <LoaderCircle size={20} className="is-spinning" />
           <p>{tr("正在连接工作台…", "Connecting to workbench…")}</p>

@@ -76,7 +76,7 @@ export function requestHandler(
       }
       response.setHeader("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, If-None-Match");
       response.setHeader("Access-Control-Expose-Headers", "ETag");
-      response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      response.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
       if (request.method === "OPTIONS") {
         response.writeHead(204);
         response.end();

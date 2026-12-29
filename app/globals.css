@@ -3056,7 +3056,7 @@ button.remote-workdir-link:focus-visible:not(:disabled) {
 
 /* Compact 1-row sidebar primary navigation mode */
 .monitor-shell[data-sidebar-nav="compact"] .host-sidebar:not(.collapsed) .workspace-primary-nav {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
   padding: 6px 8px 8px;
 }

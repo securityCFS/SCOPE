@@ -60,6 +60,8 @@ import { createAgentApiService } from "./agent-api/service.mjs";
 import { agentApiRoutes } from "./agent-api/routes.mjs";
 import { createUpdateService } from "./updates/service.mjs";
 import { updateRoutes } from "./updates/routes.mjs";
+import { createScheduleService } from "./schedules/service.mjs";
+import { scheduleRoutes } from "./schedules/routes.mjs";
 import { RemoteTunnelManager } from "./remote-bootstrap/tunnels.mjs";
 import { RemoteBootstrapService } from "./remote-bootstrap/service.mjs";
 import { remoteBootstrapRoutes } from "./remote-bootstrap/routes.mjs";
@@ -3882,6 +3884,42 @@ const handleUpdates = updateRoutes(updateService, {
   trustedOrigins: TRUSTED_BROWSER_ORIGINS,
   verifyToken: (token) => subagentService.verifyToken(token),
 });
+const scheduleService = createScheduleService({
+  stateDir: STATE_DIR,
+  verifyToken: (token) => subagentService.verifyToken(token),
+  dispatchSchedule: async (schedule, run) => {
+    const target = schedule.target || {};
+    const header = [
+      `[SCOPE 定时日程触发 · scheduleId=${schedule.id} · runId=${run.id} · category=${schedule.category}]`,
+      `标题：${schedule.title}`,
+      `触发方式：${run.trigger}`,
+    ].join("\n");
+    const prompt = `${header}\n\n${target.prompt}`;
+    const created = await pluginHostServices.spawnSession({
+      host: target.host,
+      provider: target.provider,
+      cwd: target.cwd,
+      prompt,
+      model: target.model || "",
+      effort: target.effort || "",
+      permissionMode: target.permissionMode || "",
+      ...(target.agyProfile ? { agyProfile: target.agyProfile } : {}),
+      ...(target.codexProfile ? { codexProfile: target.codexProfile } : {}),
+    });
+    return {
+      sessionKey: created.key || null,
+      sessionId: created.sessionId || null,
+      summary: `${created.provider} @ ${created.host} (${created.status || "running"})`,
+    };
+  },
+});
+const handleSchedules = scheduleRoutes(scheduleService, {
+  readJsonBody,
+  jsonResponse,
+  trustedOrigins: TRUSTED_BROWSER_ORIGINS,
+  verifyToken: (token) => subagentService.verifyToken(token),
+  onChanged: () => notifyClients(),
+});
 // Compatibility facade: both old and new endpoints share the plugin store.
 const handleSubmissionSettings = submissionSettingsRoutes({
   store: {
@@ -4022,6 +4060,7 @@ process.once("exit", () => tunnelManager.stop());
 process.once("exit", () => portForwardManager.stop());
 process.once("exit", () => plugins.stop());
 process.once("exit", () => workbench.stop());
+process.once("exit", () => { void scheduleService.stop(); });
 const server = createServer(requestHandler(async (request, response, url) => {
   if (await peerFederation.handle(request, response, url)) return;
   if (await handleEmail(request, response, url)) return;
@@ -4034,6 +4073,7 @@ const server = createServer(requestHandler(async (request, response, url) => {
   if (await handleSkills(request, response, url)) return;
   if (await handleAgentApi(request, response, url)) return;
   if (await handleUpdates(request, response, url)) return;
+  if (await handleSchedules(request, response, url)) return;
   if (await handleSubmissionSettings(request, response, url)) return;
   if (await handleCatalog(request, response, url)) return;
   if (await handleCliConversations(request, response, url)) return;
@@ -4087,6 +4127,7 @@ await Promise.all([
   loadHistoryIndex(),
   loadAuthRestartJobs(),
   loadPersistedAppServerSessions(),
+  scheduleService.load(),
   localCodex.refreshMetrics({ forceGpus: true }),
 ]);
 resourceStatsHistory = updateResourceStatsHistory(
@@ -4097,6 +4138,7 @@ resourceStatsHistory = updateResourceStatsHistory(
 
 server.listen(PORT, HOST, () => {
   workbench.start();
+  scheduleService.start();
   void updateService.check().catch(() => {});
   peerFederation.start().catch((error) =>
     console.error(`peer 联邦启动失败：${error.message}`),

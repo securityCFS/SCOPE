@@ -76,6 +76,12 @@ export function buildSubagentInstructionBlock(client = "generic") {
     "- `peer_peek(peerIds, query?)`: **Zero-disturbance read-only check** (0 token cost, never wakes idle sessions or interrupts running turns). **Always call `peer_peek` first** to see what a peer is working on before sending an active question.",
     "- `peer_ask(question, peerIds?, broadcast=\"same_cwd\"|\"alive\"|\"all_allowed\", delivery=\"steer\"|\"queue\", waitSec=45)`: Send a concise coordination question to specific peers or broadcast to eligible peers (defaults to `steer` for immediate mid-turn delivery without queuing). Idle peers are only woken in `same_cwd` when enabled; cross-cwd and cross-host tiers only contact running peers. Respects cycle detection and cascade hop limits.",
     "- `peer_reply(inquiryId, answer)`: Whenever you receive an incoming `[SCOPE 跨会话协调询问 · inquiryId=...]` message from another peer Agent, answer briefly and accurately based on your current context (do NOT modify code or hijack your current task) and prefer calling `peer_reply(inquiryId, answer)` immediately so the caller receives your response without delay.",
+    "",
+    "### Calendar & Autonomous Scheduling (`schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_resume`, `schedule_run`, `schedule_delete`)",
+    "When the user asks to schedule recurring checks, delayed follow-ups, daily summaries, or autonomous periodic tasks in SCOPE's Calendar:",
+    "- `schedule_list(category?, status?, host?, includeDisabled?)`: List existing schedules and summary counters.",
+    "- `schedule_create(title, prompt, scheduleType=\"once\"|\"cron\"|\"interval\", runAt?, cronExpr?, intervalMinutes?, timezone?, category?, host?, cwd?, provider?, maxRunsPerDay?, overlapPolicy?)`: Create a calendar task (auto-tagged `category=\"autonomous\"` with your parent session origin). Always set a sensible `maxRunsPerDay` guardrail and `overlapPolicy=\"skip\"` for recurring checks.",
+    "- `schedule_update(scheduleId, ...)` / `schedule_pause(scheduleId)` / `schedule_resume(scheduleId)` / `schedule_run(scheduleId, force?)` / `schedule_delete(scheduleId)`: Manage or immediately run existing calendar schedules.",
     SCOPE_SUBAGENT_PROMPT_END,
   ].join("\n");
 }

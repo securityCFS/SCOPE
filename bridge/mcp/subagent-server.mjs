@@ -377,6 +377,212 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "schedule_list",
+    description:
+      "List scheduled tasks in SCOPE's Ghost Bot-inspired Calendar (one-shot reminders, cron jobs, interval heartbeats, and autonomous agent schedules). " +
+      "Returns matching schedules and summary counts by status and category.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          enum: ["scheduled", "autonomous", "maintenance"],
+          description: "Optional category filter ('scheduled', 'autonomous', or 'maintenance').",
+        },
+        status: {
+          type: "string",
+          enum: ["active", "paused", "completed", "error"],
+          description: "Optional status filter.",
+        },
+        host: {
+          type: "string",
+          description: "Optional target SCOPE host alias filter (e.g. '@local').",
+        },
+        includeDisabled: {
+          type: "boolean",
+          default: true,
+          description: "Include paused/disabled schedules (default true).",
+        },
+      },
+    },
+  },
+  {
+    name: "schedule_create",
+    description:
+      "Create a calendar schedule that automatically launches a Codex, Claude Code, or Antigravity session at a future time (scheduleType='once'), on a 5-field cron expression (scheduleType='cron'), or every N minutes (scheduleType='interval'). " +
+      "Schedules created via MCP are tagged origin.source='agent' and default to category='autonomous' with your current host, cwd, and provider.",
+    inputSchema: {
+      type: "object",
+      required: ["title", "prompt", "scheduleType"],
+      properties: {
+        title: {
+          type: "string",
+          description: "Short schedule title displayed on the SCOPE calendar (1-120 chars).",
+        },
+        description: {
+          type: "string",
+          description: "Optional longer note describing what this schedule monitors or automates.",
+        },
+        category: {
+          type: "string",
+          enum: ["scheduled", "autonomous", "maintenance"],
+          default: "autonomous",
+          description: "Calendar category (defaults to 'autonomous' for agent-created schedules).",
+        },
+        scheduleType: {
+          type: "string",
+          enum: ["once", "cron", "interval"],
+          description: "Trigger mode: 'once' (requires runAt ISO-8601), 'cron' (requires cronExpr), or 'interval' (requires intervalMinutes).",
+        },
+        runAt: {
+          type: "string",
+          description: "ISO-8601 timestamp with offset or Z (e.g. '2026-12-30T09:00:00+08:00') when scheduleType='once'.",
+        },
+        cronExpr: {
+          type: "string",
+          description: "Standard 5-field cron expression or preset ('@hourly', '@daily', '@weekly', '@monthly') when scheduleType='cron'.",
+        },
+        intervalMinutes: {
+          type: "integer",
+          minimum: 1,
+          maximum: 43200,
+          description: "Repeat interval in minutes (1-43200) when scheduleType='interval'.",
+        },
+        timezone: {
+          type: "string",
+          description: "IANA timezone name (e.g. 'Asia/Shanghai', 'UTC'). Defaults to host local timezone.",
+        },
+        host: {
+          type: "string",
+          description: "Target SCOPE host alias (defaults to current parent host).",
+        },
+        cwd: {
+          type: "string",
+          description: "Target working directory on host (defaults to current parent cwd).",
+        },
+        provider: {
+          type: "string",
+          enum: ["codex", "claude", "antigravity"],
+          description: "Agent runtime to launch when triggered (defaults to current parent provider or 'codex').",
+        },
+        prompt: {
+          type: "string",
+          description: "Prompt sent to the agent when this schedule fires (1-16000 chars).",
+        },
+        model: { type: "string", description: "Optional model ID override." },
+        effort: { type: "string", description: "Optional reasoning effort override." },
+        permissionMode: { type: "string", description: "Optional permission mode override." },
+        agyProfile: { type: "string", description: "Optional Antigravity profile name." },
+        codexProfile: { type: "string", description: "Optional Codex auth profile slug." },
+        maxRunsPerDay: {
+          type: "integer",
+          minimum: 0,
+          maximum: 200,
+          default: 24,
+          description: "Daily execution guardrail (0 = unlimited, default 24).",
+        },
+        maxTotalRuns: {
+          type: "integer",
+          minimum: 0,
+          default: 0,
+          description: "Total execution guardrail (0 = unlimited).",
+        },
+        overlapPolicy: {
+          type: "string",
+          enum: ["skip", "allow"],
+          default: "skip",
+          description: "Whether to 'skip' or 'allow' launching if a previous run is still active.",
+        },
+        enabled: {
+          type: "boolean",
+          default: true,
+          description: "Whether the schedule starts active immediately (default true).",
+        },
+      },
+    },
+  },
+  {
+    name: "schedule_update",
+    description: "Update fields (title, schedule timing, prompt, target, or guardrails) of an existing SCOPE calendar schedule.",
+    inputSchema: {
+      type: "object",
+      required: ["scheduleId"],
+      properties: {
+        scheduleId: { type: "string", description: "Schedule ID returned by schedule_list or schedule_create." },
+        title: { type: "string" },
+        description: { type: "string" },
+        category: { type: "string", enum: ["scheduled", "autonomous", "maintenance"] },
+        scheduleType: { type: "string", enum: ["once", "cron", "interval"] },
+        runAt: { type: "string" },
+        cronExpr: { type: "string" },
+        intervalMinutes: { type: "integer", minimum: 1, maximum: 43200 },
+        timezone: { type: "string" },
+        enabled: { type: "boolean" },
+        host: { type: "string" },
+        cwd: { type: "string" },
+        provider: { type: "string", enum: ["codex", "claude", "antigravity"] },
+        prompt: { type: "string" },
+        model: { type: "string" },
+        effort: { type: "string" },
+        permissionMode: { type: "string" },
+        agyProfile: { type: "string" },
+        codexProfile: { type: "string" },
+        maxRunsPerDay: { type: "integer", minimum: 0, maximum: 200 },
+        maxTotalRuns: { type: "integer", minimum: 0 },
+        overlapPolicy: { type: "string", enum: ["skip", "allow"] },
+      },
+    },
+  },
+  {
+    name: "schedule_pause",
+    description: "Pause an active SCOPE calendar schedule without deleting it.",
+    inputSchema: {
+      type: "object",
+      required: ["scheduleId"],
+      properties: {
+        scheduleId: { type: "string", description: "Target scheduleId." },
+      },
+    },
+  },
+  {
+    name: "schedule_resume",
+    description: "Resume a paused SCOPE calendar schedule and recompute its next run time.",
+    inputSchema: {
+      type: "object",
+      required: ["scheduleId"],
+      properties: {
+        scheduleId: { type: "string", description: "Target scheduleId." },
+      },
+    },
+  },
+  {
+    name: "schedule_run",
+    description: "Trigger an immediate execution of a SCOPE calendar schedule (tagged trigger='mcp').",
+    inputSchema: {
+      type: "object",
+      required: ["scheduleId"],
+      properties: {
+        scheduleId: { type: "string", description: "Target scheduleId." },
+        force: {
+          type: "boolean",
+          default: false,
+          description: "Bypass overlap skip guard if a previous run is still marked running.",
+        },
+      },
+    },
+  },
+  {
+    name: "schedule_delete",
+    description: "Permanently delete a SCOPE calendar schedule and its run history.",
+    inputSchema: {
+      type: "object",
+      required: ["scheduleId"],
+      properties: {
+        scheduleId: { type: "string", description: "Target scheduleId." },
+      },
+    },
+  },
 ];
 
 function realHome(env = process.env) {
@@ -604,6 +810,144 @@ export function createMcpHandler({
         answer: String(args.answer || ""),
       });
     }
+    if (name === "schedule_list") {
+      const qs = new URLSearchParams();
+      if (args.category) qs.set("category", String(args.category));
+      if (args.status) qs.set("status", String(args.status));
+      if (args.host) qs.set("host", String(args.host));
+      if (args.includeDisabled !== undefined) {
+        qs.set("includeDisabled", args.includeDisabled ? "1" : "0");
+      }
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return bridgeApi("GET", `/api/schedules${suffix}`);
+    }
+    if (name === "schedule_create") {
+      const target = {
+        host: String(args.host || ctx.parentHost || "@local"),
+        cwd: String(args.cwd || ctx.parentCwd || ""),
+        provider: String(args.provider || ctx.parentProvider || "codex"),
+        prompt: String(args.prompt || ""),
+        ...(args.model !== undefined ? { model: String(args.model) } : {}),
+        ...(args.effort !== undefined ? { effort: String(args.effort) } : {}),
+        ...(args.permissionMode !== undefined
+          ? { permissionMode: String(args.permissionMode) }
+          : {}),
+        ...(args.agyProfile !== undefined
+          ? { agyProfile: String(args.agyProfile) }
+          : {}),
+        ...(args.codexProfile !== undefined
+          ? { codexProfile: String(args.codexProfile) }
+          : {}),
+      };
+      const guardrails = {
+        ...(args.maxRunsPerDay !== undefined
+          ? { maxRunsPerDay: Number(args.maxRunsPerDay) }
+          : {}),
+        ...(args.maxTotalRuns !== undefined
+          ? { maxTotalRuns: Number(args.maxTotalRuns) }
+          : {}),
+        ...(args.overlapPolicy !== undefined
+          ? { overlapPolicy: String(args.overlapPolicy) }
+          : {}),
+      };
+      return bridgeApi("POST", "/api/schedules", {
+        title: String(args.title || ""),
+        ...(args.description !== undefined
+          ? { description: String(args.description) }
+          : {}),
+        category: String(args.category || "autonomous"),
+        scheduleType: String(args.scheduleType || ""),
+        ...(args.runAt !== undefined ? { runAt: String(args.runAt) } : {}),
+        ...(args.cronExpr !== undefined
+          ? { cronExpr: String(args.cronExpr) }
+          : {}),
+        ...(args.intervalMinutes !== undefined
+          ? { intervalMinutes: Number(args.intervalMinutes) }
+          : {}),
+        ...(args.timezone !== undefined
+          ? { timezone: String(args.timezone) }
+          : {}),
+        ...(args.enabled !== undefined ? { enabled: Boolean(args.enabled) } : {}),
+        target,
+        ...(Object.keys(guardrails).length ? { guardrails } : {}),
+        origin: {
+          source: "agent",
+          parentKey: ctx.parentKey,
+          parentSessionId: ctx.parentSessionId,
+          parentProvider: ctx.parentProvider,
+        },
+      });
+    }
+    if (name === "schedule_update") {
+      const id = encodeURIComponent(String(args.scheduleId || "").trim());
+      if (!id) throw new Error("scheduleId is required");
+      const patch = {};
+      for (const field of [
+        "title",
+        "description",
+        "category",
+        "scheduleType",
+        "runAt",
+        "cronExpr",
+        "timezone",
+      ]) {
+        if (args[field] !== undefined) patch[field] = String(args[field]);
+      }
+      if (args.intervalMinutes !== undefined) {
+        patch.intervalMinutes = Number(args.intervalMinutes);
+      }
+      if (args.enabled !== undefined) patch.enabled = Boolean(args.enabled);
+      const target = {};
+      for (const field of [
+        "host",
+        "cwd",
+        "provider",
+        "prompt",
+        "model",
+        "effort",
+        "permissionMode",
+        "agyProfile",
+        "codexProfile",
+      ]) {
+        if (args[field] !== undefined) target[field] = String(args[field]);
+      }
+      if (Object.keys(target).length) patch.target = target;
+      const guardrails = {};
+      if (args.maxRunsPerDay !== undefined) {
+        guardrails.maxRunsPerDay = Number(args.maxRunsPerDay);
+      }
+      if (args.maxTotalRuns !== undefined) {
+        guardrails.maxTotalRuns = Number(args.maxTotalRuns);
+      }
+      if (args.overlapPolicy !== undefined) {
+        guardrails.overlapPolicy = String(args.overlapPolicy);
+      }
+      if (Object.keys(guardrails).length) patch.guardrails = guardrails;
+      return bridgeApi("PATCH", `/api/schedules/${id}`, patch);
+    }
+    if (name === "schedule_pause") {
+      const id = encodeURIComponent(String(args.scheduleId || "").trim());
+      if (!id) throw new Error("scheduleId is required");
+      return bridgeApi("POST", `/api/schedules/${id}/pause`);
+    }
+    if (name === "schedule_resume") {
+      const id = encodeURIComponent(String(args.scheduleId || "").trim());
+      if (!id) throw new Error("scheduleId is required");
+      return bridgeApi("POST", `/api/schedules/${id}/resume`);
+    }
+    if (name === "schedule_run") {
+      const id = encodeURIComponent(String(args.scheduleId || "").trim());
+      if (!id) throw new Error("scheduleId is required");
+      return bridgeApi("POST", `/api/schedules/${id}/run`, {
+        trigger: "mcp",
+        force: Boolean(args.force),
+      });
+    }
+    if (name === "schedule_delete") {
+      const id = encodeURIComponent(String(args.scheduleId || "").trim());
+      if (!id) throw new Error("scheduleId is required");
+      return bridgeApi("DELETE", `/api/schedules/${id}`);
+    }
     throw new Error(`Unknown tool: ${name}`);
   }
 
@@ -625,7 +969,8 @@ export function createMcpHandler({
           serverInfo: SERVER_INFO,
           instructions:
             "Use subagent_spawn to delegate work to Codex (GPT), Claude Code, or Antigravity (Gemini) subagents managed by SCOPE (prefer isolation='readonly' for audits and 'worktree' for code edits). " +
-            "Use peer_list, peer_peek, peer_ask, and peer_reply to coordinate with other live or same-directory resident/recent sessions across Claude, Codex, and Antigravity (always prefer zero-disturbance peer_peek before peer_ask, and reply promptly with peer_reply when receiving a [SCOPE 跨会话协调询问] inquiry).",
+            "Use peer_list, peer_peek, peer_ask, and peer_reply to coordinate with other live or same-directory resident/recent sessions across Claude, Codex, and Antigravity (always prefer zero-disturbance peer_peek before peer_ask, and reply promptly with peer_reply when receiving a [SCOPE 跨会话协调询问] inquiry). " +
+            "Use schedule_list, schedule_create, schedule_update, schedule_pause, schedule_resume, schedule_run, and schedule_delete to manage autonomous recurring, cron, or one-shot calendar tasks in SCOPE.",
         },
       };
     }

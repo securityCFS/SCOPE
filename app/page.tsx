@@ -131,6 +131,47 @@ function HomeShell() {
     setSection(next);
     workspace.setMobileHostsOpen(false);
   }
+  const openScheduleSession = useCallback(
+    (host: string, sessionId: string, sessionKey?: string | null) => {
+      location.cancel();
+      setSection("projects");
+      if (projectHost !== "all" && projectHost !== host) {
+        setProjectHost(host);
+      }
+      if (sessionKey && sessionKey.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(sessionKey);
+          if (
+            Array.isArray(parsed) &&
+            parsed.length === 3 &&
+            (parsed[1] === "claude" || parsed[1] === "antigravity")
+          ) {
+            void catalog.select(sessionKey).then((ok) => {
+              if (!ok) {
+                void catalog.refresh().then(() => void catalog.select(sessionKey));
+              }
+            });
+            return;
+          }
+        } catch {
+          /* fall through to codex lookup */
+        }
+      }
+      catalog.clear();
+      workspace.chooseHost(host);
+      const agent = [...workspace.allAgents, ...workspace.inactiveAgents].find(
+        (a) => a.host === host && a.rollout?.id === sessionId,
+      );
+      if (agent) {
+        workspace.selectAgentAndReveal(agent.id);
+      } else if (sessionId) {
+        workspace.setViewMode("agents");
+        workspace.setSelectedAgentId(`app-server:${host}:${sessionId}`);
+        window.setTimeout(() => void workspace.refresh(), 600);
+      }
+    },
+    [catalog, location, projectHost, workspace],
+  );
   const localHostRecord = useMemo(
     () => workspace.snapshot.hosts.find((item) => item.alias === "@local"),
     [workspace.snapshot.hosts],
@@ -299,6 +340,7 @@ function HomeShell() {
             settingsTab={settingsTab}
             onSettingsTabChange={setSettingsTab}
             updates={updates}
+            onOpenScheduleSession={openScheduleSession}
           />
         ) : catalog.selected ? (
           <NativeConversation

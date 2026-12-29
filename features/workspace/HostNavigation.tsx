@@ -9,6 +9,7 @@ import { ProjectSidebar } from "@/components/project-sidebar";
 import type { Section } from "@/features/command-center/types";
 import {
   Bot,
+  CalendarDays,
   Cpu,
   MessageSquare,
   PanelLeft,
@@ -200,6 +201,7 @@ export function HostNavigation({
             { id: "projects", label: tr("项目会话", "Sessions"), icon: MessageSquare },
             { id: "manager", label: tr("总调度", "Coordinator"), icon: Bot },
             { id: "resources", label: tr("资源与任务", "Resources"), icon: Cpu },
+            { id: "schedules", label: tr("日程", "Calendar"), icon: CalendarDays },
             { id: "settings", label: tr("设置", "Settings"), icon: Settings2 },
           ] as const
         ).map((item) => (
