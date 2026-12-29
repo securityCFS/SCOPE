@@ -15,6 +15,10 @@ export function skillsRoutes(service, { readJsonBody, jsonResponse }) {
         jsonResponse(response, 200, await service.readSkill({ host, slug, target }));
         return true;
       }
+      if (url.pathname === "/api/skills/tree" && request.method === "GET") {
+        jsonResponse(response, 200, await service.getSkillTree());
+        return true;
+      }
       if (request.method !== "POST") {
         jsonResponse(response, 405, { error: "不支持的请求方法" });
         return true;
@@ -28,6 +32,12 @@ export function skillsRoutes(service, { readJsonBody, jsonResponse }) {
         jsonResponse(response, 200, await service.syncSkills(body));
       } else if (url.pathname === "/api/skills/remove") {
         jsonResponse(response, 200, await service.removeSkill(body));
+      } else if (url.pathname === "/api/skills/tree") {
+        jsonResponse(response, 200, await service.mutateSkillTree(body));
+      } else if (url.pathname === "/api/skills/bundle/export") {
+        jsonResponse(response, 200, await service.exportSkillBundle(body));
+      } else if (url.pathname === "/api/skills/bundle/import") {
+        jsonResponse(response, 200, await service.importSkillBundle(body));
       } else {
         jsonResponse(response, 404, { error: "Skills 接口不存在" });
       }

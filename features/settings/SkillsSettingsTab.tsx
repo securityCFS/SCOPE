@@ -4,16 +4,21 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Check,
+  Copy,
   Download,
   FileCode2,
+  FolderTree,
   GitBranch,
   Link2,
   LoaderCircle,
   Plus,
   RefreshCw,
   Send,
+  Share2,
+  ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
   Wand2,
 } from "lucide-react";
 import { bridgeUrl } from "@/features/workspace/shared";
@@ -64,6 +69,59 @@ type DiscoveredGitSkill = {
   filename: string;
   extraFiles: string[];
   diagnostics: SkillDiagnostic[];
+};
+
+type SkillTreeBranch = {
+  id: string;
+  label: string;
+  labelEn: string;
+  parent: string;
+  protected?: boolean;
+};
+
+type SkillTreeData = {
+  version: number;
+  updatedAt: string | null;
+  branches: SkillTreeBranch[];
+  assignments: Record<string, string>;
+};
+
+type ExportBundleResult = {
+  ok: boolean;
+  host: string;
+  bundle: Record<string, unknown>;
+  shareCode: string;
+  shareCodeLength: number;
+  stats: {
+    totalSkills: number;
+    scriptSkillCount: number;
+    extraFileCount: number;
+  };
+};
+
+type ImportPreviewItem = {
+  slug: string;
+  targetSlug: string;
+  name: string;
+  description: string;
+  sourceFormat: string;
+  branchId: string;
+  extraFiles: string[];
+  scriptFiles: string[];
+  conflict: "none" | "duplicate" | "name";
+  action: string;
+};
+
+type ImportPreviewResult = {
+  title: string;
+  exportedAt: string | null;
+  sourceHost: string;
+  totalSkills: number;
+  conflictCount: number;
+  duplicateCount: number;
+  scriptSkillCount: number;
+  branches: SkillTreeBranch[];
+  items: ImportPreviewItem[];
 };
 
 const TARGET_META: Array<{ id: SkillTarget; labelZh: string; labelEn: string; pathHint: string }> = [
@@ -117,8 +175,10 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
   const [inspectSourceFormat, setInspectSourceFormat] = useState("auto");
   const [inspectPreview, setInspectPreview] = useState<ConvertPreview | null>(null);
 
-  // Installer panel
-  const [installerTab, setInstallerTab] = useState<"none" | "git" | "paste">("none");
+  // Installer / share panel
+  const [installerTab, setInstallerTab] = useState<
+    "none" | "git" | "paste" | "export" | "import"
+  >("none");
   const [gitUrl, setGitUrl] = useState("");
   const [gitBranch, setGitBranch] = useState("");
   const [gitSubpath, setGitSubpath] = useState("");
@@ -131,6 +191,51 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
   const [pasteTargetFormat, setPasteTargetFormat] =
     useState<ConvertibleSkillFormat>("canonical");
   const [pastePreview, setPastePreview] = useState<ConvertPreview | null>(null);
+
+  // Skill Tree & Portable Sharing state
+  const [skillTree, setSkillTree] = useState<SkillTreeData | null>(null);
+  const [activeBranchFilter, setActiveBranchFilter] = useState<string>("all");
+  const [selectedSlugs, setSelectedSlugs] = useState<string[]>([]);
+  const [newBranchLabel, setNewBranchLabel] = useState("");
+  const [addingBranch, setAddingBranch] = useState(false);
+
+  const [exportTitle, setExportTitle] = useState("");
+  const [exportResult, setExportResult] = useState<ExportBundleResult | null>(null);
+  const [copiedShareCode, setCopiedShareCode] = useState(false);
+
+  const [importPayload, setImportPayload] = useState("");
+  const [importOnConflict, setImportOnConflict] = useState<"rename" | "skip" | "overwrite">("rename");
+  const [importIncludeScripts, setImportIncludeScripts] = useState(false);
+  const [importMergeTree, setImportMergeTree] = useState(true);
+  const [importPreview, setImportPreview] = useState<ImportPreviewResult | null>(null);
+  const [importSelectedSlugs, setImportSelectedSlugs] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(bridgeUrl("/api/skills/tree"), {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((response) =>
+        response.ok
+          ? readJsonResponse<{ ok?: boolean; tree?: SkillTreeData }>(
+              response,
+              tr("读取技能树失败", "Failed to load skill tree"),
+            )
+          : null,
+      )
+      .then((data) => {
+        if (!cancelled && data?.tree) setSkillTree(data.tree);
+      })
+      .catch(() => {
+        // Tree is optional metadata; keep matrix usable even if unavailable.
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [tr]);
 
   const loadHostSkills = useCallback(async (hostAlias: string) => {
     setRefreshing(true);
@@ -509,6 +614,239 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
     }
   }
 
+  const branchCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: 0, uncategorized: 0 };
+    const assignments = skillTree?.assignments || {};
+    for (const s of scan?.skills || []) {
+      counts.all += 1;
+      const bid = assignments[s.slug];
+      if (!bid) counts.uncategorized += 1;
+      else counts[bid] = (counts[bid] || 0) + 1;
+    }
+    return counts;
+  }, [scan, skillTree]);
+
+  const filteredSkills = useMemo(() => {
+    const list = scan?.skills || [];
+    if (activeBranchFilter === "all") return list;
+    const assignments = skillTree?.assignments || {};
+    if (activeBranchFilter === "uncategorized") {
+      return list.filter((s) => !assignments[s.slug]);
+    }
+    return list.filter((s) => assignments[s.slug] === activeBranchFilter);
+  }, [scan, skillTree, activeBranchFilter]);
+
+  function toggleSelectedSlug(slug: string) {
+    setSelectedSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug],
+    );
+  }
+
+  async function assignSkillBranch(slug: string, branchId: string) {
+    setBusyKey(`tree:assign:${slug}`);
+    setNotice(null);
+    try {
+      const response = await fetch(bridgeUrl("/api/skills/tree"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ op: "assign", slug, branchId }),
+      });
+      const data = await readJsonResponse<{ tree?: SkillTreeData; error?: string }>(
+        response,
+        tr("更新技能分支失败", "Failed to update skill branch"),
+      );
+      if (!response.ok) throw new Error(data.error || tr("更新失败", "Update failed"));
+      if (data.tree) setSkillTree(data.tree);
+    } catch (error) {
+      setNotice({ kind: "error", text: (error as Error).message });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+  async function createTreeBranch() {
+    const label = newBranchLabel.trim();
+    if (!label) return;
+    setBusyKey("tree:create");
+    setNotice(null);
+    try {
+      const response = await fetch(bridgeUrl("/api/skills/tree"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          op: "upsert_branch",
+          id: label,
+          label,
+          parent: "root",
+        }),
+      });
+      const data = await readJsonResponse<{ tree?: SkillTreeData; error?: string }>(
+        response,
+        tr("创建技能分支失败", "Failed to create branch"),
+      );
+      if (!response.ok) throw new Error(data.error || tr("创建失败", "Create failed"));
+      if (data.tree) setSkillTree(data.tree);
+      setNewBranchLabel("");
+      setAddingBranch(false);
+    } catch (error) {
+      setNotice({ kind: "error", text: (error as Error).message });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+  async function runBundleExport(overrideBranchId?: string) {
+    setBusyKey("bundle:export");
+    setNotice(null);
+    setCopiedShareCode(false);
+    try {
+      const branchId =
+        overrideBranchId ??
+        (selectedSlugs.length === 0 &&
+        activeBranchFilter !== "all" &&
+        activeBranchFilter !== "uncategorized"
+          ? activeBranchFilter
+          : "");
+      const slugsToExport =
+        overrideBranchId
+          ? []
+          : selectedSlugs.length > 0
+            ? selectedSlugs
+            : activeBranchFilter === "uncategorized"
+              ? filteredSkills.map((s) => s.slug)
+              : [];
+      const response = await fetch(bridgeUrl("/api/skills/bundle/export"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          host: activeHost,
+          slugs: slugsToExport,
+          branchId,
+          title: exportTitle.trim(),
+        }),
+      });
+      const data = await readJsonResponse<ExportBundleResult & { error?: string }>(
+        response,
+        tr("导出技能包失败", "Failed to export skill bundle"),
+      );
+      if (!response.ok) throw new Error(data.error || tr("导出失败", "Export failed"));
+      setExportResult(data);
+      setInstallerTab("export");
+      setNotice({
+        kind: "success",
+        text: tr(
+          `已安全打包 ${data.stats.totalSkills} 个 Skill（已通过防泄密扫描），复制分享码或下载 JSON 即可发给同事一键导入。`,
+          `Packaged ${data.stats.totalSkills} skill(s) safely. Copy the share code or download JSON to share.`,
+        ),
+      });
+    } catch (error) {
+      setExportResult(null);
+      setNotice({ kind: "error", text: (error as Error).message });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+  async function copyShareCode() {
+    if (!exportResult?.shareCode || typeof navigator === "undefined") return;
+    try {
+      await navigator.clipboard.writeText(exportResult.shareCode);
+      setCopiedShareCode(true);
+      setTimeout(() => setCopiedShareCode(false), 2000);
+    } catch {
+      setNotice({
+        kind: "error",
+        text: tr("浏览器剪贴板写入失败，请手动复制下方分享码。", "Clipboard write failed; please copy manually."),
+      });
+    }
+  }
+
+  function downloadBundleJson() {
+    if (!exportResult?.bundle || typeof window === "undefined") return;
+    const blob = new Blob([`${JSON.stringify(exportResult.bundle, null, 2)}\n`], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `scope-skills-${activeHost.replace(/[^a-z0-9_-]+/gi, "-")}.scope-skills.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function runBundleImport(dryRun: boolean) {
+    if (!importPayload.trim()) return;
+    setBusyKey(dryRun ? "bundle:preview" : "bundle:import");
+    setNotice(null);
+    try {
+      const response = await fetch(bridgeUrl("/api/skills/bundle/import"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          host: activeHost,
+          targetHosts: [activeHost, ...crossTargetHosts],
+          payload: importPayload.trim(),
+          targets: syncTargets,
+          mode: syncMode,
+          autoConvert,
+          includeOpenAiYaml,
+          onConflict: importOnConflict,
+          includeScripts: importIncludeScripts,
+          mergeTree: importMergeTree,
+          dryRun,
+          ...(!dryRun && importSelectedSlugs.length > 0
+            ? { selectedSlugs: importSelectedSlugs }
+            : {}),
+        }),
+      });
+      const data = await readJsonResponse<{
+        preview?: ImportPreviewResult;
+        importedCount?: number;
+        skippedCount?: number;
+        tree?: SkillTreeData | null;
+        error?: string;
+      }>(response, tr("导入技能包失败", "Failed to import skill bundle"));
+      if (!response.ok) throw new Error(data.error || tr("导入失败", "Import failed"));
+      if (dryRun && data.preview) {
+        setImportPreview(data.preview);
+        setImportSelectedSlugs(data.preview.items.map((i) => i.slug));
+        setNotice({
+          kind: "success",
+          text: tr(
+            `解析完成：共 ${data.preview.totalSkills} 个 Skill（同名冲突 ${data.preview.conflictCount}，相同内容 ${data.preview.duplicateCount}，含脚本 ${data.preview.scriptSkillCount}）。确认后点击一键导入即可生效。`,
+            `Preview ready: ${data.preview.totalSkills} skill(s) (${data.preview.conflictCount} conflict(s), ${data.preview.scriptSkillCount} with scripts).`,
+          ),
+        });
+      } else {
+        if (data.tree) setSkillTree(data.tree);
+        setImportPreview(null);
+        setImportPayload("");
+        setNotice({
+          kind: "success",
+          text: tr(
+            `已一键导入并同步 ${data.importedCount ?? 0} 个 Skill（跳过 ${data.skippedCount ?? 0} 个），立即可在 ${syncTargets.join(", ")} 中使用。`,
+            `Imported and synced ${data.importedCount ?? 0} skill(s) (skipped ${data.skippedCount ?? 0}).`,
+          ),
+        });
+        await loadHostSkills(activeHost);
+      }
+    } catch (error) {
+      setNotice({ kind: "error", text: (error as Error).message });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+  function handleBundleFileUpload(file: File | null) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportPayload(String(reader.result || ""));
+      setImportPreview(null);
+    };
+    reader.readAsText(file);
+  }
+
   function statusBadge(status: SkillMatrixRow["status"]) {
     if (status === "synced") {
       return <span className="settings-badge ok">{tr("已全端同步", "Synced")}</span>;
@@ -543,6 +881,24 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
             </p>
           </div>
           <div className="trusted-devices-head-actions">
+            <button
+              type="button"
+              className="center-secondary"
+              onClick={() => setInstallerTab(installerTab === "export" ? "none" : "export")}
+            >
+              <Share2 size={14} />
+              {selectedSlugs.length > 0
+                ? tr(`导出分享 (${selectedSlugs.length})`, `Export (${selectedSlugs.length})`)
+                : tr("一键导出分享", "Export & Share")}
+            </button>
+            <button
+              type="button"
+              className="center-secondary"
+              onClick={() => setInstallerTab(installerTab === "import" ? "none" : "import")}
+            >
+              <Upload size={14} />
+              {tr("导入技能包", "Import Bundle")}
+            </button>
             <button
               type="button"
               className="center-secondary"
@@ -692,6 +1048,250 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
           </div>
         )}
       </div>
+
+      {installerTab === "export" && (
+        <div className="settings-card">
+          <div className="settings-card-head">
+            <div>
+              <h3>
+                <Share2 size={15} />
+                {tr("一键导出沉淀 Skill / 技能子树分享", "One-Click Export & Share Skill Bundle")}
+              </h3>
+              <p>
+                {tr(
+                  "自动打包选中 Skill（或当前分支/全部非红线 Skill）及其 references/ 与 scripts/，导出前自动执行密钥与代理密码扫描阻断，生成 scope-st1: 分享码与 .scope-skills.json，同事粘贴即可一键装入四端 Agent。",
+                  "Package selected skills (or active branch) with companion files. Automatically blocks leaked API keys/credentials and outputs a portable scope-st1: share code and .scope-skills.json.",
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="settings-inline-row">
+            <label>
+              {tr("技能包标题（可选）", "Bundle Title (optional)")}
+              <input
+                value={exportTitle}
+                onChange={(e) => setExportTitle(e.target.value)}
+                placeholder={tr("例如：团队 GPU 训练与排障技能包", "e.g. GPU Training & Triage Kit")}
+              />
+            </label>
+          </div>
+          <div className="trusted-devices-footer">
+            <span className="skills-toolbar-label">
+              {selectedSlugs.length > 0
+                ? tr(`将导出已勾选的 ${selectedSlugs.length} 个 Skill`, `Exporting ${selectedSlugs.length} selected skill(s)`)
+                : activeBranchFilter !== "all"
+                  ? tr(`将导出当前分支「${activeBranchFilter}」下的全部 Skill`, `Exporting branch "${activeBranchFilter}"`)
+                  : tr("将导出当前主机全部非红线 Skill（也可在下方列表单独勾选）", "Exporting all non-guardrail skills on this host")}
+            </span>
+            <button
+              type="button"
+              className="center-primary"
+              disabled={!scan?.skills.length || Boolean(busyKey)}
+              onClick={() => void runBundleExport()}
+            >
+              {busyKey === "bundle:export" ? (
+                <LoaderCircle size={14} className="is-spinning" />
+              ) : (
+                <Share2 size={14} />
+              )}
+              {tr("安全扫描并生成分享包", "Scan & Generate Share Bundle")}
+            </button>
+          </div>
+          {exportResult && (
+            <div className="skills-preview-box">
+              <div className="skills-preview-head">
+                <strong>
+                  {tr(
+                    `已打包 ${exportResult.stats.totalSkills} 个 Skill · ${exportResult.stats.extraFileCount} 个附件`,
+                    `Packaged ${exportResult.stats.totalSkills} skill(s) · ${exportResult.stats.extraFileCount} companion file(s)`,
+                  )}
+                </strong>
+                <div className="trusted-device-actions">
+                  <button type="button" className="center-primary" onClick={() => void copyShareCode()}>
+                    {copiedShareCode ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedShareCode
+                      ? tr("已复制分享码", "Copied!")
+                      : tr("一键复制 scope-st1: 分享码", "Copy scope-st1: Code")}
+                  </button>
+                  <button type="button" className="center-secondary" onClick={downloadBundleJson}>
+                    <Download size={13} />
+                    {tr("下载 .scope-skills.json", "Download .scope-skills.json")}
+                  </button>
+                </div>
+              </div>
+              {exportResult.stats.scriptSkillCount > 0 && (
+                <div className="skills-diag is-warn">
+                  <ShieldAlert size={13} />{" "}
+                  {tr(
+                    `其中 ${exportResult.stats.scriptSkillCount} 个 Skill 包含 scripts/ 可执行脚本，对方导入时默认隔离需手动确认。`,
+                    `${exportResult.stats.scriptSkillCount} skill(s) include scripts/; recipients must opt in to import executable scripts.`,
+                  )}
+                </div>
+              )}
+              <textarea
+                readOnly
+                rows={3}
+                className="skills-code-editor"
+                value={exportResult.shareCode}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {installerTab === "import" && (
+        <div className="settings-card">
+          <div className="settings-card-head">
+            <div>
+              <h3>
+                <Upload size={15} />
+                {tr(`导入分享技能包到 ${hostLabel(activeHost)}`, `Import Skill Bundle to ${hostLabel(activeHost)}`)}
+              </h3>
+              <p>
+                {tr(
+                  "粘贴同事发来的 scope-st1: 分享码、GitHub Gist 链接，或直接上传 .scope-skills.json；支持导入前冲突预览、脚本隔离保护，以及自动转换同步到全部已选 Agent。",
+                  "Paste a scope-st1: share code, GitHub Gist URL, or upload a .scope-skills.json file. Preview conflicts and script warnings before syncing to selected agents.",
+                )}
+              </p>
+            </div>
+            <label className="center-secondary skills-file-btn">
+              <Upload size={14} />
+              <span>{tr("选择 JSON 文件", "Load JSON File")}</span>
+              <input
+                type="file"
+                accept=".json,.txt,application/json"
+                style={{ display: "none" }}
+                onChange={(e) => handleBundleFileUpload(e.target.files?.[0] || null)}
+              />
+            </label>
+          </div>
+          <label>
+            {tr("分享码 / JSON / GitHub Gist URL", "Share Code / JSON / GitHub Gist URL")}
+            <textarea
+              rows={4}
+              className="skills-code-editor"
+              value={importPayload}
+              onChange={(e) => {
+                setImportPayload(e.target.value);
+                setImportPreview(null);
+              }}
+              placeholder="scope-st1:eJz... 或 https://gist.github.com/... 或粘贴 .scope-skills.json 内容"
+            />
+          </label>
+          <div className="skills-option-group">
+            <label className="skills-select-inline">
+              <span>{tr("同名冲突策略", "On conflict")}</span>
+              <select
+                value={importOnConflict}
+                onChange={(e) => {
+                  setImportOnConflict(e.target.value as "rename" | "skip" | "overwrite");
+                  setImportPreview(null);
+                }}
+              >
+                <option value="rename">{tr("自动重命名保留双方（推荐）", "Rename (keep both)")}</option>
+                <option value="skip">{tr("跳过已有 Skill", "Skip existing")}</option>
+                <option value="overwrite">{tr("覆盖已有 Skill", "Overwrite existing")}</option>
+              </select>
+            </label>
+            <label className="skills-check-pill">
+              <input
+                type="checkbox"
+                checked={importIncludeScripts}
+                onChange={(e) => setImportIncludeScripts(e.target.checked)}
+              />
+              <span>{tr("允许导入可执行脚本 (scripts/)", "Allow importing scripts/")}</span>
+            </label>
+            <label className="skills-check-pill">
+              <input
+                type="checkbox"
+                checked={importMergeTree}
+                onChange={(e) => setImportMergeTree(e.target.checked)}
+              />
+              <span>{tr("合并技能树分支", "Merge tree branches")}</span>
+            </label>
+          </div>
+          <div className="trusted-devices-footer">
+            <button
+              type="button"
+              className="center-secondary"
+              disabled={!importPayload.trim() || Boolean(busyKey)}
+              onClick={() => void runBundleImport(true)}
+            >
+              {busyKey === "bundle:preview" ? (
+                <LoaderCircle size={14} className="is-spinning" />
+              ) : (
+                <FileCode2 size={14} />
+              )}
+              {tr("预览冲突与脚本检查", "Preview Conflicts & Scripts")}
+            </button>
+            <button
+              type="button"
+              className="center-primary"
+              disabled={!importPayload.trim() || Boolean(busyKey)}
+              onClick={() => void runBundleImport(false)}
+            >
+              {busyKey === "bundle:import" ? (
+                <LoaderCircle size={14} className="is-spinning" />
+              ) : (
+                <Download size={14} />
+              )}
+              {importPreview
+                ? tr(`一键导入已选 (${importSelectedSlugs.length}) 并同步`, `Import Selected (${importSelectedSlugs.length}) & Sync`)
+                : tr("直接导入并同步到所选 Agent", "Import & Sync to Selected Agents")}
+            </button>
+          </div>
+          {importPreview && (
+            <div className="skills-list">
+              {importPreview.items.map((item) => {
+                const checked = importSelectedSlugs.includes(item.slug);
+                return (
+                  <label key={item.slug} className="skills-discovered-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setImportSelectedSlugs((prev) =>
+                          checked ? prev.filter((s) => s !== item.slug) : [...prev, item.slug],
+                        )
+                      }
+                    />
+                    <div className="skills-row-main">
+                      <div className="skills-row-title">
+                        <strong>{item.slug}</strong>
+                        {item.targetSlug !== item.slug && (
+                          <span className="settings-badge warn">→ {item.targetSlug}</span>
+                        )}
+                        {item.conflict === "none" && (
+                          <span className="settings-badge ok">{tr("新技能", "New")}</span>
+                        )}
+                        {item.conflict === "duplicate" && (
+                          <span className="settings-badge">{tr("内容一致", "Duplicate")}</span>
+                        )}
+                        {item.conflict === "name" && (
+                          <span className="settings-badge warn">{tr("同名冲突", "Name conflict")}</span>
+                        )}
+                        {item.branchId && (
+                          <span className="settings-badge">#{item.branchId}</span>
+                        )}
+                        {item.scriptFiles.length > 0 && (
+                          <span className="settings-badge warn">
+                            {tr(
+                              `含 ${item.scriptFiles.length} 个脚本${importIncludeScripts ? "（将导入）" : "（已默认隔离）"}`,
+                              `${item.scriptFiles.length} script(s) ${importIncludeScripts ? "(included)" : "(quarantined)"}`,
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      {item.description && <p>{item.description}</p>}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {installerTab === "git" && (
         <div className="settings-card">
@@ -922,23 +1522,126 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
           </div>
         </div>
 
+        <div className="skills-tree-bar">
+          <div className="skills-tree-pills">
+            <span className="skills-toolbar-label">
+              <FolderTree size={13} /> {tr("技能树分支：", "Skill Tree:")}
+            </span>
+            <button
+              type="button"
+              className={`skills-tree-pill ${activeBranchFilter === "all" ? "active" : ""}`}
+              onClick={() => setActiveBranchFilter("all")}
+            >
+              {tr("全部", "All")} ({branchCounts.all})
+            </button>
+            {(skillTree?.branches || []).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                className={`skills-tree-pill ${activeBranchFilter === b.id ? "active" : ""}`}
+                onClick={() => setActiveBranchFilter(b.id)}
+              >
+                {tr(b.label, b.labelEn)} ({branchCounts[b.id] || 0})
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`skills-tree-pill ${activeBranchFilter === "uncategorized" ? "active" : ""}`}
+              onClick={() => setActiveBranchFilter("uncategorized")}
+            >
+              {tr("未分组", "Uncategorized")} ({branchCounts.uncategorized})
+            </button>
+            {addingBranch ? (
+              <span className="skills-tree-add-inline">
+                <input
+                  value={newBranchLabel}
+                  onChange={(e) => setNewBranchLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void createTreeBranch();
+                    if (e.key === "Escape") setAddingBranch(false);
+                  }}
+                  placeholder={tr("分支名，如 gpu-ops", "Branch name")}
+                />
+                <button
+                  type="button"
+                  className="center-secondary"
+                  disabled={!newBranchLabel.trim() || Boolean(busyKey)}
+                  onClick={() => void createTreeBranch()}
+                >
+                  <Check size={12} />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="skills-tree-pill is-add"
+                onClick={() => setAddingBranch(true)}
+              >
+                <Plus size={12} /> {tr("新建分支", "New Branch")}
+              </button>
+            )}
+          </div>
+          {filteredSkills.length > 0 && (
+            <div className="trusted-device-actions">
+              <button
+                type="button"
+                className="center-secondary"
+                onClick={() => {
+                  const visibleSlugs = filteredSkills.map((s) => s.slug);
+                  const allSelected = visibleSlugs.every((s) => selectedSlugs.includes(s));
+                  setSelectedSlugs(
+                    allSelected
+                      ? selectedSlugs.filter((s) => !visibleSlugs.includes(s))
+                      : [...new Set([...selectedSlugs, ...visibleSlugs])],
+                  );
+                }}
+              >
+                {filteredSkills.every((s) => selectedSlugs.includes(s.slug))
+                  ? tr("取消全选", "Deselect View")
+                  : tr("勾选本分支全部", "Select All in View")}
+              </button>
+              {activeBranchFilter !== "all" && activeBranchFilter !== "uncategorized" && (
+                <button
+                  type="button"
+                  className="center-secondary"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void runBundleExport(activeBranchFilter)}
+                >
+                  <Share2 size={13} />
+                  {tr("导出本分支", "Export Branch")}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {loading && !scan ? (
           <p className="trusted-devices-empty">
             <LoaderCircle size={14} className="is-spinning" /> {tr("正在扫描各 Agent Skill 目录…", "Scanning agent skill directories…")}
           </p>
-        ) : !scan?.skills.length ? (
+        ) : !filteredSkills.length ? (
           <p className="trusted-devices-empty">
-            {tr("该主机尚未发现自定义 Skill，可点击上方「Git 安装」或「新建 / 格式转换」快速添加。", "No custom skills found on this host yet.")}
+            {scan?.skills.length
+              ? tr("当前分支下暂无 Skill，可在「全部」中把已有 Skill 归类到此分支。", "No skills assigned to this branch yet.")
+              : tr("该主机尚未发现自定义 Skill，可点击上方「导入技能包」「Git 安装」或「新建 / 格式转换」快速添加。", "No custom skills found on this host yet.")}
           </p>
         ) : (
           <div className="skills-list">
-            {scan.skills.map((skill) => {
+            {filteredSkills.map((skill) => {
               const isOpen = inspectSlug === skill.slug;
+              const isSelected = selectedSlugs.includes(skill.slug);
+              const assignedBranch = skillTree?.assignments?.[skill.slug] || "";
               return (
-                <div key={skill.slug} className="skills-row-card">
+                <div key={skill.slug} className={`skills-row-card ${isSelected ? "is-selected" : ""}`}>
                   <div className="skills-row-top">
                     <div className="skills-row-main">
                       <div className="skills-row-title">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectedSlug(skill.slug)}
+                          title={tr("勾选用于一键导出分享", "Select for bundle export")}
+                        />
                         <strong>{skill.slug}</strong>
                         {statusBadge(skill.status)}
                         <span className="settings-badge">{skill.detectedFormat}</span>
@@ -950,6 +1653,20 @@ export function SkillsSettingsTab({ hosts }: { hosts: Host[] }) {
                             +{skill.extraFiles.length} {tr("附件", "files")}
                           </span>
                         )}
+                        <select
+                          className="skills-branch-select"
+                          value={assignedBranch}
+                          disabled={Boolean(busyKey)}
+                          onChange={(e) => void assignSkillBranch(skill.slug, e.target.value)}
+                          title={tr("归类到技能树分支", "Assign to skill tree branch")}
+                        >
+                          <option value="">{tr("未分组", "Uncategorized")}</option>
+                          {(skillTree?.branches || []).map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {tr(b.label, b.labelEn)}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       {skill.description && <p className="skills-row-desc">{skill.description}</p>}
                       <div className="skills-target-pills">

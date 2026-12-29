@@ -112,6 +112,7 @@ SCOPE 内置 `scope-subagent` MCP 服务，一次性赋能 Codex、Claude Code �
   - **Antigravity Skill**（规范写入 `~/.gemini/config/skills/<slug>/SKILL.md`，自动剥离不兼容字段并保留正文兼容说明）
   - **Cursor `.mdc` 规则与纯 Markdown 文档**（自动提取 `globs` / `alwaysApply` 或标题段落补齐标准 YAML Frontmatter）
 - **多来源安装与一键整理**：支持从 GitHub / Git 仓库（`owner/repo` 或 `/tree/<branch>/<subpath>`，支持先 Dry-run 扫描勾选）安装，支持粘贴文本实时预览转换后安装，支持单主机一键全端同步及跨多台服务器批量分发（连同 `references/`、`scripts/` 附件一并同步）。
+- **轻量技能树分组与一键导出分享**：支持将沉淀的 Skill 归类到语义分支（工作流 / 领域技能 / 规范与上下文 / 安全红线 / 自定义分支），一键勾选单个或多个 Skill 或整个分支打包导出（自动执行 API Key / Token / 私钥 / 代理密码防泄密扫描），生成无状态 `scope-st1:` 分享码或 `.scope-skills.json`；同事粘贴分享码、JSON 或 GitHub Gist 链接后可先 Dry-run 预览同名冲突与 `scripts/` 脚本隔离提醒，一键导入并自动转换同步到全部已选 Agent。
 
 ---
 
@@ -138,6 +139,9 @@ SCOPE 内置 `scope-subagent` MCP 服务，一次性赋能 Codex、Claude Code �
 | `/api/skills/install` | POST | 从粘贴文本（`source: "content"`）或 Git 仓库（`source: "git"`）转换并安装 |
 | `/api/skills/sync` | POST | 单主机多端对齐同步，或跨多台主机分发（支持迁移旧 Gemini 路径） |
 | `/api/skills/remove` | POST | 从指定主机的选中 Agent 目录安全卸载 Skill |
+| `/api/skills/tree` | GET / POST | 读取或维护轻量技能树分支与 Skill 归类（`upsert_branch` / `delete_branch` / `assign`） |
+| `/api/skills/bundle/export` | POST | 将选定 Skill 或分支安全扫描后打包为 `scope.skill_tree.v1` JSON 与 `scope-st1:` 分享码 |
+| `/api/skills/bundle/import` | POST | 解析 `scope-st1:` 分享码 / JSON / GitHub Gist，支持 `dryRun` 冲突与脚本检查后一键导入并四端同步 |
 
 ```bash
 # 1. 扫描 yifei-google 上所有 Agent 的 Skill 分布矩阵
