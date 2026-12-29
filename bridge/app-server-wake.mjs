@@ -241,17 +241,28 @@ export function createAppServerWakeController(context) {
         }
       }
 
-      const session = await resumeManagedAppServerSession({
-        host: resumedAgent.host,
-        connectionKey: recoveryConnectionKey,
-        sessionId: resumedAgent.rollout.id,
-        path: resumedAgent.rollout.path,
-        cwd: resumedAgent.cwd,
-        model: requestedModel,
-        effort: requestedEffort,
-        yolo: requestedYolo,
-        executable: codexExecutable(resumedAgent.executable),
-      });
+      let session;
+      try {
+        session = await resumeManagedAppServerSession({
+          host: resumedAgent.host,
+          connectionKey: recoveryConnectionKey,
+          sessionId: resumedAgent.rollout.id,
+          path: resumedAgent.rollout.path,
+          cwd: resumedAgent.cwd,
+          model: requestedModel,
+          effort: requestedEffort,
+          yolo: requestedYolo,
+          executable: codexExecutable(resumedAgent.executable),
+        });
+      } catch (resumeError) {
+        if (/already has an active writer/i.test(String(resumeError?.message || ""))) {
+          throw wakeHttpError(
+            "该 Codex 会话当前正在本机 Codex Desktop 或外部终端中独占打开；请先在桌面端关闭或切走此对话，再从 SCOPE 唤醒接管",
+            409,
+          );
+        }
+        throw resumeError;
+      }
       appServerRestoreFailures?.delete?.(key);
       if (typeof scanAll === "function") {
         setTimeout(() => scanAll({ hosts: [agent.host] }).catch(() => {}), 700);

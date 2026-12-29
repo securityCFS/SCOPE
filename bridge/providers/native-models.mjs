@@ -197,11 +197,26 @@ export class NativeModels {
         return models;
       }
       if (process.platform === "win32" && rt.flavor === "agy") {
-        const modelsRes = await runDirectProcess([...rt.argv, "models"], {
-          timeoutMs: 25_000,
-        });
+        let modelsRes = null;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          modelsRes = await runDirectProcess([...rt.argv, "models"], {
+            timeoutMs: 25_000,
+          });
+          if (modelsRes.code === 0) break;
+          if (attempt < 2 && this.retryDelayMs > 0) {
+            await sleep(this.retryDelayMs);
+          }
+        }
         if (modelsRes.code !== 0) {
           const detail = summarizeProbeError(modelsRes);
+          const desktopCandidate = this.localProviders?.antigravity;
+          if (
+            /timed out|timeout|模型探测超时/i.test(detail) &&
+            desktopCandidate?.isAvailable?.() &&
+            typeof desktopCandidate.models === "function"
+          ) {
+            return desktopCandidate.models();
+          }
           throw new Error(
             detail
               ? `无法读取 antigravity 模型（${detail}）`

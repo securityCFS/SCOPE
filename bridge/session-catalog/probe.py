@@ -147,6 +147,12 @@ def metadata(provider, filename):
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             if row.get("type") == "session_meta":
                 item.update(sessionId=payload.get("id") or item["sessionId"], cwd=payload.get("cwd") or item["cwd"])
+                parent_tid = payload.get("parent_thread_id")
+                src_info = payload.get("source")
+                if (isinstance(parent_tid, str) and parent_tid.strip()) or (
+                    isinstance(src_info, dict) and bool(src_info.get("subagent"))
+                ):
+                    item["isCodexSubagent"] = True
             if row.get("type") == "turn_context":
                 item["model"] = payload.get("model") or item["model"]
             if row.get("type") == "response_item" and payload.get("role") == "user":
@@ -1178,6 +1184,7 @@ def agy_entries():
             has_parent = "parent_conversation_id" in columns
             has_spawner = "spawner_conversation_id" in columns
             has_non_top_level = "non_top_level" in columns
+            has_nesting_depth = "nesting_depth" in columns
             has_status = "status" in columns
             select_cols = ["conversation_id", "title", "preview", "workspace_uris", "last_modified_time"]
             if has_project:
@@ -1188,6 +1195,8 @@ def agy_entries():
                 select_cols.append("spawner_conversation_id")
             if has_non_top_level:
                 select_cols.append("non_top_level")
+            if has_nesting_depth:
+                select_cols.append("nesting_depth")
             if has_status:
                 select_cols.append("status")
             rows = connection.execute("SELECT " + ",".join(select_cols) + " FROM conversation_summaries").fetchall()
@@ -1209,6 +1218,9 @@ def agy_entries():
                 non_top_level = row[idx] if has_non_top_level else 0
                 if has_non_top_level:
                     idx += 1
+                nesting_depth = row[idx] if has_nesting_depth else 0
+                if has_nesting_depth:
+                    idx += 1
                 row_status = row[idx] if has_status else ""
                 owner_id = (
                     parent_id.strip()
@@ -1217,7 +1229,9 @@ def agy_entries():
                     if isinstance(spawner_id, str) and spawner_id.strip()
                     else ""
                 )
-                is_non_top = non_top_level in (1, True, "1", "true", "True")
+                is_non_top = non_top_level in (1, True, "1", "true", "True") or (
+                    isinstance(nesting_depth, (int, float)) and nesting_depth > 0
+                )
                 if owner_id or is_non_top:
                     if owner_id and isinstance(row_status, str) and "RUNNING" in row_status.upper():
                         active_db_children[owner_id] = active_db_children.get(owner_id, 0) + 1
@@ -1233,6 +1247,8 @@ def agy_entries():
                 workspace = next((value for value in workspaces if isinstance(value, str)), "")
                 cwd = unquote(urlparse(workspace).path) if workspace.startswith("file:") else workspace
                 cwd = _normalize_cwd(cwd)
+                if not cwd and is_desktop:
+                    cwd = _normalize_cwd(str(Path.home()))
                 item = {"provider": "antigravity", "sessionId": sid, "cwd": cwd, "title": (title or preview or sid)[:160], "preview": (preview or "")[:1000], "model": "", "updatedAt": str(updated or ""), "path": filename}
                 if profile_name:
                     item["profile"] = profile_name
@@ -2026,10 +2042,12 @@ else:
                 sub_dir = Path(filename).with_suffix("") / "subagents" if provider == "claude" else None
                 sub_mtime = os.stat(sub_dir).st_mtime if sub_dir and sub_dir.is_dir() else 0
                 recent = (now_ts - max(stat.st_mtime, sub_mtime)) < 600
-                stamp = [4, stat.st_mtime_ns, stat.st_size]
+                stamp = [5, stat.st_mtime_ns, stat.st_size]
                 saved = cache.get(filename)
                 item = dict(saved["item"]) if saved and saved.get("stamp") == stamp else metadata(provider, filename)
                 next_cache[filename] = {"stamp": stamp, "item": item}
+                if provider == "codex" and item.get("isCodexSubagent"):
+                    continue
                 if provider == "claude":
                     if recent and sub_dir and sub_dir.is_dir():
                         sub_list, _ = claude_subagents(filename, now_ts, limit=32)

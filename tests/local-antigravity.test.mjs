@@ -509,3 +509,107 @@ test("parseTranscriptRows extracts thinking, paired tool_result, and subagents f
   assert.equal(parsed.subagents[0].role, "Test Runner");
   assert.equal(parsed.subagents[0].status, "completed");
 });
+
+test("LocalAntigravityRuntime auto-discovers daemon/hub_*.json and syncs multi-turn Desktop replies", async (t) => {
+  const appDataDir = await mkdtemp(path.join(tmpdir(), "scope-agy-hub-sync-"));
+  t.after(() => rm(appDataDir, { recursive: true, force: true }));
+
+  const daemonDir = path.join(appDataDir, "daemon");
+  await mkdir(daemonDir, { recursive: true });
+  await writeFile(
+    path.join(daemonDir, "hub_58192.json"),
+    JSON.stringify({
+      pid: process.pid,
+      httpPort: 58192,
+      httpsPort: 58193,
+      csrfToken: "hub-discovered-csrf",
+      subclientType: "hub",
+    }),
+  );
+
+  const convId = "22222222-3333-4444-5555-666666666666";
+  const logDir = path.join(appDataDir, "brain", convId, ".system_generated", "logs");
+  await mkdir(logDir, { recursive: true });
+  const transcriptPath = path.join(logDir, "transcript.jsonl");
+  await writeFile(
+    transcriptPath,
+    [
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-29T10:00:01Z",
+        content: "TURN_1_OLD_REPLY",
+      }),
+    ].join("\n") + "\n",
+  );
+
+  let runState = "RUN_STATE_IDLE";
+  const { fetchImpl, calls } = makeFakeFetch({
+    GetConversation: () => ({
+      data: {
+        id: convId,
+        metadata: { projectId: "proj-sync-001" },
+        state: { runState, summary: "Old summary" },
+      },
+    }),
+  });
+
+  const sentMessages = [];
+  let nowMs = 5_000_000;
+  const runtime = new LocalAntigravityRuntime({
+    env: {},
+    appDataDir,
+    fetchImpl,
+    now: () => nowMs,
+    sendDesktopMessage: async (payload) => {
+      sentMessages.push(payload);
+      runState = "RUN_STATE_RUNNING";
+    },
+  });
+
+  assert.equal(runtime.isAvailable(), true);
+  assert.equal(runtime.supportsResume, true);
+
+  const resumed = await runtime.launch({
+    id: "task-resume-1",
+    host: LOCAL_HOST,
+    cwd: "D:/repo",
+    prompt: "Follow-up turn 2 prompt",
+    resumeSessionId: convId,
+  });
+
+  assert.equal(resumed.resumed, true);
+  assert.equal(calls[0].headers["x-antigravity-csrf-token"], "hub-discovered-csrf");
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].address, "127.0.0.1:58192");
+  assert.equal(sentMessages[0].projectId, "proj-sync-001");
+  assert.equal(sentMessages[0].conversationId, convId);
+  assert.equal(sentMessages[0].prompt, "Follow-up turn 2 prompt");
+
+  // Before Turn 2 appends to transcript.jsonl, Turn 1's old reply is NOT leaked
+  const midPoll = await runtime.poll({ remote: resumed });
+  assert.equal(midPoll.status, "running");
+  assert.equal(midPoll.partial, "");
+
+  // Append Turn 2 response and transition Desktop to IDLE
+  const prevContent = await readFile(transcriptPath, "utf8");
+  await writeFile(
+    transcriptPath,
+    prevContent +
+      JSON.stringify({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-29T10:00:05Z",
+        content: "TURN_2_FRESH_DESKTOP_REPLY",
+      }) +
+      "\n",
+  );
+  runState = "RUN_STATE_IDLE";
+  nowMs += 15_000;
+
+  const donePoll = await runtime.poll({ remote: resumed });
+  assert.equal(donePoll.status, "completed");
+  assert.equal(donePoll.text, "TURN_2_FRESH_DESKTOP_REPLY");
+});

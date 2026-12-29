@@ -463,20 +463,30 @@ function runProcess(cmd, args, env = process.env) {
   };
 }
 
+function cleanAgyCliEnv(baseEnv, targetHome) {
+  const env = { ...baseEnv };
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  delete env.ANTIGRAVITY_APP_DATA_DIR;
+  delete env.ANTIGRAVITY_AGENTAPI_EXE;
+  delete env.ANTIGRAVITY_SOURCE_METADATA;
+  delete env.ANTIGRAVITY_PROJECT_ID;
+  delete env.AGY_PROFILE;
+  env.HOME = targetHome;
+  if (process.platform === "win32") {
+    env.USERPROFILE = targetHome;
+  }
+  return env;
+}
+
 function agyProfileHomes(homeDir = os.homedir()) {
-  const list = [{ name: "default", env: { ...process.env, HOME: homeDir } }];
+  const list = [{ name: "default", env: cleanAgyCliEnv(process.env, homeDir) }];
   const profilesDir = path.join(homeDir, ".agy-profiles");
   if (existsSync(profilesDir)) {
     for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       if (!/^[a-zA-Z0-9._-]{1,64}$/.test(entry.name)) continue;
       const pHome = path.join(profilesDir, entry.name);
-      const env = { ...process.env };
-      delete env.DBUS_SESSION_BUS_ADDRESS;
-      delete env.ANTIGRAVITY_APP_DATA_DIR;
-      delete env.ANTIGRAVITY_AGENTAPI_EXE;
-      delete env.ANTIGRAVITY_SOURCE_METADATA;
-      env.HOME = pHome;
+      const env = cleanAgyCliEnv(process.env, pHome);
       env.XDG_CONFIG_HOME = path.join(pHome, ".config");
       env.XDG_CACHE_HOME = path.join(pHome, ".cache");
       env.AGY_PROFILE = entry.name;

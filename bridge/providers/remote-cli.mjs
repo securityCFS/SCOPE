@@ -119,7 +119,7 @@ async function readLocalLiveSnapshot(base, id, cache = null) {
   return null;
 }
 
-function resolveLocalProviderRuntime(provider, configuredExecutable) {
+function resolveLocalProviderRuntime(provider, configuredExecutable, preferFlavor = "") {
   if (provider === "claude") {
     const rt = resolveClaudeRuntime(process.env, process.platform, {
       configuredExecutable,
@@ -140,10 +140,15 @@ function resolveLocalProviderRuntime(provider, configuredExecutable) {
   if (provider === "antigravity") {
     const rt = resolveGeminiCliRuntime(process.env, process.platform, {
       configuredExecutable,
+      preferFlavor,
     });
     if (!rt.available || !rt.nativeCli) {
       const err = new Error(
-        "未找到本机 Gemini CLI (@google/gemini-cli) 或 Antigravity CLI (agy)，请安装 CLI 或设置 SCOPE_LOCAL_GEMINI / SCOPE_LOCAL_AGY",
+        preferFlavor === "agy"
+          ? "未找到本机 Antigravity CLI (agy)，请先安装 agy CLI（%LOCALAPPDATA%\\agy\\bin\\agy.exe 或 ~/.local/bin/agy）或设置 SCOPE_LOCAL_AGY"
+          : preferFlavor === "gemini"
+            ? "未找到本机 Gemini CLI (@google/gemini-cli)，请先安装 @google/gemini-cli 或设置 SCOPE_LOCAL_GEMINI"
+            : "未找到本机 Gemini CLI (@google/gemini-cli) 或 Antigravity CLI (agy)，请安装 CLI 或设置 SCOPE_LOCAL_GEMINI / SCOPE_LOCAL_AGY",
       );
       err.beforeLaunch = true;
       throw err;
@@ -192,7 +197,11 @@ export function remoteCliAdapter(runSsh, {
       const effectiveProvider = { ...baseProvider, preLaunchCommand };
       const localRuntime =
         task.host === LOCAL_HOST && ["claude", "antigravity"].includes(task.provider)
-          ? resolveLocalProviderRuntime(task.provider, effectiveProvider.executable)
+          ? resolveLocalProviderRuntime(
+              task.provider,
+              effectiveProvider.executable,
+              task.cliFlavor || "",
+            )
           : null;
       const isGeminiCli = localRuntime?.cliFlavor === "gemini";
       const resolvedAgyProfile =

@@ -50,21 +50,27 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   const { newSession: newSessionSlots } = usePluginSlots();
   const [slotEnabled, setSlotEnabled] = useState<Record<string, boolean>>({});
   const [slotFields, setSlotFields] = useState<Record<string, Record<string, string>>>({});
+  const selectedHostEntry = w.snapshot.hosts.find(
+    (item) => item.alias === w.newTaskDraft.host,
+  );
   const localHostEntry = w.snapshot.hosts.find(
     (item) => item.alias === LOCAL_HOST,
   );
+  const targetLocalEntry =
+    selectedHostEntry?.kind === "local" ? selectedHostEntry : localHostEntry;
   const localProviderSupported =
     provider === "codex"
-      ? Boolean(localHostEntry?.localProviders?.codex ?? localHostEntry?.reachable)
+      ? Boolean(targetLocalEntry?.localProviders?.codex ?? targetLocalEntry?.reachable)
       : Boolean(
-          localHostEntry?.localProviders?.[provider] ??
-            localHostEntry?.nativeCliSupported,
+          targetLocalEntry?.localProviders?.[provider] ??
+            targetLocalEntry?.nativeCliSupported,
         );
   const hostBlockedForCli =
-    w.newTaskDraft.host === LOCAL_HOST && !localProviderSupported;
+    (w.newTaskDraft.host === LOCAL_HOST || selectedHostEntry?.kind === "local") &&
+    !localProviderSupported;
   const antigravityChoiceLabel =
-    w.newTaskDraft.host === LOCAL_HOST &&
-    localHostEntry?.localCliFlavors?.antigravity === "gemini"
+    (w.newTaskDraft.host === LOCAL_HOST || selectedHostEntry?.kind === "local") &&
+    targetLocalEntry?.localCliFlavors?.antigravity === "gemini"
       ? "Gemini CLI"
       : "Antigravity";
   const agyName = useAgyAccountName(w.newTaskDraft.host || "");
@@ -241,7 +247,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
               { value: "", label: tr("选择设备", "Select host") },
               ...w.snapshot.hosts.map((host) => {
                 const localReady =
-                  host.alias === LOCAL_HOST
+                  host.alias === LOCAL_HOST || host.kind === "local"
                     ? provider === "codex"
                       ? Boolean(host.localProviders?.codex ?? host.reachable)
                       : Boolean(

@@ -176,7 +176,13 @@ function detectClaudeAuth(homeDir, apiEnv) {
   return { loggedIn: false, authMethod: "", email: "" };
 }
 
-export function detectGeminiOrAgyAuth(homeDir, flavor, apiEnv = {}, env = process.env) {
+export function detectGeminiOrAgyAuth(
+  homeDir,
+  flavor,
+  apiEnv = {},
+  env = process.env,
+  { agyArgv = null, probeCli = false } = {},
+) {
   if (apiEnv.GEMINI_API_KEY || env.GEMINI_API_KEY) {
     return { loggedIn: true, authMethod: "GEMINI_API_KEY", email: "" };
   }
@@ -195,6 +201,26 @@ export function detectGeminiOrAgyAuth(homeDir, flavor, apiEnv = {}, env = proces
       }
     } catch {
       /* ignore */
+    }
+    if (probeCli && Array.isArray(agyArgv) && agyArgv.length > 0) {
+      try {
+        const res = spawnSync(agyArgv[0], [...agyArgv.slice(1), "login", "--status"], {
+          encoding: "utf8",
+          timeout: 5_000,
+          windowsHide: true,
+        });
+        const out = `${res.stdout || ""}\n${res.stderr || ""}`;
+        if (res.status === 0 && !/not\s+(?:logged|signed)\s+in/i.test(out)) {
+          const emailMatch = /([a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]+)/.exec(out);
+          return {
+            loggedIn: true,
+            authMethod: "Google OAuth (AGY)",
+            email: emailMatch ? emailMatch[1].slice(0, 320) : "",
+          };
+        }
+      } catch {
+        /* ignore */
+      }
     }
   }
   // Check @google/gemini-cli auth indicators without reading raw OAuth secrets.
@@ -264,7 +290,10 @@ export function inspectLocalPcClis({
 
   const codexAuth = detectCodexAuth(homeDir, apiEnv);
   const claudeAuth = detectClaudeAuth(homeDir, apiEnv);
-  const geminiAuth = detectGeminiOrAgyAuth(homeDir, geminiRt.flavor, apiEnv, env);
+  const geminiAuth = detectGeminiOrAgyAuth(homeDir, geminiRt.flavor, apiEnv, env, {
+    agyArgv: geminiRt.argv,
+    probeCli: probeVersions,
+  });
 
   const canonicalSkillsDir = path.join(homeDir, ".agents", "skills");
   const codexSkillsDir = path.join(homeDir, ".codex", "skills");

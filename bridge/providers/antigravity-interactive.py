@@ -272,14 +272,16 @@ def _agy_env():
     if (agy_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified").is_file() and not any(
             env.get(k) for k in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY")):
         env["SSH_CLIENT"] = "127.0.0.1 0 0"
+    for k in ("ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA", "ANTIGRAVITY_PROJECT_ID"):
+        env.pop(k, None)
     if "agyHistoryProfile" in config or _agy_home() != agy_home:
-        for k in ("AGY_PROFILE", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
-            env.pop(k, None)
+        env.pop("AGY_PROFILE", None)
     if not profile:
         return env
-    for k in ("DBUS_SESSION_BUS_ADDRESS", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_SOURCE_METADATA"):
-        env.pop(k, None)
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     env["HOME"] = str(agy_home)
+    if os.name == "nt":
+        env["USERPROFILE"] = str(agy_home)
     env["XDG_CONFIG_HOME"] = str(agy_home / ".config")
     env["XDG_CACHE_HOME"] = str(agy_home / ".cache")
     env["AGY_PROFILE"] = profile
@@ -292,7 +294,12 @@ def _verify_login(view, env):
     if not expected:
         return
     if not view:
-        raise RuntimeError("无法确认当前 AGY 登录身份")
+        result = subprocess.run([*base_argv, "login", "--status"], env=env,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8)
+        email = re.search(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]+", result.stdout or "")
+        if result.returncode or not email or email[0].lower() != expected:
+            raise RuntimeError("登录身份已变化或无法验证，请刷新账号后重试。消息未发送。")
+        return
     # login --status has no --app-data-dir. Inspect the *same* credential
     # snapshot as the new worker, without changing its real HOME or workspace.
     with tempfile.TemporaryDirectory(prefix="scope-identity-") as identity:

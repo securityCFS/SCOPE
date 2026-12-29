@@ -218,6 +218,17 @@ export function resolveCodexExecutable(
   if (platform !== "win32") {
     const posixFallbacks = [
       homeDir ? path.join(homeDir, ".local", "bin", "codex") : "",
+      homeDir
+        ? path.join(
+            homeDir,
+            ".codex",
+            "packages",
+            "app-server-daemon",
+            "current",
+            "bin",
+            "codex",
+          )
+        : "",
       homeDir ? path.join(homeDir, ".npm-global", "bin", "codex") : "",
       homeDir ? path.join(homeDir, ".bun", "bin", "codex") : "",
       "/opt/homebrew/bin/codex",
@@ -270,6 +281,33 @@ export function resolveCodexExecutable(
       : []),
     ...(homeDir
       ? [
+          path.join(
+            homeDir,
+            ".codex",
+            "packages",
+            "app-server-daemon",
+            "current",
+            "bin",
+            "codex.exe",
+          ),
+          ...(() => {
+            const relRoot = path.join(
+              homeDir,
+              ".codex",
+              "packages",
+              "app-server-daemon",
+              "releases",
+            );
+            try {
+              if (!existsSync(relRoot) || !statSync(relRoot).isDirectory()) return [];
+              return readdirSync(relRoot, { withFileTypes: true })
+                .filter((e) => e.isDirectory())
+                .sort((a, b) => b.name.localeCompare(a.name))
+                .map((e) => path.join(relRoot, e.name, "bin", "codex.exe"));
+            } catch {
+              return [];
+            }
+          })(),
           path.join(homeDir, ".local", "bin", "codex.exe"),
           path.join(homeDir, ".bun", "bin", "codex.exe"),
         ]
@@ -433,6 +471,7 @@ export function resolveGeminiCliRuntime(
     configuredExecutable = "",
     localAntigravity = null,
     nodePath = process.execPath,
+    preferFlavor = "",
   } = {},
 ) {
   const homeDir = resolveHomeDir(env, platform);
@@ -440,10 +479,13 @@ export function resolveGeminiCliRuntime(
   const explicitAgy = String(env.SCOPE_LOCAL_AGY || "").trim();
   const explicitGemini = String(env.SCOPE_LOCAL_GEMINI || "").trim();
   const custom = String(configuredExecutable || "").trim();
+  const requestedFlavor = String(preferFlavor || "").trim().toLowerCase();
   const preferGemini =
-    Boolean(explicitGemini && !explicitAgy) ||
-    env.SCOPE_LOCAL_GEMINI_PREFER === "1" ||
-    /(?:^|[\\/])gemini(?:\.(?:exe|cmd|js|mjs))?$/i.test(custom);
+    requestedFlavor === "gemini" ||
+    (requestedFlavor !== "agy" &&
+      (Boolean(explicitGemini && !explicitAgy) ||
+        env.SCOPE_LOCAL_GEMINI_PREFER === "1" ||
+        /(?:^|[\\/])gemini(?:\.(?:exe|cmd|js|mjs))?$/i.test(custom)));
 
   const probeAgy = () => {
     const directCustom =
@@ -464,15 +506,22 @@ export function resolveGeminiCliRuntime(
     const exeName = platform === "win32" ? "agy.exe" : "agy";
     const candidates = [
       ...dirs.map((dir) => path.join(dir, exeName)),
+      ...(platform === "win32" && env.LOCALAPPDATA
+        ? [
+            path.join(env.LOCALAPPDATA, "agy", "bin", "agy.exe"),
+            path.join(env.LOCALAPPDATA, "Programs", "Antigravity", "bin", "agy.exe"),
+          ]
+        : []),
       ...(homeDir
         ? [
+            ...(platform === "win32"
+              ? [path.join(homeDir, "AppData", "Local", "agy", "bin", "agy.exe")]
+              : []),
             path.join(homeDir, ".local", "bin", exeName),
             path.join(homeDir, ".npm-global", "bin", exeName),
           ]
         : []),
-      ...(platform === "win32" && env.LOCALAPPDATA
-        ? [path.join(env.LOCALAPPDATA, "Programs", "Antigravity", "bin", "agy.exe")]
-        : ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
+      ...(platform === "win32" ? [] : ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
     ];
     const hit = candidates.find((file) => isRegularExecutableFile(file, platform));
     if (!hit) return null;
@@ -637,10 +686,18 @@ export function resolveGeminiCliRuntime(
     return null;
   };
 
-  const ordered = preferGemini ? [probeGemini, probeAgy] : [probeAgy, probeGemini];
-  for (const probe of ordered) {
-    const found = probe();
-    if (found) return found;
+  if (requestedFlavor === "agy") {
+    const agyHit = probeAgy();
+    if (agyHit) return agyHit;
+  } else if (requestedFlavor === "gemini") {
+    const geminiHit = probeGemini();
+    if (geminiHit) return geminiHit;
+  } else {
+    const ordered = preferGemini ? [probeGemini, probeAgy] : [probeAgy, probeGemini];
+    for (const probe of ordered) {
+      const found = probe();
+      if (found) return found;
+    }
   }
 
   const desktopAvailable = Boolean(

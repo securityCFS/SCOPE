@@ -13,6 +13,12 @@ export function localCommandEnv(baseEnv = process.env) {
       : baseEnv.HOME || baseEnv.USERPROFILE || os.homedir();
   const apiEnv = readLocalAgentApiEnv(homeDir);
   const env = { ...apiEnv, ...baseEnv };
+  // Prevent ambient Antigravity Desktop IDE child-process variables from
+  // hijacking standalone `agy` CLI invocations into Desktop's appDataDir.
+  delete env.ANTIGRAVITY_APP_DATA_DIR;
+  delete env.ANTIGRAVITY_AGENTAPI_EXE;
+  delete env.ANTIGRAVITY_SOURCE_METADATA;
+  delete env.ANTIGRAVITY_PROJECT_ID;
   // Apply enabled Agent API overrides on top of ambient shell defaults unless tests explicitly set empty overrides.
   for (const [key, value] of Object.entries(apiEnv)) {
     env[key] = value;
@@ -22,6 +28,11 @@ export function localCommandEnv(baseEnv = process.env) {
     ...(process.platform === "win32"
       ? [
           baseEnv.APPDATA ? path.join(baseEnv.APPDATA, "npm") : "",
+          path.join(
+            baseEnv.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"),
+            "agy",
+            "bin",
+          ),
           baseEnv.LOCALAPPDATA
             ? path.join(baseEnv.LOCALAPPDATA, "OpenAI", "Codex", "bin")
             : "",

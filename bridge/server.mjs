@@ -3535,7 +3535,13 @@ function resolveCatalogCodex(host, sessionId) {
     return null;
   }
 }
-const handleCatalog = catalogRoutes(sessionCatalog, { jsonResponse, readJsonBody, resolveCodex: resolveCatalogCodexEntry });
+const handleCatalog = catalogRoutes(sessionCatalog, {
+  jsonResponse,
+  readJsonBody,
+  resolveCodex: resolveCatalogCodexEntry,
+  decorateState: (state) => peerFederation.decorateCatalogState(state),
+  resolvePeerCodex: (key) => peerFederation.resolveCatalogCodex(key),
+});
 const nativeModels = new NativeModels({
   hosts: () => snapshot.hosts,
   run: runHostCommand,
@@ -3573,7 +3579,14 @@ const cliConversations = await new CliConversations({
   resolveAttachments: (items, host, expected) =>
     resolveUploadedAttachments(items, host, expected),
 }).load();
-const handleCliConversations = cliConversationRoutes(cliConversations, { readJsonBody, jsonResponse, models: nativeModels, commands: nativeCommands, defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "" });
+const handleCliConversations = cliConversationRoutes(cliConversations, {
+  readJsonBody,
+  jsonResponse,
+  models: nativeModels,
+  commands: nativeCommands,
+  defaultAgyProfile: (host) => hostRuntimeConfig(host).defaultAgyProfile || "",
+  decorateEntries: (entries) => peerFederation.decorateCliEntries(entries),
+});
 cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 const handleMaintenance = maintenanceRoutes(maintenance);

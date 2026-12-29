@@ -24,10 +24,10 @@ export function terminalUrl(peer, query) {
   return url;
 }
 
-function openTerminal(peer, cookie, target, { identifiers, createWebSocket }) {
+function openTerminal(peer, cookie, target, { identifiers, headers = {}, createWebSocket }) {
   const prepared = preparePeerTerminal(peer, target, { identifiers });
   const socket = createWebSocket(terminalUrl(peer, prepared.query), {
-    headers: { Cookie: `scope_private=${cookie}` },
+    headers: { ...(headers || {}), Cookie: `scope_private=${cookie}` },
     followRedirects: false,
     handshakeTimeout: 20_000,
     perMessageDeflate: false,
@@ -65,13 +65,15 @@ export function execOnPeer(
   cookie,
   { host, cwd, command, timeoutMs = 120_000 },
   {
-    identifiers = localIdentifiers(),
+    identifiers,
+    headers = {},
     createWebSocket = (url, options) => new WebSocket(url, options),
   } = {},
 ) {
-  assertOutboundSafe(command, { denylist: peer.denylist, allowIps: peer.allowIps, identifiers });
+  const effectiveIds = peer?.sameOwner ? [] : (identifiers ?? localIdentifiers());
+  assertOutboundSafe(command, { denylist: peer.denylist, allowIps: peer.allowIps, identifiers: effectiveIds });
   const nonce = randomBytes(6).toString("hex");
-  const { socket } = openTerminal(peer, cookie, { host, cwd, cols: 400, rows: 50 }, { identifiers, createWebSocket });
+  const { socket } = openTerminal(peer, cookie, { host, cwd, cols: 400, rows: 50 }, { identifiers: effectiveIds, headers, createWebSocket });
   return new Promise((resolve, reject) => {
     let raw = "";
     let sent = false;
@@ -133,17 +135,19 @@ export function shellOnPeer(
   cookie,
   { host, cwd, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr },
   {
-    identifiers = localIdentifiers(),
+    identifiers,
+    headers = {},
     createWebSocket = (url, options) => new WebSocket(url, options),
   } = {},
 ) {
+  const effectiveIds = peer?.sameOwner ? [] : (identifiers ?? localIdentifiers());
   const { socket } = openTerminal(
     peer,
     cookie,
     { host, cwd, cols: stdout.columns || 120, rows: stdout.rows || 32 },
-    { identifiers, createWebSocket },
+    { identifiers: effectiveIds, headers, createWebSocket },
   );
-  const guard = { denylist: peer.denylist, allowIps: peer.allowIps, identifiers };
+  const guard = { denylist: peer.denylist, allowIps: peer.allowIps, identifiers: effectiveIds };
   return new Promise((resolve) => {
     let recent = "";
     const restore = () => {
