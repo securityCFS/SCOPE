@@ -90,6 +90,14 @@ export class SessionCatalog {
       throw new Error("未找到会话，请刷新扫描");
     }
     if (entry.provider === "antigravity") {
+      if (entry.geminiCli && entry.path) {
+        const result = await this.probe(entry.host, {
+          operation: "dialogue",
+          provider: "gemini_cli",
+          path: entry.path,
+        });
+        return { ...result, summary: entry.preview || entry.title };
+      }
       const result = await this.probe(entry.host, { sessionId: entry.sessionId, ...(entry.profile ? { profile: entry.profile } : {}), ...paging }, this.agyScript);
       return { ...result, summary: entry.preview || entry.title };
     }

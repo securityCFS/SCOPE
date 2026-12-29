@@ -28,6 +28,8 @@ Usage:
   scope update [--check] [--version <ver>] [--no-restart] [--json]
                                              Check or upgrade @godchaser/scope via npm and restart
   scope restart [--json]                     Restart active SCOPE services and wait for health check
+  scope unify [--status] [--uninstall] [--json]
+                                             Unify local PC Codex, Claude, and Gemini/AGY CLIs (MCP + protocol + skills)
   scope preview [--en]                       Launch isolated zero-SSH preview mode
   scope bootstrap <action> <host|@local>     Run remote inspect / deploy / sync-protocol / remove
   scope plugin <subcommand> [args...]        Inspect, install, call, or remove SCOPE plugins
@@ -164,6 +166,8 @@ if (command === "start") {
   runScript("scripts/update-cli.mjs", rest);
 } else if (command === "restart") {
   runScript("scripts/update-cli.mjs", ["--restart-only", ...rest]);
+} else if (command === "unify") {
+  runScript("scripts/local-cli-unify.mjs", rest);
 } else {
   console.error(`[scope] Unknown command: ${command}`);
   printHelp();

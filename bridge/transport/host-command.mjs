@@ -1,25 +1,173 @@
 import { spawn as spawnProcess } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import { readLocalAgentApiEnv } from "../local/cli-discovery.mjs";
+import { pythonExecutable } from "../local/python-probe.mjs";
 
 export function localCommandEnv(baseEnv = process.env) {
-  const env = { ...baseEnv };
-  const localBin = path.join(os.homedir(), ".local", "bin");
-  const current = env.PATH || "";
-  if (!current.split(path.delimiter).includes(localBin)) {
-    env.PATH = current ? `${localBin}${path.delimiter}${current}` : localBin;
+  const homeDir =
+    process.platform === "win32"
+      ? baseEnv.USERPROFILE || baseEnv.HOME || os.homedir()
+      : baseEnv.HOME || baseEnv.USERPROFILE || os.homedir();
+  const apiEnv = readLocalAgentApiEnv(homeDir);
+  const env = { ...apiEnv, ...baseEnv };
+  // Apply enabled Agent API overrides on top of ambient shell defaults unless tests explicitly set empty overrides.
+  for (const [key, value] of Object.entries(apiEnv)) {
+    env[key] = value;
+  }
+  const extraBins = [
+    path.join(homeDir, ".local", "bin"),
+    ...(process.platform === "win32"
+      ? [
+          baseEnv.APPDATA ? path.join(baseEnv.APPDATA, "npm") : "",
+          baseEnv.LOCALAPPDATA
+            ? path.join(baseEnv.LOCALAPPDATA, "OpenAI", "Codex", "bin")
+            : "",
+          path.join(homeDir, ".bun", "bin"),
+        ]
+      : []),
+  ].filter(Boolean);
+
+  const pathKey =
+    process.platform === "win32" && !("PATH" in env) && "Path" in env
+      ? "Path"
+      : "PATH";
+  const current = env[pathKey] || env.PATH || env.Path || "";
+  const existing = new Set(
+    current
+      .split(path.delimiter)
+      .filter(Boolean)
+      .map((entry) =>
+        process.platform === "win32" ? entry.toLowerCase() : entry,
+      ),
+  );
+  const prepend = [];
+  for (const candidate of extraBins) {
+    const key =
+      process.platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (!existing.has(key)) {
+      existing.add(key);
+      prepend.push(candidate);
+    }
+  }
+  if (prepend.length) {
+    env[pathKey] = current
+      ? `${prepend.join(path.delimiter)}${path.delimiter}${current}`
+      : prepend.join(path.delimiter);
   }
   return env;
 }
 
 /**
- * Host command runner supporting remote SSH hosts and (on POSIX) the local host.
- * Preserves the exact `{ code, stdout, stderr }` contract of `runSshCommand`.
+ * Parse a simple single- or double-quoted POSIX command line (such as
+ * `python3 - 'arg1' 'arg2'` or `python3 -c 'code' 'arg'`) into argv tokens
+ * so Windows `@local` can execute Python probes directly without WSL/bash.
+ */
+export function parsePosixSimpleArgv(command) {
+  const text = String(command || "").trim();
+  if (!text || /[\r\n]/.test(text)) return null;
+  const tokens = [];
+  let current = "";
+  let inToken = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "|" || ch === "&" || ch === ";" || ch === "`" || ch === "<" || ch === ">") {
+      return null;
+    }
+    inToken = true;
+    if (ch === "'") {
+      i += 1;
+      const close = text.indexOf("'", i);
+      if (close < 0) return null;
+      current += text.slice(i, close);
+      i = close + 1;
+    } else if (ch === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\" && i + 1 < text.length) {
+          i += 1;
+        }
+        current += text[i];
+        i += 1;
+      }
+      if (i >= text.length) return null;
+      i += 1;
+    } else {
+      current += ch;
+      i += 1;
+    }
+  }
+  if (inToken) tokens.push(current);
+  return tokens.length ? tokens : null;
+}
+
+function resolveWindowsLocalCommand(command, env) {
+  const trimmed = String(command || "").trim();
+
+  // 1. `umask 077; mkdir -p "$HOME/.codex/scope-auth-profiles/<slug>/home"`
+  const mkdirMatch =
+    /^umask\s+077;\s*mkdir\s+-p\s+"\$HOME\/\.codex\/scope-auth-profiles\/([a-zA-Z0-9._-]+)\/home"$/.exec(
+      trimmed,
+    );
+  if (mkdirMatch) {
+    const homeDir = env.USERPROFILE || env.HOME || os.homedir();
+    const targetDir = path.join(
+      homeDir,
+      ".codex",
+      "scope-auth-profiles",
+      mkdirMatch[1],
+      "home",
+    );
+    return {
+      inline: () => {
+        mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+  }
+
+  // 2. Remote tmux/unix-socket app-server retirement snippets are no-ops on Windows @local
+  //    (LocalCodexRuntime manages local WebSocket daemons in `.scope/local-codex`).
+  if (
+    trimmed.includes("scope-app-server-") &&
+    (trimmed.includes("tmux ") || trimmed.includes(".sock"))
+  ) {
+    return {
+      inline: () => ({ code: 0, stdout: "", stderr: "" }),
+    };
+  }
+
+  // 3. Direct `python3 ...` / `python ...` invocations.
+  const argv = parsePosixSimpleArgv(trimmed);
+  if (argv && (argv[0] === "python3" || argv[0] === "python")) {
+    return {
+      file: pythonExecutable(),
+      args: argv.slice(1),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Host command runner supporting remote SSH hosts and the local PC (`@local`)
+ * across Windows, macOS, and Linux. Preserves `{ code, stdout, stderr }`.
  */
 export function createHostCommand(
   runSshCommand,
-  { allowLocal = process.platform !== "win32", spawn = spawnProcess } = {},
+  { allowLocal = true, spawn = spawnProcess, platform = process.platform } = {},
 ) {
   return async function runHostCommand(
     alias,
@@ -33,6 +181,29 @@ export function createHostCommand(
     }
     if (!allowLocal) {
       throw new Error("此操作仅适用于远端 SSH 主机");
+    }
+    const env = localCommandEnv();
+    let spawnFile = "bash";
+    let spawnArgs = ["-c", command];
+    if (platform === "win32") {
+      const winResolved = resolveWindowsLocalCommand(command, env);
+      if (winResolved?.inline) {
+        try {
+          return winResolved.inline();
+        } catch (error) {
+          return { code: 1, stdout: "", stderr: String(error?.message || error) };
+        }
+      }
+      if (!winResolved) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: `Windows 本机不支持直接执行 POSIX Shell 脚本：${String(command).slice(0, 160)}`,
+        };
+      }
+      spawnFile = winResolved.file;
+      spawnArgs = winResolved.args;
+      env.PYTHONIOENCODING = "utf-8";
     }
     return new Promise((resolve) => {
       let child;
@@ -60,8 +231,8 @@ export function createHostCommand(
         });
       };
       try {
-        child = spawn("bash", ["-c", command], {
-          env: localCommandEnv(),
+        child = spawn(spawnFile, spawnArgs, {
+          env,
           windowsHide: true,
         });
         timer = setTimeout(() => {

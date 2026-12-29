@@ -1,8 +1,8 @@
-"""Owned ACP v1 process. Durable controls; never takes over an external terminal."""
+"""Owned ACP v1 process (Antigravity `agy acp` and Google `gemini --acp`). Durable controls; never takes over an external terminal."""
 from datetime import datetime
-import fcntl
 import json
 import os
+import queue as _pyqueue
 import re
 from pathlib import Path
 import selectors
@@ -12,17 +12,72 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from scope_acp_forms import fields, validate
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
+
+
+def _open_lock(lock_path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not lock_path.exists():
+        try:
+            lock_path.touch()
+        except OSError:
+            pass
+    return lock_path.open("r+" if lock_path.exists() else "a+")
+
+
+def _lock_ex(handle):
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+
+
+def _unlock(handle):
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
+def _kill_tree(proc, sig):
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        os.killpg(proc.pid, sig)
+
+
 root = Path.home() / ".local/state/scope/runs" / sys.argv[1]
-config = json.loads((root / "claude-config.json").read_text())
+config = json.loads((root / "claude-config.json").read_text(encoding="utf-8"))
 controls = root / "controls"
 controls.mkdir(mode=0o700, exist_ok=True)
-mutex = (root / "control.lock").open("a")
+mutex = _open_lock(root / "control.lock")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
          "permissions": [], "controlResults": [], "subagents": [], "queue": [], "steering": None,
          "text": "", "interactive": True, "commands": []}
+base_argv = list(config.get("executableArgv") or ([config["executable"]] if config.get("executable") else ["agy"]))
+_exe_leaf = Path(str(base_argv[-1] if base_argv else config.get("executable") or "")).name.lower()
+is_gemini_cli = (
+    str(config.get("cliFlavor") or "").lower() == "gemini"
+    or _exe_leaf in ("gemini", "gemini.exe", "gemini.js", "gemini.mjs", "gemini.cmd")
+)
+cli_label = "Gemini CLI" if is_gemini_cli else "AGY"
 pending, requests, seen, queue, subagents, pending_spawns = {}, {}, set(), [], {}, {}
 child, stopping, finished, ready = None, None, False, False
 steering_item, cancelling_for_steer, steer_cancel_at = None, False, 0.0
@@ -147,6 +202,8 @@ def _agy_home():
 
 def _resume_data_dir():
     """Isolate login writes per ACP process while sharing the original history."""
+    if is_gemini_cli or os.name == "nt":
+        return None
     account = _profile_home(config.get("agyProfile", "")) / ".gemini/antigravity-cli"
     owner = _agy_home() / ".gemini/antigravity-cli"
     sid = config.get("resumeSessionId") or ""
@@ -229,6 +286,8 @@ def _agy_env():
     return env
 
 def _verify_login(view, env):
+    if is_gemini_cli:
+        return
     expected = str(config.get("agyExpectedEmail") or "").strip().lower()
     if not expected:
         return
@@ -249,7 +308,7 @@ def _verify_login(view, env):
 
 def snapshot_preexisting_subagents():
     global baseline_captured
-    if baseline_captured:
+    if is_gemini_cli or baseline_captured:
         return
     sid = state.get("sessionId")
     if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
@@ -278,6 +337,8 @@ def snapshot_preexisting_subagents():
         pass
 
 def sync_brain_subagents():
+    if is_gemini_cli:
+        return
     sid = state.get("sessionId")
     if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
         return
@@ -450,7 +511,7 @@ def save():
     last_saved_status = state["status"]
     last_saved_pending = len(pending)
     if encoded != last_snapshot:
-        (root / "interactive.tmp").write_text(encoded)
+        (root / "interactive.tmp").write_text(encoded, encoding="utf-8")
         (root / "interactive.tmp").replace(root / "interactive.json")
         last_snapshot = encoded
 
@@ -733,6 +794,11 @@ def frame(value):
     meta = prompt_meta.pop(rpc_id, None) if phase == "prompt" else None
     if "error" in value:
         err_msg = str(value["error"].get("message", "ACP request failed"))
+        if is_gemini_cli and phase == "setting":
+            # Optional ACP setting RPCs (e.g. session/set_model or plan mode when disabled)
+            # are already passed via Gemini CLI startup flags (-m / --approval-mode).
+            next_setting()
+            return
         if phase == "prompt":
             if isinstance(meta, dict) and meta.get("is_steer") and meta.get("item") is not None and not stopping:
                 item = meta["item"]
@@ -768,14 +834,19 @@ def frame(value):
         else: call("session/new", params, "session")
     elif phase == "session":
         if config.get("resumeSessionId") and result.get("sessionId") and result["sessionId"] != config["resumeSessionId"]:
-            raise RuntimeError("AGY 返回了不同的会话 ID，已取消发送")
+            raise RuntimeError(f"{cli_label} 返回了不同的会话 ID，已取消发送")
         state["sessionId"] = result.get("sessionId") or config.get("resumeSessionId")
         if not state["sessionId"]: raise RuntimeError("ACP missing session ID")
         snapshot_preexisting_subagents()
         settings = []
-        if config.get("model"): settings.append(("session/set_model", {"modelId": config["model"]}))
-        if config.get("effort"): settings.append(("session/set_config_option", {"configId": "thought_level", "value": config["effort"]}))
-        mode = {"workspace": "accept-edits", "full": "default"}.get(config["permissionMode"], config["permissionMode"])
+        if config.get("model") and not (is_gemini_cli and config["model"] == "auto"):
+            settings.append(("session/set_model", {"modelId": config["model"]}))
+        if config.get("effort") and not is_gemini_cli:
+            settings.append(("session/set_config_option", {"configId": "thought_level", "value": config["effort"]}))
+        if is_gemini_cli:
+            mode = {"workspace": "auto_edit", "auto": "auto_edit", "full": "yolo", "plan": "plan"}.get(config.get("permissionMode"), "default")
+        else:
+            mode = {"workspace": "accept-edits", "full": "default"}.get(config["permissionMode"], config["permissionMode"])
         settings.append(("session/set_mode", {"modeId": mode}))
         next_setting()
     elif phase == "setting": next_setting()
@@ -787,7 +858,7 @@ def frame(value):
             state["error"] = None
         else:
             if result.get("stopReason") in ("refusal", "max_tokens", "max_turn_requests"):
-                state["error"] = "AGY 未完成本轮: " + result["stopReason"]
+                state["error"] = f"{cli_label} 未完成本轮: " + result["stopReason"]
             if active_prompt.strip().startswith("/") and result.get("stopReason") == "end_turn":
                 emit("permission", text="原生命令已完成：" + active_prompt.strip().split()[0])
         finished = True
@@ -797,8 +868,24 @@ def frame(value):
 
 args = [config["executable"], "acp"]
 resume_dir = None
-if config["permissionMode"] in ("workspace", "auto"): args.append("--sandbox")
-if config["permissionMode"] == "full": args.append("--dangerously-skip-permissions")
+if is_gemini_cli:
+    args = [*base_argv, "--acp"]
+    if config.get("model") and config["model"] != "auto":
+        args += ["-m", config["model"]]
+    gemini_approval = {
+        "full": "yolo",
+        "workspace": "auto_edit",
+        "auto": "auto_edit",
+        "plan": "plan",
+    }.get(config.get("permissionMode"))
+    if gemini_approval:
+        args += ["--approval-mode", gemini_approval]
+else:
+    if config.get("executableArgv"):
+        args = [*base_argv, "acp"]
+    if config["permissionMode"] in ("workspace", "auto"): args.append("--sandbox")
+    if config["permissionMode"] == "full": args.append("--dangerously-skip-permissions")
+chunks_q = None
 try:
     resume_dir = _resume_data_dir()
     agy_env = _agy_env()
@@ -806,9 +893,37 @@ try:
     if resume_dir:
         args.append("--app-data-dir=" + Path(resume_dir.name).name)
     with (root / "agy-stderr").open("wb") as errors:
-        child = subprocess.Popen(args, cwd=config["cwd"], env=agy_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
-        selector = selectors.DefaultSelector(); selector.register(child.stdout, selectors.EVENT_READ)
-        call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "scope", "version": "0.2.0"},
+        popen_kw = {
+            "cwd": config["cwd"],
+            "env": agy_env,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": errors,
+        }
+        if os.name == "nt":
+            popen_kw["creationflags"] = 0x08000200
+        else:
+            popen_kw["start_new_session"] = True
+        child = subprocess.Popen(args, **popen_kw)
+        selector = None
+        if os.name == "nt":
+            chunks_q = _pyqueue.Queue()
+            def _pump_stdout():
+                try:
+                    while True:
+                        data = os.read(child.stdout.fileno(), 65536)
+                        if not data:
+                            break
+                        chunks_q.put(data)
+                except Exception:
+                    pass
+                finally:
+                    chunks_q.put(None)
+            threading.Thread(target=_pump_stdout, daemon=True).start()
+        else:
+            selector = selectors.DefaultSelector()
+            selector.register(child.stdout, selectors.EVENT_READ)
+        call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "scope", "version": "0.3.0"},
                             "clientCapabilities": {"elicitation": {"form": {}}}}, "initialize")
         buffer, started = b"", time.monotonic()
         snapshot_dirty = True
@@ -818,8 +933,25 @@ try:
             # disk on every streaming token chunk.
             if last_snapshot is None:
                 snapshot_dirty = True
-            for key, _ in selector.select(.15):
-                buffer += os.read(key.fd, 65536)
+            raw_chunks = []
+            if os.name == "nt":
+                try:
+                    first = chunks_q.get(timeout=0.15)
+                    if first:
+                        raw_chunks.append(first)
+                    while True:
+                        more = chunks_q.get_nowait()
+                        if more:
+                            raw_chunks.append(more)
+                except _pyqueue.Empty:
+                    pass
+            else:
+                for key, _ in selector.select(.15):
+                    chunk = os.read(key.fd, 65536)
+                    if chunk:
+                        raw_chunks.append(chunk)
+            for chunk in raw_chunks:
+                buffer += chunk
                 if len(buffer) > 8000000: raise RuntimeError("ACP event exceeds limit")
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
@@ -830,9 +962,9 @@ try:
             if deferred_prompt is not None and not stopping and time.monotonic() >= deferred_prompt_deadline:
                 flush_deferred_prompt()
                 snapshot_dirty = True
-            fcntl.flock(mutex, fcntl.LOCK_EX)
+            _lock_ex(mutex)
             try:
-                incoming = [(p, json.loads(p.read_text())) for p in controls.glob("*.json") if p.name not in seen]
+                incoming = [(p, json.loads(p.read_text(encoding="utf-8"))) for p in controls.glob("*.json") if p.name not in seen]
                 for file, control in sorted(incoming, key=lambda item: item[1].get("_sequence", 0)):
                     seen.add(file.name)
                     try:
@@ -963,23 +1095,23 @@ try:
                     if urgent_save or (time.monotonic() - last_save_at >= SNAPSHOT_MIN_INTERVAL_SEC):
                         save()
                         snapshot_dirty = False
-            finally: fcntl.flock(mutex, fcntl.LOCK_UN)
-            if not ready and time.monotonic() - started > 60: raise RuntimeError("AGY ACP 初始化超时")
+            finally: _unlock(mutex)
+            if not ready and time.monotonic() - started > 60: raise RuntimeError(f"{cli_label} ACP 初始化超时")
             if stopping and time.monotonic() - stopping > 3: break
         sync_brain_subagents()
         state["status"] = "stopped" if stopping else "completed" if finished and not state.get("error") else "failed"
         if state["status"] == "failed" and not state.get("error"):
-            state["error"] = (root / "agy-stderr").read_text(errors="replace")[-2000:] or "AGY exited without a result"
+            state["error"] = (root / "agy-stderr").read_text(encoding="utf-8", errors="replace")[-2000:] or f"{cli_label} exited without a result"
 except Exception as error:
     state.update(status="failed", error=str(error))
 finally:
     if child and child.poll() is None:
         if stopping:
-            try: os.killpg(child.pid, signal.SIGTERM)
+            try: _kill_tree(child, signal.SIGTERM)
             except ProcessLookupError: pass
             try: child.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                try: os.killpg(child.pid, signal.SIGKILL)
+                try: _kill_tree(child, getattr(signal, "SIGKILL", signal.SIGTERM))
                 except ProcessLookupError: pass
                 child.wait()
         else:

@@ -1,21 +1,69 @@
 """One owned Claude stream-json process, with durable UI control and event snapshots."""
 import datetime
-import fcntl
 import json
 import os
 from pathlib import Path
+import queue as _pyqueue
 import re
 import selectors
 import signal
 import subprocess
 import sys
+import threading
 import time
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
+
+
+def _open_lock(lock_path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not lock_path.exists():
+        try:
+            lock_path.touch()
+        except OSError:
+            pass
+    return lock_path.open("r+" if lock_path.exists() else "a+")
+
+
+def _lock_ex(handle):
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+
+
+def _unlock(handle):
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
+def _kill_tree(proc, sig):
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        os.killpg(proc.pid, sig)
+
 
 root = Path.home() / ".local/state/scope/runs" / sys.argv[1]
 config = json.loads((root / "claude-config.json").read_text(encoding="utf-8"))
 controls = root / "controls"
 controls.mkdir(mode=0o700, exist_ok=True)
-mutex = (root / "control.lock").open("a")
+mutex = _open_lock(root / "control.lock")
 state = {"status": "running", "sessionId": config.get("resumeSessionId"), "events": [],
          "permissions": [], "controlResults": [], "queue": [], "steering": None, "text": "", "interactive": True,
          "activity": {
@@ -1083,10 +1131,13 @@ def frame(value):
 args = [config["executable"], "-p", "--input-format", "stream-json", "--output-format", "stream-json",
         "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
         "--permission-mode", "acceptEdits" if config["permissionMode"] == "workspace" else config["permissionMode"]]
+if config.get("executableArgv"):
+    args = [*config["executableArgv"], *args[1:]]
 if config.get("model"): args += ["--model", config["model"]]
 if config.get("effort"): args += ["--effort", config["effort"]]
 if config.get("resumeSessionId"): args += ["--resume", config["resumeSessionId"]]
 child = None
+chunks_q = None
 try:
     with (root / "claude-stderr").open("wb") as errors:
         claude_env = {
@@ -1100,12 +1151,37 @@ try:
         }
         if config.get("resumeSessionId"):
             claude_env["SCOPE_PARENT_SESSION_ID"] = str(config.get("resumeSessionId"))
-        child = subprocess.Popen(args, cwd=config["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=errors, start_new_session=True,
-                                 env=claude_env)
+        popen_kw = {
+            "cwd": config["cwd"],
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": errors,
+            "env": claude_env,
+        }
+        if os.name == "nt":
+            popen_kw["creationflags"] = 0x08000200
+        else:
+            popen_kw["start_new_session"] = True
+        child = subprocess.Popen(args, **popen_kw)
         save()
-        selector = selectors.DefaultSelector()
-        selector.register(child.stdout, selectors.EVENT_READ)
+        selector = None
+        if os.name == "nt":
+            chunks_q = _pyqueue.Queue()
+            def _pump_stdout():
+                try:
+                    while True:
+                        data = os.read(child.stdout.fileno(), 65536)
+                        if not data:
+                            break
+                        chunks_q.put(data)
+                except Exception:
+                    pass
+                finally:
+                    chunks_q.put(None)
+            threading.Thread(target=_pump_stdout, daemon=True).start()
+        else:
+            selector = selectors.DefaultSelector()
+            selector.register(child.stdout, selectors.EVENT_READ)
         send({"type": "control_request", "request_id": "scope-init", "request": {"subtype": "initialize", "hooks": {}}})
         buffer = b""
         started = time.monotonic()
@@ -1113,9 +1189,24 @@ try:
         while child.poll() is None:
             # Keep the control loop responsive without encoding the entire event
             # history on every idle selector timeout or every single token delta.
-            for key, _ in selector.select(0.15):
-                chunk = os.read(key.fd, 65536)
-                if not chunk: continue
+            raw_chunks = []
+            if os.name == "nt":
+                try:
+                    first = chunks_q.get(timeout=0.15)
+                    if first:
+                        raw_chunks.append(first)
+                    while True:
+                        more = chunks_q.get_nowait()
+                        if more:
+                            raw_chunks.append(more)
+                except _pyqueue.Empty:
+                    pass
+            else:
+                for key, _ in selector.select(0.15):
+                    chunk = os.read(key.fd, 65536)
+                    if chunk:
+                        raw_chunks.append(chunk)
+            for chunk in raw_chunks:
                 buffer += chunk
                 if len(buffer) > 8_000_000: raise RuntimeError("Claude event exceeds size limit")
                 while b"\n" in buffer:
@@ -1132,9 +1223,9 @@ try:
                     if isinstance(value, dict):
                         frame(value)
                         snapshot_dirty = True
-            fcntl.flock(mutex, fcntl.LOCK_EX)
+            _lock_ex(mutex)
             try:
-                incoming = [(file, json.loads(file.read_text())) for file in controls.glob("*.json") if file.name not in seen]
+                incoming = [(file, json.loads(file.read_text(encoding="utf-8"))) for file in controls.glob("*.json") if file.name not in seen]
                 for file, command in sorted(incoming, key=lambda item: (item[1].get("_sequence", 0), item[0].stat().st_mtime_ns, item[0].name)):
                     seen.add(file.name)
                     try:
@@ -1256,14 +1347,14 @@ try:
                     if urgent_save or (time.monotonic() - last_save_at >= SNAPSHOT_MIN_INTERVAL_SEC):
                         save()
                         snapshot_dirty = False
-            finally: fcntl.flock(mutex, fcntl.LOCK_UN)
+            finally: _unlock(mutex)
             now = time.monotonic()
             if not initialized and now - started > 30: raise RuntimeError("Claude initialization timed out")
             if stopping:
                 elapsed = now - stopping
                 stage = 3 if elapsed > 12 else 2 if elapsed > 8 else 1 if elapsed > 2 else 0
                 if stage > signal_stage and child.poll() is None:
-                    os.killpg(child.pid, [None, signal.SIGINT, signal.SIGTERM, signal.SIGKILL][stage])
+                    _kill_tree(child, [None, signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)][stage])
                     signal_stage = stage
             elif closing and now - closing > 15:
                 # Normal completion: signal ONLY the Claude CLI process, NEVER os.killpg(),
@@ -1277,9 +1368,20 @@ try:
                     pass
         # Drain any trailing buffered bytes after process exit so final JSON frames are not lost.
         try:
-            trailing = child.stdout.read()
-            if trailing:
-                buffer += trailing
+            if os.name == "nt" and chunks_q is not None:
+                deadline_drain = time.monotonic() + 1.0
+                while time.monotonic() < deadline_drain:
+                    try:
+                        trailing = chunks_q.get(timeout=0.05)
+                    except _pyqueue.Empty:
+                        break
+                    if trailing is None:
+                        break
+                    buffer += trailing
+            else:
+                trailing = child.stdout.read()
+                if trailing:
+                    buffer += trailing
             for line in buffer.splitlines():
                 if not line.strip():
                     continue
@@ -1305,7 +1407,7 @@ try:
                 if entry.get("status") == "working":
                     entry["status"] = "completed" if state["status"] == "completed" else "failed"
         if state["status"] == "failed" and not state.get("errorCode"):
-            stderr_tail = (root / "claude-stderr").read_text(errors="replace")[-2000:].strip()
+            stderr_tail = (root / "claude-stderr").read_text(encoding="utf-8", errors="replace")[-2000:].strip()
             stdout_tail = "\n".join(non_json_stdout)[-2000:].strip()
             aerr = last_assistant_error or {}
             serr = last_stream_error or {}
@@ -1330,7 +1432,7 @@ except Exception as error:
     state["status"] = "failed"
     stderr_tail = ""
     try:
-        stderr_tail = (root / "claude-stderr").read_text(errors="replace")[-2000:].strip()
+        stderr_tail = (root / "claude-stderr").read_text(encoding="utf-8", errors="replace")[-2000:].strip()
     except OSError:
         pass
     stdout_tail = "\n".join(non_json_stdout)[-2000:].strip()
@@ -1345,11 +1447,11 @@ except Exception as error:
 finally:
     if child and child.poll() is None:
         if stopping:
-            try: os.killpg(child.pid, signal.SIGTERM)
+            try: _kill_tree(child, signal.SIGTERM)
             except ProcessLookupError: pass
             try: child.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                try: os.killpg(child.pid, signal.SIGKILL)
+                try: _kill_tree(child, getattr(signal, "SIGKILL", signal.SIGTERM))
                 except ProcessLookupError: pass
                 child.wait()
         else:

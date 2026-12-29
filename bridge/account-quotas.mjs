@@ -5,6 +5,11 @@ import path from "node:path";
 import { normalizeAccountQuota } from "../lib/account-quota.js";
 import { LOCAL_HOST } from "../lib/execution-host.js";
 import { JsonlAppServerConnection } from "./app-server-client.mjs";
+import {
+  readLocalAgentApiEnv,
+  resolveGeminiCliRuntime,
+} from "./local/cli-discovery.mjs";
+import { detectGeminiOrAgyAuth } from "./local/cli-unification.mjs";
 import { runLocalPython } from "./local/python-probe.mjs";
 import { localCommandEnv } from "./transport/host-command.mjs";
 
@@ -83,6 +88,11 @@ def find_exe(preferred):
         return hit
     candidates = [
         home / ".local/bin" / preferred,
+        *(
+            [home / ".local/bin" / (preferred + ".exe")]
+            if os.name == "nt" and preferred and not preferred.lower().endswith(".exe")
+            else []
+        ),
         home / ".npm-global/bin" / preferred,
         pathlib.Path("/usr/local/bin") / preferred,
         pathlib.Path("/opt/homebrew/bin") / preferred,
@@ -1146,6 +1156,37 @@ export function createAccountQuotaService({
         ]);
         claudeRaw = claudeRes?.claude || null;
         agyRaw = agyRes?.antigravity || null;
+      }
+      if (
+        hostAlias === LOCAL_HOST &&
+        !agyRaw?.installed &&
+        (!agyCfg.executable || agyCfg.executable === "agy" || /gemini/i.test(agyCfg.executable))
+      ) {
+        const geminiRt = resolveGeminiCliRuntime(process.env, process.platform, {
+          configuredExecutable: agyCfg.executable,
+        });
+        if (geminiRt.flavor === "gemini") {
+          const geminiAuth = detectGeminiOrAgyAuth(
+            os.homedir(),
+            "gemini",
+            readLocalAgentApiEnv(),
+          );
+          agyRaw = {
+            installed: true,
+            cliFlavor: "gemini",
+            executable: geminiRt.displayPath || "",
+            loggedIn: geminiAuth.loggedIn,
+            email: geminiAuth.email || "",
+            authMethod:
+              geminiAuth.authMethod || "Gemini CLI (@google/gemini-cli)",
+            defaultModel: "auto",
+            useG1Credits: false,
+            quota: null,
+            quotaError: null,
+            profiles: [],
+            error: null,
+          };
+        }
       }
       if (
         hostAlias === LOCAL_HOST &&

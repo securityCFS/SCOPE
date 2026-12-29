@@ -2,11 +2,25 @@ import { lstat, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { LOCAL_HOST } from "../../lib/execution-host.js";
+import {
+  readLocalAgentApiEnv,
+  resolveClaudeRuntime,
+  resolveGeminiCliRuntime,
+} from "../local/cli-discovery.mjs";
 import { renderInstructionWithAttachments } from "../session-attachments.mjs";
 import { cliCommand, parseCliResult } from "./cli-command.mjs";
-import { nativeGuardCommand } from "./native-session-state.mjs";
-import { claudeInteractiveCommand } from "./claude-interactive.mjs";
-import { antigravityInteractiveCommand } from "./antigravity-interactive.mjs";
+import {
+  nativeGuardCommand,
+  nativeGuardPythonArgv,
+} from "./native-session-state.mjs";
+import {
+  claudeInteractiveCommand,
+  claudeInteractivePythonArgv,
+} from "./claude-interactive.mjs";
+import {
+  antigravityInteractiveCommand,
+  antigravityInteractivePythonArgv,
+} from "./antigravity-interactive.mjs";
 
 const PRE_LAUNCH_SSH_RE =
   /(?:kex_exchange_identification|connection timed out during banner exchange|connection closed by [^\r\n]+ port \d+|connection refused|could not resolve hostname|no route to host|network is unreachable|permission denied|host key verification failed|ssh:\s*connect to host [^\r\n]+:\s*(?:connection|operation) timed out)/i;
@@ -65,7 +79,7 @@ async function readLocalLiveSnapshot(base, id, cache = null) {
       }
       pid = status.pid;
     }
-    process.kill(pid, 0); // Same liveness check as remote-job.py, no signal sent.
+    process.kill(pid, 0); // uv_kill(pid, 0) safely checks liveness on Windows & POSIX.
     if (
       cached &&
       cached.pid === pid &&
@@ -105,10 +119,48 @@ async function readLocalLiveSnapshot(base, id, cache = null) {
   return null;
 }
 
+function resolveLocalProviderRuntime(provider, configuredExecutable) {
+  if (provider === "claude") {
+    const rt = resolveClaudeRuntime(process.env, process.platform, {
+      configuredExecutable,
+    });
+    if (!rt.available) {
+      const err = new Error(
+        "未找到本机 Claude Code CLI，请安装 @anthropic-ai/claude-code 或设置 SCOPE_LOCAL_CLAUDE",
+      );
+      err.beforeLaunch = true;
+      throw err;
+    }
+    return {
+      executable: rt.executable,
+      executableArgv: rt.argv,
+      cliFlavor: "claude",
+    };
+  }
+  if (provider === "antigravity") {
+    const rt = resolveGeminiCliRuntime(process.env, process.platform, {
+      configuredExecutable,
+    });
+    if (!rt.available || !rt.nativeCli) {
+      const err = new Error(
+        "未找到本机 Gemini CLI (@google/gemini-cli) 或 Antigravity CLI (agy)，请安装 CLI 或设置 SCOPE_LOCAL_GEMINI / SCOPE_LOCAL_AGY",
+      );
+      err.beforeLaunch = true;
+      throw err;
+    }
+    return {
+      executable: rt.executable,
+      executableArgv: rt.argv,
+      cliFlavor: rt.flavor,
+    };
+  }
+  return null;
+}
+
 export function remoteCliAdapter(runSsh, {
   hostPreLaunch,
   defaultAgyProfile,
-  localSpoolDir = process.platform === "win32" ? null : path.join(os.homedir(), ".local", "state", "scope"),
+  localSpoolDir = path.join(os.homedir(), ".local", "state", "scope"),
 } = {}) {
   const script = readFile(new URL("./remote-job.py", import.meta.url), "utf8");
   const localLiveCache = new Map();
@@ -138,8 +190,13 @@ export function remoteCliAdapter(runSsh, {
         baseProvider.preLaunchCommand || hostPreLaunch?.(task.host) || "",
       ).trim();
       const effectiveProvider = { ...baseProvider, preLaunchCommand };
+      const localRuntime =
+        task.host === LOCAL_HOST && ["claude", "antigravity"].includes(task.provider)
+          ? resolveLocalProviderRuntime(task.provider, effectiveProvider.executable)
+          : null;
+      const isGeminiCli = localRuntime?.cliFlavor === "gemini";
       const resolvedAgyProfile =
-        task.provider === "antigravity"
+        task.provider === "antigravity" && !isGeminiCli
           ? task.agyProfile !== undefined
             ? String(task.agyProfile || "").trim()
             : !task.resumeSessionId
@@ -157,28 +214,96 @@ export function remoteCliAdapter(runSsh, {
               prompt: renderInstructionWithAttachments(baseTask.prompt, baseTask.attachments),
             }
           : baseTask;
-      let command = effectiveTask.interactive
-        ? await (effectiveTask.provider === "antigravity"
-            ? antigravityInteractiveCommand(effectiveTask, effectiveProvider)
-            : claudeInteractiveCommand(effectiveTask, effectiveProvider))
-        : cliCommand(effectiveTask, effectiveProvider);
-      if (["claude", "antigravity"].includes(effectiveTask.provider) && effectiveTask.resumeSessionId) {
-        command = await nativeGuardCommand({
-          action: "run",
-          provider: effectiveTask.provider,
-          sessionId: effectiveTask.resumeSessionId,
-          command,
-          // The native presence lock lives next to the original conversation.
-          agyProfile: effectiveTask.agyHistoryProfile ?? effectiveTask.agyProfile,
-        });
+
+      const useDirectLocalArgv =
+        effectiveTask.host === LOCAL_HOST &&
+        process.platform === "win32" &&
+        Boolean(effectiveTask.interactive);
+
+      let command = "";
+      let directArgv = null;
+      if (useDirectLocalArgv) {
+        directArgv =
+          effectiveTask.provider === "antigravity"
+            ? await antigravityInteractivePythonArgv(effectiveTask)
+            : await claudeInteractivePythonArgv(effectiveTask);
+        if (
+          ["claude", "antigravity"].includes(effectiveTask.provider) &&
+          effectiveTask.resumeSessionId
+        ) {
+          directArgv = await nativeGuardPythonArgv({
+            action: "run",
+            provider: effectiveTask.provider,
+            sessionId: effectiveTask.resumeSessionId,
+            argv: directArgv,
+            ...(localRuntime?.cliFlavor ? { cliFlavor: localRuntime.cliFlavor } : {}),
+            agyProfile:
+              effectiveTask.agyHistoryProfile ?? effectiveTask.agyProfile,
+          });
+        }
+      } else {
+        command = effectiveTask.interactive
+          ? await (effectiveTask.provider === "antigravity"
+              ? antigravityInteractiveCommand(effectiveTask, effectiveProvider)
+              : claudeInteractiveCommand(effectiveTask, effectiveProvider))
+          : cliCommand(effectiveTask, effectiveProvider);
+        if (
+          ["claude", "antigravity"].includes(effectiveTask.provider) &&
+          effectiveTask.resumeSessionId
+        ) {
+          command = await nativeGuardCommand({
+            action: "run",
+            provider: effectiveTask.provider,
+            sessionId: effectiveTask.resumeSessionId,
+            command,
+            ...(localRuntime?.cliFlavor ? { cliFlavor: localRuntime.cliFlavor } : {}),
+            // The native presence lock lives next to the original conversation.
+            agyProfile:
+              effectiveTask.agyHistoryProfile ?? effectiveTask.agyProfile,
+          });
+        }
       }
+
+      const resolvedExecutable =
+        localRuntime?.executable ||
+        effectiveProvider.executable ||
+        (effectiveTask.provider === "antigravity" ? "agy" : "claude");
+      const localEnvOverrides =
+        effectiveTask.host === LOCAL_HOST
+          ? {
+              ...readLocalAgentApiEnv(),
+              ...(Array.isArray(effectiveTask.gpuIndices) &&
+              effectiveTask.gpuIndices.length
+                ? { CUDA_VISIBLE_DEVICES: effectiveTask.gpuIndices.join(",") }
+                : {}),
+            }
+          : null;
+
       let result;
       try {
         result = await call(effectiveTask.host, {
           operation: "launch",
           id: effectiveTask.id,
           command,
-          ...(effectiveTask.interactive ? { interactiveConfig: { ...effectiveTask, executable: effectiveProvider.executable || (effectiveTask.provider === "antigravity" ? "agy" : "claude"), model: effectiveProvider.model } } : {}),
+          ...(directArgv ? { argv: directArgv } : {}),
+          ...(localEnvOverrides && Object.keys(localEnvOverrides).length
+            ? { env: localEnvOverrides }
+            : {}),
+          ...(effectiveTask.interactive
+            ? {
+                interactiveConfig: {
+                  ...effectiveTask,
+                  executable: resolvedExecutable,
+                  ...(localRuntime?.executableArgv
+                    ? { executableArgv: localRuntime.executableArgv }
+                    : {}),
+                  ...(localRuntime?.cliFlavor
+                    ? { cliFlavor: localRuntime.cliFlavor }
+                    : {}),
+                  model: effectiveProvider.model,
+                },
+              }
+            : {}),
           // Interactive shell startup may spawn zsh and consume stdin before the
           // agent starts. Pass the quoted prompt in the command, never shell stdin.
           input: "",

@@ -1,3 +1,4 @@
+import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -77,12 +78,33 @@ export function removeMarkedBlock(current, begin, end) {
  * Sync SCOPE_PROTOCOL_BLOCK into local Codex, Claude Code, and Antigravity
  * instruction files without overwriting any existing user instructions.
  */
-export async function syncLocalScopeProtocol(homeDir = os.homedir(), { operatorName = "" } = {}) {
+function hasGeminiCliFootprint(homeDir) {
+  const geminiRoot = path.join(homeDir, ".gemini");
+  for (const name of ["GEMINI.md", "settings.json", "oauth_creds.json", "google_accounts.json", "tmp"]) {
+    const candidate = path.join(geminiRoot, name);
+    try {
+      if (existsSync(candidate) && !lstatSync(candidate).isSymbolicLink()) {
+        return true;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return false;
+}
+
+export async function syncLocalScopeProtocol(
+  homeDir = os.homedir(),
+  { operatorName = "", includeGeminiCli = false } = {},
+) {
   const block = buildScopeProtocolBlock({ operatorName });
   const candidates = [
     { client: "codex", file: path.join(homeDir, ".codex", "AGENTS.md") },
     { client: "claude", file: path.join(homeDir, ".claude", "CLAUDE.md") },
     { client: "antigravity", file: path.join(homeDir, ".gemini", "config", "GEMINI.md") },
+    ...(includeGeminiCli || hasGeminiCliFootprint(homeDir)
+      ? [{ client: "gemini", file: path.join(homeDir, ".gemini", "GEMINI.md") }]
+      : []),
   ];
   const seen = new Set();
   const updated = [];

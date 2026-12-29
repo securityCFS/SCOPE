@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Bot, List, Pencil, RefreshCw, Save, Sliders, User } from "lucide-react";
 import { ChoiceMenu } from "@/components/choice-menu";
 import { SubagentDisplayToggles } from "@/components/subagent-display-toggles";
+import { PcCliIntegrationCard } from "@/features/settings/PcCliIntegrationCard";
 import { PeerCoordinationCard } from "@/features/settings/PeerCoordinationCard";
 import { SubagentHistoryCard } from "@/features/settings/SubagentHistoryCard";
 import { TrustedDevicesCard } from "@/features/settings/TrustedDevicesCard";
@@ -248,6 +249,8 @@ export function GeneralSettingsTab({
       </div>
 
       {updates && <UpdateStatusCard updates={updates} />}
+
+      <PcCliIntegrationCard operatorName={nameDraft.trim() || operatorName} />
 
       <div className="settings-card">
         <div className="settings-card-head">

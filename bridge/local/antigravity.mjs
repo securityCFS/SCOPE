@@ -602,8 +602,10 @@ export function createRoutedAntigravityAdapter({
   localHost = "@local",
   preferLocal = true,
 }) {
+  const isPreferred = () =>
+    typeof preferLocal === "function" ? Boolean(preferLocal()) : Boolean(preferLocal);
   const shouldUseLocal = (task) =>
-    preferLocal && task?.host === localHost && Boolean(local?.isAvailable?.());
+    isPreferred() && task?.host === localHost && Boolean(local?.isAvailable?.());
   return {
     launch(task, config, checkpoint) {
       return shouldUseLocal(task)

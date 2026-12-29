@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { LOCAL_HOST, workingDirectory } from "../../lib/execution-host.js";
 import { inferCrossModelSubagentOf } from "../../lib/subagent-detect.js";
+import { resolveGeminiCliRuntime } from "../local/cli-discovery.mjs";
 import {
   formatUserPromptPreview,
   normalizeTurnAttachments,
@@ -130,9 +131,18 @@ export class CliConversations {
     }
   }
   localAdapterFor(host, provider) {
-    if (host !== LOCAL_HOST || this.allowLocal) return null;
+    if (host !== LOCAL_HOST) return null;
     const candidate = this.localAdapters?.[provider];
-    return candidate?.isAvailable?.() ? candidate : null;
+    if (!candidate?.isAvailable?.()) return null;
+    if (!this.allowLocal) return candidate;
+    if (provider === "antigravity") {
+      const config = this.settings?.(provider, host) || {};
+      const rt = resolveGeminiCliRuntime(process.env, process.platform, {
+        configuredExecutable: config.executable,
+      });
+      if (!rt.nativeCli) return candidate;
+    }
+    return null;
   }
   async load() {
     let needsSave = false;

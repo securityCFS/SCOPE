@@ -55,15 +55,18 @@ function Dialog({ workspace: w }: { workspace: Props }) {
   );
   const localProviderSupported =
     provider === "codex"
-      ? Boolean(localHostEntry?.reachable)
+      ? Boolean(localHostEntry?.localProviders?.codex ?? localHostEntry?.reachable)
       : Boolean(
           localHostEntry?.localProviders?.[provider] ??
             localHostEntry?.nativeCliSupported,
         );
   const hostBlockedForCli =
-    provider !== "codex" &&
+    w.newTaskDraft.host === LOCAL_HOST && !localProviderSupported;
+  const antigravityChoiceLabel =
     w.newTaskDraft.host === LOCAL_HOST &&
-    !localProviderSupported;
+    localHostEntry?.localCliFlavors?.antigravity === "gemini"
+      ? "Gemini CLI"
+      : "Antigravity";
   const agyName = useAgyAccountName(w.newTaskDraft.host || "");
   const activeAgyAuth =
     agyAuthCache?.host === w.newTaskDraft.host ? agyAuthCache.auth : null;
@@ -229,7 +232,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
           </button>
         </header>
         <fieldset disabled={busy} className="new-conversation-fields">
-          <NewAgentChoice value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(next === "antigravity" ? (hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "") : ""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
+          <NewAgentChoice antigravityLabel={antigravityChoiceLabel} value={provider} onChange={(next) => { setProvider(next); setNativeModel(""); setNativeEffort(""); setAgyProfile(next === "antigravity" ? (hostRuntimeConfig(w.snapshot.management, w.newTaskDraft.host).defaultAgyProfile || "") : ""); setPermissionMode(next === "claude" ? "auto" : "default"); }} />
           <ChoiceMenu
             label={tr("设备", "Device")}
             fieldLabel={tr("设备", "Device")}
@@ -240,7 +243,7 @@ function Dialog({ workspace: w }: { workspace: Props }) {
                 const localReady =
                   host.alias === LOCAL_HOST
                     ? provider === "codex"
-                      ? Boolean(host.reachable)
+                      ? Boolean(host.localProviders?.codex ?? host.reachable)
                       : Boolean(
                           host.localProviders?.[provider] ??
                             host.nativeCliSupported,

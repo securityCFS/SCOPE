@@ -180,8 +180,12 @@ def safe_write_files(target_dir, files_map):
     return written
 
 def remove_path_safely(p):
+    is_junc = hasattr(os.path, "isjunction") and os.path.isjunction(str(p))
     if p.is_symlink() or p.is_file():
         p.unlink()
+        return True
+    if is_junc:
+        os.rmdir(p)
         return True
     if p.is_dir():
         shutil.rmtree(p)

@@ -107,7 +107,6 @@ export function ScheduleEditorModal({
   useEffect(() => {
     if (type !== "cron") return;
     const controller = new AbortController();
-    setPreview(undefined);
     const timeout = window.setTimeout(async () => {
       try {
         const result = await previewCron(

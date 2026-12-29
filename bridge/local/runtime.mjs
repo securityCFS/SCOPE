@@ -1,7 +1,20 @@
 import { spawn } from "node:child_process";
-import { openSync, closeSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile, open, unlink } from "node:fs/promises";
-import { randomBytes, createHash } from "node:crypto";
+import { closeSync, existsSync, openSync } from "node:fs";
+import {
+  copyFile,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rmdir,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -10,8 +23,17 @@ import { LOCAL_HOST } from "../../lib/execution-host.js";
 import { LocalSystemMetrics } from "./system-metrics.mjs";
 import { prepareProfileHome } from "../remote-profile-home.mjs";
 import { LocalJsonlChild } from "./transport.mjs";
-import { resolveCodexExecutable } from "./executable.mjs";
-export { resolveCodexExecutable } from "./executable.mjs";
+import {
+  readLocalAgentApiEnv,
+  resolveClaudeRuntime,
+  resolveCodexExecutable,
+  resolveGeminiCliRuntime,
+} from "./executable.mjs";
+export {
+  resolveClaudeRuntime,
+  resolveCodexExecutable,
+  resolveGeminiCliRuntime,
+} from "./executable.mjs";
 
 const PROFILE_SLUG_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
 
@@ -23,13 +45,75 @@ function validateProfileSlug(slug) {
   return value;
 }
 
+async function prepareWindowsProfileHome(validated, { env = process.env } = {}) {
+  const homeDir = env.USERPROFILE || env.HOME || os.homedir();
+  const codexRoot = path.join(homeDir, ".codex");
+  const profileHome = path.join(
+    codexRoot,
+    "scope-auth-profiles",
+    validated,
+    "home",
+  );
+  const sharedLocks = path.join(codexRoot, "thread-writer-locks");
+  await mkdir(profileHome, { recursive: true });
+  await mkdir(sharedLocks, { recursive: true });
+
+  const profileLocks = path.join(profileHome, "thread-writer-locks");
+  const existingLocks = await lstat(profileLocks).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existingLocks && !existingLocks.isSymbolicLink()) {
+    await rmdir(profileLocks).catch(() => {
+      throw new Error("Profile has private writer locks; refusing unsafe history sharing");
+    });
+  }
+  if (!existsSync(profileLocks)) {
+    await symlink(sharedLocks, profileLocks, "junction").catch(() => {});
+  }
+  const [resolvedProfileLocks, resolvedSharedLocks] = await Promise.all([
+    realpath(profileLocks),
+    realpath(sharedLocks),
+  ]);
+  if (resolvedProfileLocks.toLowerCase() !== resolvedSharedLocks.toLowerCase()) {
+    throw new Error("Profile writer lock directory mismatch");
+  }
+
+  for (const sharedDir of ["skills", "memories", "sessions", "archived_sessions"]) {
+    const src = path.join(codexRoot, sharedDir);
+    const dest = path.join(profileHome, sharedDir);
+    const srcStat = await lstat(src).catch(() => null);
+    if (!srcStat || (!srcStat.isDirectory() && !srcStat.isSymbolicLink())) continue;
+    const destStat = await lstat(dest).catch(() => null);
+    if (!destStat) {
+      await symlink(src, dest, "junction").catch(() => {});
+    }
+  }
+
+  for (const sharedFile of ["config.toml", "AGENTS.md"]) {
+    const src = path.join(codexRoot, sharedFile);
+    const dest = path.join(profileHome, sharedFile);
+    const srcStat = await lstat(src).catch(() => null);
+    if (!srcStat || !srcStat.isFile()) continue;
+    const destStat = await lstat(dest).catch(() => null);
+    if (!destStat) {
+      await symlink(src, dest, "file")
+        .catch(() => link(src, dest))
+        .catch(() => copyFile(src, dest))
+        .catch(() => {});
+    }
+  }
+
+  return profileHome;
+}
+
 export async function prepareLocalProfileHome(
   slug,
   { env = process.env, platform = process.platform } = {},
 ) {
   const validated = validateProfileSlug(slug);
   if (platform === "win32") {
-    throw new Error("本机 Windows 暂不支持独立账号 Profile");
+    return prepareWindowsProfileHome(validated, { env });
   }
   const script = [
     "set -eu",
@@ -103,18 +187,30 @@ async function ready(url) {
 export class LocalCodexRuntime {
   constructor(
     stateDir,
-    {
-      defaultCwd = process.cwd(),
-      executable = resolveCodexExecutable(),
-      localAntigravityAvailable = null,
-    } = {},
+    options = {},
   ) {
+    const {
+      defaultCwd = process.cwd(),
+      localAntigravityAvailable = null,
+    } = options;
     this.directory = path.join(stateDir, "local-codex");
-    this.executable = executable;
+    this.explicitExecutable = Object.prototype.hasOwnProperty.call(
+      options,
+      "executable",
+    );
+    this.executable = this.explicitExecutable
+      ? options.executable
+      : resolveCodexExecutable();
     this.defaultCwd = defaultCwd;
     this.localAntigravityAvailable = localAntigravityAvailable;
     this.startingByKey = new Map();
     this.systemMetrics = new LocalSystemMetrics();
+  }
+  resolveExecutable() {
+    if (this.explicitExecutable) return this.executable;
+    if (this.executable && existsSync(this.executable)) return this.executable;
+    this.executable = resolveCodexExecutable();
+    return this.executable;
   }
   async refreshMetrics(options) {
     try {
@@ -124,29 +220,49 @@ export class LocalCodexRuntime {
     }
   }
   host() {
-    const nativeCliSupported = process.platform !== "win32";
+    const codexExe = this.resolveExecutable();
     const localAntigravity = Boolean(
       typeof this.localAntigravityAvailable === "function"
         ? this.localAntigravityAvailable()
         : this.localAntigravityAvailable,
     );
+    const claudeRuntime = resolveClaudeRuntime();
+    const geminiRuntime = resolveGeminiCliRuntime(process.env, process.platform, {
+      localAntigravity: () => localAntigravity,
+    });
+    const codexAvailable = Boolean(codexExe);
+    const claudeAvailable =
+      process.platform !== "win32" ? true : Boolean(claudeRuntime.available);
+    const antigravityAvailable =
+      process.platform !== "win32"
+        ? true
+        : Boolean(geminiRuntime.available || localAntigravity);
+    const anyLocalCliAvailable = this.explicitExecutable
+      ? codexAvailable
+      : codexAvailable || Boolean(claudeRuntime.available) || Boolean(geminiRuntime.available);
+
     return {
       alias: LOCAL_HOST,
       label: "本机",
       kind: "local",
       defaultCwd: this.defaultCwd,
-      reachable: !!this.executable,
-      nativeCliSupported,
+      reachable: anyLocalCliAvailable,
+      nativeCliSupported: true,
       localProviders: {
-        codex: !!this.executable,
-        claude: nativeCliSupported,
-        antigravity: nativeCliSupported || localAntigravity,
+        codex: codexAvailable,
+        claude: claudeAvailable,
+        antigravity: antigravityAvailable,
+      },
+      localCliFlavors: {
+        codex: codexAvailable ? "codex" : null,
+        claude: claudeRuntime.available ? claudeRuntime.kind : null,
+        antigravity: geminiRuntime.flavor,
       },
       hostname: os.hostname(),
       latencyMs: 0,
-      error: this.executable
+      error: anyLocalCliAvailable
         ? null
-        : "未找到本机 Codex，请安装 CLI 或设置 SCOPE_LOCAL_CODEX 为可执行文件路径",
+        : "未找到本机 Codex / Claude / Gemini CLI，请安装 CLI 或设置 SCOPE_LOCAL_CODEX / SCOPE_LOCAL_CLAUDE / SCOPE_LOCAL_GEMINI",
       processes: [],
       panes: [],
       sessions: [],
@@ -158,7 +274,12 @@ export class LocalCodexRuntime {
     };
   }
   probe({ profile = "", codexHome = "", forceFileAuth = false } = {}) {
-    if (!this.executable) throw new Error(this.host().error);
+    const exe = this.resolveExecutable();
+    if (!exe) {
+      throw new Error(
+        "未找到本机 Codex，请安装 CLI 或设置 SCOPE_LOCAL_CODEX 为可执行文件路径",
+      );
+    }
     const validatedProfile = profile ? validateProfileSlug(profile) : "";
     const resolvedHome =
       codexHome ||
@@ -179,11 +300,12 @@ export class LocalCodexRuntime {
       "--listen",
       "stdio://",
     ];
-    return spawn(this.executable, args, {
+    const baseEnv = { ...process.env, ...readLocalAgentApiEnv() };
+    return spawn(exe, args, {
       cwd: this.defaultCwd,
       env: resolvedHome
-        ? { ...process.env, CODEX_HOME: resolvedHome }
-        : process.env,
+        ? { ...baseEnv, CODEX_HOME: resolvedHome }
+        : baseEnv,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -219,19 +341,51 @@ export class LocalCodexRuntime {
     }
     return Array.from(pids);
   }
+  async retireProfile(slug = "") {
+    const validated = slug ? validateProfileSlug(slug) : "";
+    const runtimeDir = validated
+      ? path.join(this.directory, "profiles", validated)
+      : this.directory;
+    const metadataFile = path.join(runtimeDir, "runtime.json");
+    try {
+      const saved = JSON.parse(await readFile(metadataFile, "utf8"));
+      const pid = Number(saved?.pid) || 0;
+      if (pid > 0 && alive(pid)) {
+        try {
+          process.kill(pid);
+        } catch {
+          /* ignore */
+        }
+      }
+      await unlink(metadataFile).catch(() => {});
+    } catch {
+      /* no running profile metadata */
+    }
+  }
   async endpoint({ profile = "" } = {}) {
-    if (!this.executable) throw new Error(this.host().error);
+    const exe = this.resolveExecutable();
+    if (!exe) {
+      throw new Error(
+        "未找到本机 Codex，请安装 CLI 或设置 SCOPE_LOCAL_CODEX 为可执行文件路径",
+      );
+    }
     const validatedProfile = profile ? validateProfileSlug(profile) : "";
     const key = validatedProfile ? `profile:${validatedProfile}` : "active";
     const pending = this.startingByKey.get(key);
     if (pending) return pending;
-    const job = this.ensureEndpoint({ profile: validatedProfile }).finally(() => {
+    const job = this.ensureEndpoint({ profile: validatedProfile, executable: exe }).finally(() => {
       this.startingByKey.delete(key);
     });
     this.startingByKey.set(key, job);
     return job;
   }
-  async ensureEndpoint({ profile = "" } = {}) {
+  async ensureEndpoint({ profile = "", executable = null } = {}) {
+    const exe = executable || this.resolveExecutable();
+    if (!exe) {
+      throw new Error(
+        "未找到本机 Codex，请安装 CLI 或设置 SCOPE_LOCAL_CODEX 为可执行文件路径",
+      );
+    }
     const validatedProfile = profile ? validateProfileSlug(profile) : "";
     const runtimeDir = validatedProfile
       ? path.join(this.directory, "profiles", validatedProfile)
@@ -289,13 +443,14 @@ export class LocalCodexRuntime {
         "--ws-token-sha256",
         createHash("sha256").update(token).digest("hex"),
       ];
+      const baseEnv = { ...process.env, ...readLocalAgentApiEnv() };
       let child;
       try {
-        child = spawn(this.executable, args, {
+        child = spawn(exe, args, {
           cwd: this.defaultCwd,
           env: preparedCodexHome
-            ? { ...process.env, CODEX_HOME: preparedCodexHome }
-            : process.env,
+            ? { ...baseEnv, CODEX_HOME: preparedCodexHome }
+            : baseEnv,
           windowsHide: true,
           detached: true,
           stdio: ["ignore", log, log],
@@ -316,7 +471,7 @@ export class LocalCodexRuntime {
         pid: child.pid,
         url,
         token,
-        executable: this.executable,
+        executable: exe,
         ...(validatedProfile
           ? { profile: validatedProfile, codexHome: preparedCodexHome }
           : {}),

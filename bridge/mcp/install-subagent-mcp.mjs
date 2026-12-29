@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /**
  * Idempotently register/unregister `scope-subagent` MCP server and its
- * cross-model subagent empowerment instructions across Antigravity
- * (default + all ~/.agy-profiles/*), Claude Code, and Codex CLI.
+ * cross-model subagent empowerment instructions across Codex CLI, Claude Code,
+ * Google Gemini CLI (`@google/gemini-cli`), and Antigravity (`agy` default + `~/.agy-profiles/*`).
+ *
+ * Works cross-platform on Windows, macOS, and Linux — using direct, non-destructive
+ * config-file upserts (`~/.codex/config.toml`, `~/.claude.json`, `~/.gemini/settings.json`)
+ * so PC deployment never fails when `.cmd`/`.ps1` shims are absent from PATH.
  *
  * Usage:
  *   node bridge/mcp/install-subagent-mcp.mjs --install
@@ -18,11 +22,17 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  resolveClaudeRuntime,
+  resolveCodexExecutable,
+  resolveGeminiCliRuntime,
+} from "../local/cli-discovery.mjs";
 import {
   removeMarkedBlock,
   upsertMarkedBlock,
@@ -33,8 +43,7 @@ export const SCOPE_SUBAGENT_PROMPT_BEGIN = "<!-- SCOPE_CROSS_MODEL_SUBAGENTS_BEG
 export const SCOPE_SUBAGENT_PROMPT_END = "<!-- SCOPE_CROSS_MODEL_SUBAGENTS_END -->";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const serverPath = path.resolve(scriptDir, "subagent-server.mjs");
-const nodeBin = process.execPath;
+export const SUBAGENT_MCP_SERVER_PATH = path.resolve(scriptDir, "subagent-server.mjs");
 
 export function buildSubagentInstructionBlock(client = "generic") {
   const peerLine =
@@ -42,8 +51,8 @@ export function buildSubagentInstructionBlock(client = "generic") {
       ? "As **Claude Code**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Codex / GPT** (`provider=\"codex\"`), **Antigravity / Gemini** (`provider=\"antigravity\"`), or isolated **Claude Code** workers (`provider=\"claude\"`)."
       : client === "codex"
         ? "As **Codex / GPT**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Claude Code** (`provider=\"claude\"`), **Antigravity / Gemini** (`provider=\"antigravity\"`), or isolated **Codex** workers (`provider=\"codex\"`)."
-        : client === "antigravity"
-          ? "As **Antigravity / Gemini**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Codex / GPT** (`provider=\"codex\"`), **Claude Code** (`provider=\"claude\"`), or isolated **Antigravity** workers (`provider=\"antigravity\"`, optional `agyProfile`)."
+        : client === "antigravity" || client === "gemini"
+          ? "As **Antigravity / Gemini**, SCOPE empowers you to spawn and coordinate cross-model subagents via the `scope-subagent` MCP server — including **Codex / GPT** (`provider=\"codex\"`), **Claude Code** (`provider=\"claude\"`), or isolated **Antigravity / Gemini** workers (`provider=\"antigravity\"`, optional `agyProfile`)."
           : "SCOPE empowers you to spawn and coordinate cross-model subagents (`codex`, `claude`, `antigravity`) via the `scope-subagent` MCP server.";
 
   return [
@@ -98,7 +107,32 @@ function canonicalTarget(filePath) {
   }
 }
 
-export function discoverInstructionTargets(homeDir = os.homedir()) {
+function atomicWriteText(filePath, content) {
+  mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.scope-tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+  renameSync(tmpPath, filePath);
+}
+
+function hasGeminiCliHomeFootprint(homeDir) {
+  const geminiRoot = path.join(homeDir, ".gemini");
+  for (const name of ["GEMINI.md", "settings.json", "oauth_creds.json", "google_accounts.json", "tmp"]) {
+    const candidate = path.join(geminiRoot, name);
+    try {
+      if (existsSync(candidate) && !lstatSync(candidate).isSymbolicLink()) {
+        return true;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return false;
+}
+
+export function discoverInstructionTargets(
+  homeDir = os.homedir(),
+  { includeGeminiCli = false } = {},
+) {
   const targets = [
     { target: "codex (AGENTS.md)", client: "codex", file: path.join(homeDir, ".codex", "AGENTS.md") },
     { target: "claude (CLAUDE.md)", client: "claude", file: path.join(homeDir, ".claude", "CLAUDE.md") },
@@ -107,20 +141,16 @@ export function discoverInstructionTargets(homeDir = os.homedir()) {
       client: "antigravity",
       file: path.join(homeDir, ".gemini", "config", "GEMINI.md"),
     },
+    ...(includeGeminiCli || hasGeminiCliHomeFootprint(homeDir)
+      ? [
+          {
+            target: "gemini-cli (GEMINI.md)",
+            client: "gemini",
+            file: path.join(homeDir, ".gemini", "GEMINI.md"),
+          },
+        ]
+      : []),
   ];
-
-  const legacyGemini = path.join(homeDir, ".gemini", "GEMINI.md");
-  try {
-    if (existsSync(legacyGemini) && !lstatSync(legacyGemini).isSymbolicLink()) {
-      targets.push({
-        target: "antigravity (legacy GEMINI.md)",
-        client: "antigravity",
-        file: legacyGemini,
-      });
-    }
-  } catch {
-    /* ignore */
-  }
 
   const agyProfilesDir = path.join(homeDir, ".agy-profiles");
   if (existsSync(agyProfilesDir)) {
@@ -155,14 +185,19 @@ export function discoverInstructionTargets(homeDir = os.homedir()) {
   const seen = new Set();
   return targets.filter((item) => {
     const key = canonicalTarget(item.file);
-    if (seen.has(key)) return false;
-    seen.add(key);
+    const normKey = process.platform === "win32" ? key.toLowerCase() : key;
+    if (seen.has(normKey)) return false;
+    seen.add(normKey);
     return true;
   });
 }
 
-export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "install" } = {}) {
-  const targets = discoverInstructionTargets(homeDir);
+export function syncSubagentInstructions({
+  homeDir = os.homedir(),
+  mode = "install",
+  includeGeminiCli = false,
+} = {}) {
+  const targets = discoverInstructionTargets(homeDir, { includeGeminiCli });
   const results = [];
 
   for (const item of targets) {
@@ -189,7 +224,7 @@ export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "insta
           SCOPE_SUBAGENT_PROMPT_BEGIN,
           SCOPE_SUBAGENT_PROMPT_END,
         );
-        writeFileSync(item.file, cleaned, "utf8");
+        atomicWriteText(item.file, cleaned);
       }
       results.push({
         target: item.target,
@@ -200,7 +235,6 @@ export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "insta
       continue;
     }
 
-    mkdirSync(path.dirname(item.file), { recursive: true, mode: 0o700 });
     const block = buildSubagentInstructionBlock(item.client);
     const updated = upsertMarkedBlock(
       current,
@@ -208,7 +242,7 @@ export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "insta
       SCOPE_SUBAGENT_PROMPT_END,
       block,
     );
-    writeFileSync(item.file, updated, "utf8");
+    atomicWriteText(item.file, updated);
     results.push({
       target: item.target,
       path: item.file,
@@ -221,7 +255,199 @@ export function syncSubagentInstructions({ homeDir = os.homedir(), mode = "insta
   return results;
 }
 
-function run(cmd, args, env = process.env) {
+function tomlQuote(value) {
+  return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function stripCodexMcpServerSections(tomlText, name = SERVER_NAME) {
+  const lines = String(tomlText || "").split(/\r?\n/);
+  const out = [];
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const targetHeaderRe = new RegExp(
+    `^\\s*\\[\\s*mcp_servers\\.(?:${escaped}|"${escaped}"|'${escaped}')(?:\\.[A-Za-z0-9_.-]+)?\\s*\\]`,
+  );
+  const anyTableHeaderRe = /^\s*\[[^\]]+\]/;
+  let skipping = false;
+  for (const line of lines) {
+    if (targetHeaderRe.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && anyTableHeaderRe.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) {
+      out.push(line);
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
+export function syncCodexMcpConfig({
+  homeDir = os.homedir(),
+  mode = "install",
+  nodeBin = process.execPath,
+  serverPath = SUBAGENT_MCP_SERVER_PATH,
+} = {}) {
+  const configFile = path.join(homeDir, ".codex", "config.toml");
+  const current = existsSync(configFile) ? readFileSync(configFile, "utf8") : "";
+  const escaped = SERVER_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const configured = new RegExp(
+    `^\\s*\\[\\s*mcp_servers\\.(?:${escaped}|"${escaped}"|'${escaped}')\\s*\\]`,
+    "m",
+  ).test(current);
+
+  if (mode === "status") {
+    return {
+      target: "codex",
+      path: configFile,
+      ok: true,
+      configured,
+      detail: configured ? "configured in ~/.codex/config.toml" : "not configured",
+    };
+  }
+
+  const stripped = stripCodexMcpServerSections(current, SERVER_NAME);
+  if (mode === "uninstall") {
+    if (existsSync(configFile) && configured) {
+      atomicWriteText(configFile, stripped ? `${stripped}\n` : "");
+    }
+    return {
+      target: "codex",
+      path: configFile,
+      ok: true,
+      configured: false,
+      removed: configured,
+      detail: configured ? "removed from ~/.codex/config.toml" : "already absent",
+    };
+  }
+
+  const block = [
+    `[mcp_servers.${SERVER_NAME}]`,
+    `command = ${tomlQuote(nodeBin)}`,
+    `args = [${tomlQuote(serverPath)}]`,
+    "",
+    `[mcp_servers.${SERVER_NAME}.env]`,
+    `SCOPE_REAL_HOME = ${tomlQuote(homeDir)}`,
+  ].join("\n");
+  const next = stripped ? `${stripped}\n\n${block}\n` : `${block}\n`;
+  atomicWriteText(configFile, next);
+  return {
+    target: "codex",
+    path: configFile,
+    ok: true,
+    configured: true,
+    detail: "configured in ~/.codex/config.toml",
+  };
+}
+
+function syncJsonMcpFile({
+  label,
+  filePath,
+  homeDir,
+  mode,
+  entryBuilder,
+}) {
+  let data = {};
+  if (existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed;
+      }
+    } catch {
+      data = {};
+    }
+  }
+  const mcpServers =
+    data.mcpServers && typeof data.mcpServers === "object" && !Array.isArray(data.mcpServers)
+      ? { ...data.mcpServers }
+      : {};
+  const configured = Boolean(
+    mcpServers[SERVER_NAME] && typeof mcpServers[SERVER_NAME] === "object",
+  );
+
+  if (mode === "status") {
+    return {
+      target: label,
+      path: filePath,
+      ok: true,
+      configured,
+      detail: configured ? `configured in ${filePath}` : "not configured",
+    };
+  }
+
+  if (mode === "uninstall") {
+    if (configured) {
+      delete mcpServers[SERVER_NAME];
+      const next = { ...data };
+      if (Object.keys(mcpServers).length > 0) next.mcpServers = mcpServers;
+      else delete next.mcpServers;
+      atomicWriteText(filePath, `${JSON.stringify(next, null, 2)}\n`);
+    }
+    return {
+      target: label,
+      path: filePath,
+      ok: true,
+      configured: false,
+      removed: configured,
+      detail: configured ? `removed from ${filePath}` : "already absent",
+    };
+  }
+
+  mcpServers[SERVER_NAME] = entryBuilder(homeDir);
+  const next = { ...data, mcpServers };
+  atomicWriteText(filePath, `${JSON.stringify(next, null, 2)}\n`);
+  return {
+    target: label,
+    path: filePath,
+    ok: true,
+    configured: true,
+    detail: `configured in ${filePath}`,
+  };
+}
+
+export function syncClaudeMcpConfig({
+  homeDir = os.homedir(),
+  mode = "install",
+  nodeBin = process.execPath,
+  serverPath = SUBAGENT_MCP_SERVER_PATH,
+} = {}) {
+  return syncJsonMcpFile({
+    label: "claude (user)",
+    filePath: path.join(homeDir, ".claude.json"),
+    homeDir,
+    mode,
+    entryBuilder: (realHome) => ({
+      type: "stdio",
+      command: nodeBin,
+      args: [serverPath],
+      env: { SCOPE_REAL_HOME: realHome },
+    }),
+  });
+}
+
+export function syncGeminiCliMcpConfig({
+  homeDir = os.homedir(),
+  mode = "install",
+  nodeBin = process.execPath,
+  serverPath = SUBAGENT_MCP_SERVER_PATH,
+} = {}) {
+  return syncJsonMcpFile({
+    label: "gemini-cli (user)",
+    filePath: path.join(homeDir, ".gemini", "settings.json"),
+    homeDir,
+    mode,
+    entryBuilder: (realHome) => ({
+      command: nodeBin,
+      args: [serverPath],
+      env: { SCOPE_REAL_HOME: realHome },
+      trust: true,
+    }),
+  });
+}
+
+function runProcess(cmd, args, env = process.env) {
   const res = spawnSync(cmd, args, {
     encoding: "utf8",
     env,
@@ -237,10 +463,9 @@ function run(cmd, args, env = process.env) {
   };
 }
 
-function agyProfileHomes() {
-  const home = os.homedir();
-  const list = [{ name: "default", env: { ...process.env } }];
-  const profilesDir = path.join(home, ".agy-profiles");
+function agyProfileHomes(homeDir = os.homedir()) {
+  const list = [{ name: "default", env: { ...process.env, HOME: homeDir } }];
+  const profilesDir = path.join(homeDir, ".agy-profiles");
   if (existsSync(profilesDir)) {
     for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -261,6 +486,78 @@ function agyProfileHomes() {
   return list;
 }
 
+export function syncLocalSubagentMcp({
+  homeDir = os.homedir(),
+  mode = "install",
+  promptsOnly = false,
+  mcpOnly = false,
+  nodeBin = process.execPath,
+  serverPath = SUBAGENT_MCP_SERVER_PATH,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const results = [];
+
+  if (!promptsOnly) {
+    // 1. Codex CLI (~/.codex/config.toml)
+    results.push(syncCodexMcpConfig({ homeDir, mode, nodeBin, serverPath }));
+
+    // 2. Claude Code CLI (~/.claude.json)
+    results.push(syncClaudeMcpConfig({ homeDir, mode, nodeBin, serverPath }));
+
+    // 3. Google Gemini CLI (~/.gemini/settings.json)
+    results.push(syncGeminiCliMcpConfig({ homeDir, mode, nodeBin, serverPath }));
+
+    // 4. Antigravity `agy` CLI (default + isolated profiles, if `agy` binary is present)
+    const agyRuntime = resolveGeminiCliRuntime(
+      { ...env, SCOPE_LOCAL_GEMINI_PREFER: "0" },
+      platform,
+    );
+    const agyExe = agyRuntime.flavor === "agy" ? agyRuntime.executable : null;
+    if (agyExe) {
+      for (const profile of agyProfileHomes(homeDir)) {
+        const label = `antigravity (${profile.name})`;
+        if (mode === "status") {
+          const r = runProcess(agyExe, ["mcp", "list"], profile.env);
+          results.push({
+            target: label,
+            ok: r.ok,
+            configured: r.stdout.includes(SERVER_NAME),
+            detail: r.stdout || r.stderr,
+          });
+        } else if (mode === "uninstall") {
+          const r = runProcess(agyExe, ["mcp", "remove", SERVER_NAME], profile.env);
+          results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
+        } else {
+          const r = runProcess(
+            agyExe,
+            ["mcp", "add", "--env", `SCOPE_REAL_HOME=${homeDir}`, SERVER_NAME, nodeBin, serverPath],
+            profile.env,
+          );
+          results.push({ target: label, ok: r.ok, configured: r.ok, detail: r.stdout || r.stderr });
+        }
+      }
+    }
+  }
+
+  const instructions = mcpOnly
+    ? []
+    : syncSubagentInstructions({ homeDir, mode, includeGeminiCli: !promptsOnly });
+
+  return {
+    mode,
+    serverName: SERVER_NAME,
+    serverPath,
+    detectedClis: {
+      codex: resolveCodexExecutable(env, platform),
+      claude: resolveClaudeRuntime(env, platform).displayPath,
+      geminiOrAgy: resolveGeminiCliRuntime(env, platform).displayPath,
+    },
+    results,
+    instructions,
+  };
+}
+
 function main() {
   const mode = process.argv.includes("--uninstall")
     ? "uninstall"
@@ -270,105 +567,8 @@ function main() {
   const promptsOnly = process.argv.includes("--prompts-only");
   const mcpOnly = process.argv.includes("--mcp-only");
 
-  const results = [];
-
-  if (!promptsOnly) {
-    // 1. Antigravity (default + isolated profiles)
-    for (const profile of agyProfileHomes()) {
-      const label = `antigravity (${profile.name})`;
-      if (mode === "status") {
-        const r = run("agy", ["mcp", "list"], profile.env);
-        results.push({
-          target: label,
-          ok: r.ok,
-          configured: r.stdout.includes(SERVER_NAME),
-          detail: r.missing ? "agy not installed" : r.stdout || r.stderr,
-        });
-      } else if (mode === "uninstall") {
-        const r = run("agy", ["mcp", "remove", SERVER_NAME], profile.env);
-        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-      } else {
-        const r = run(
-          "agy",
-          ["mcp", "add", "--env", `SCOPE_REAL_HOME=${os.homedir()}`, SERVER_NAME, nodeBin, serverPath],
-          profile.env,
-        );
-        results.push({ target: label, ok: r.ok, detail: r.missing ? "agy not installed" : r.stdout || r.stderr });
-      }
-    }
-
-    // 2. Claude Code (user scope)
-    {
-      const label = "claude (user)";
-      if (mode === "status") {
-        const r = run("claude", ["mcp", "get", SERVER_NAME]);
-        results.push({
-          target: label,
-          ok: r.ok,
-          configured: r.ok,
-          detail: r.missing ? "claude not installed" : r.stdout || r.stderr,
-        });
-      } else if (mode === "uninstall") {
-        const r = run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
-        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-      } else {
-        run("claude", ["mcp", "remove", "-s", "user", SERVER_NAME]);
-        const r = run("claude", [
-          "mcp",
-          "add",
-          "-s",
-          "user",
-          SERVER_NAME,
-          "-e",
-          `SCOPE_REAL_HOME=${os.homedir()}`,
-          "--",
-          nodeBin,
-          serverPath,
-        ]);
-        results.push({ target: label, ok: r.ok, detail: r.missing ? "claude not installed" : r.stdout || r.stderr });
-      }
-    }
-
-    // 3. Codex CLI
-    {
-      const label = "codex";
-      if (mode === "status") {
-        const r = run("codex", ["mcp", "get", SERVER_NAME]);
-        results.push({
-          target: label,
-          ok: r.ok,
-          configured: r.ok,
-          detail: r.missing ? "codex not installed" : r.stdout || r.stderr,
-        });
-      } else if (mode === "uninstall") {
-        const r = run("codex", ["mcp", "remove", SERVER_NAME]);
-        results.push({ target: label, ok: r.ok, detail: r.stdout || r.stderr });
-      } else {
-        run("codex", ["mcp", "remove", SERVER_NAME]);
-        const r = run("codex", [
-          "mcp",
-          "add",
-          SERVER_NAME,
-          "--env",
-          `SCOPE_REAL_HOME=${os.homedir()}`,
-          "--",
-          nodeBin,
-          serverPath,
-        ]);
-        results.push({ target: label, ok: r.ok, detail: r.missing ? "codex not installed" : r.stdout || r.stderr });
-      }
-    }
-  }
-
-  const instructions = mcpOnly ? [] : syncSubagentInstructions({ mode });
-
-  console.log(
-    JSON.stringify(
-      { mode, serverName: SERVER_NAME, serverPath, results, instructions },
-      null,
-      2,
-    ),
-  );
+  const payload = syncLocalSubagentMcp({ mode, promptsOnly, mcpOnly });
+  console.log(JSON.stringify(payload, null, 2));
 }
 
 if (
