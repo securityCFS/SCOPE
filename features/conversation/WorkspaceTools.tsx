@@ -2,7 +2,6 @@
 import { useEffect, useRef } from "react";
 import {
   Check,
-  CirclePause,
   Copy,
   Cpu,
   FolderOpen,
@@ -10,7 +9,6 @@ import {
   LoaderCircle,
   MessageSquareText,
   Minimize2,
-  Pin,
   SquareTerminal,
   Terminal,
   X,
@@ -206,7 +204,7 @@ export function WorkspaceTools({
                     ? tr(`当前通道：tmux (${agent.pane.session})`, `Channel: tmux (${agent.pane.session})`)
                     : workspace.selectedAgentIsExternalTerminal
                       ? tr(`当前通道：外部终端 (${agent.tty || "只读监控"})`, `Channel: External terminal (${agent.tty || "read-only"})`)
-                      : tr("当前为历史会话（未接管）", "Historical session (detached)")}
+                      : tr("当前状态：后台休眠（发送消息自动唤醒）", "Status: Dormant in background (wakes automatically on message)")}
               </p>
               <div className="session-drawer-actions">
                 {agent.rollout && !peerHost && (session || agent.pane) && (
@@ -222,24 +220,6 @@ export function WorkspaceTools({
                       <Minimize2 size={13} />
                     )}
                     {tr("压缩上下文", "Compact context")}
-                  </button>
-                )}
-                {agent.rollout && !peerHost && !session && (agent.historical || agent.appServerManaged) && (
-                  <button
-                    type="button"
-                    className="inline-action"
-                    disabled={
-                      (agent.historical && !workspace.selectedRecoveryCwd) ||
-                      busy === `app-server:${key}`
-                    }
-                    onClick={() => void workspace.connectAppServer(agent)}
-                  >
-                    {busy === `app-server:${key}` ? (
-                      <LoaderCircle size={13} className="is-spinning" />
-                    ) : (
-                      <MessageSquareText size={13} />
-                    )}
-                    {tr("接入 App Server", "Connect App Server")}
                   </button>
                 )}
                 {agent.rollout && !peerHost && !agent.pane && agent.host !== LOCAL_HOST && (agent.historical || agent.appServerManaged) && (
@@ -259,52 +239,6 @@ export function WorkspaceTools({
                       <SquareTerminal size={13} />
                     )}
                     {tr("切到 tmux", "Move to tmux")}
-                  </button>
-                )}
-                {agent.rollout && !peerHost && !agent.historical && (() => {
-                  const reserved = Boolean(workspace.snapshot.management.sessions[key]?.reserved);
-                  return (
-                    <button
-                      type="button"
-                      className={`inline-action ${reserved ? "is-reserved" : ""}`}
-                      disabled={busy === `reserve:${key}`}
-                      aria-pressed={reserved}
-                      onClick={() => void workspace.toggleSessionReserved(agent)}
-                      title={tr(
-                        "设为保留后不会因超出设备常驻池被自动断开",
-                        "Prevent automatic eviction when the host resident pool overflows",
-                      )}
-                    >
-                      {busy === `reserve:${key}` ? (
-                        <LoaderCircle size={13} className="is-spinning" />
-                      ) : (
-                        <Pin size={13} />
-                      )}
-                      {reserved
-                        ? tr("常驻保留中（点击取消）", "Reserved (click to unpin)")
-                        : tr("设为常驻保留", "Keep resident")}
-                    </button>
-                  );
-                })()}
-                {agent.appServerManaged && (
-                  <button
-                    type="button"
-                    className="inline-action"
-                    disabled={
-                      session?.status === "offline" ||
-                      busy === `close:${key}`
-                    }
-                    onClick={() => {
-                      onClose();
-                      void workspace.closeSession(agent);
-                    }}
-                  >
-                    {busy === `close:${key}` ? (
-                      <LoaderCircle size={13} className="is-spinning" />
-                    ) : (
-                      <CirclePause size={13} />
-                    )}
-                    {tr("断开托管", "Detach session")}
                   </button>
                 )}
               </div>

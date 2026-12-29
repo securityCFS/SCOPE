@@ -51,8 +51,7 @@ test("account restart only reconnects Bridge-owned app-server sessions", async (
   assert.match(bridge, /auth-restart-jobs\.json/);
   assert.match(bridge, /loadAuthRestartJobs\(\)/);
   assert.match(bridge, /restartJob: latestAuthRestartJob/);
-  assert.match(page, /恢复到 App Server/);
-  assert.match(page, /恢复到 tmux/);
+  assert.doesNotMatch(page, /恢复到 App Server/);
   assert.match(page, /setAuthRestartJob\(result\.restartJob \|\| null\)/);
 });
 
@@ -152,6 +151,6 @@ test("history recovery never mistakes a cached record for a live process", async
   assert.doesNotMatch(page, /activeCwds\.has\(cwd\)/);
   assert.match(
     page,
-    /selectedAgent\.historical &&\s*!selectedRecoveryCwd\.trim\(\)/,
+    /needsTemporaryCwdOverride && !selectedRecoveryCwd\.trim\(\)/,
   );
 });

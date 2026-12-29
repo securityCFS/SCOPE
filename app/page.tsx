@@ -18,6 +18,7 @@ import type { HandoffTargetResult } from "@/features/conversation/TaskHandoffMod
 import type { ResearchAssistantCandidate } from "@/features/workspace/types";
 import { SessionConversation } from "@/features/conversation/SessionConversation";
 import { WorkspaceTools } from "@/features/conversation/WorkspaceTools";
+import { managementKey } from "@/features/workspace/shared";
 import { SubmissionDialog } from "@/features/workspace/SubmissionDialog";
 import { WorkspaceTopbar } from "@/features/workspace/WorkspaceTopbar";
 import { useWorkspaceController } from "@/features/workspace/use-workspace-controller";
@@ -344,7 +345,11 @@ function HomeShell() {
           />
         ) : (
           <SessionConversation
-            key={workspace.selectedAgentId || "empty"}
+            key={
+              workspace.selectedAgent
+                ? managementKey(workspace.selectedAgent)
+                : workspace.selectedAgentId || "empty"
+            }
             workspace={navigationWorkspace}
             onTools={openTools}
             localCliSupported={localCliSupported}

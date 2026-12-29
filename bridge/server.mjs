@@ -1,6 +1,7 @@
 import { loadDeploymentProfile } from "./deployment-profile.mjs";
 import { nativeSessionState } from "./providers/native-session-state.mjs";
 import { idleSessionTimeout, startIdleSessionReaper } from "./idle-sessions.mjs";
+import { createAppServerWakeController } from "./app-server-wake.mjs";
 import { submissionSettingsRoutes } from "./submissions/settings.mjs";
 import { PluginRegistry } from "./plugins/registry.mjs";
 import { loadExternalPlugins } from "./plugins/external.mjs";
@@ -2929,7 +2930,55 @@ appServerManager.on("session-release", ({ host, sessionId, reason, record }) => 
     const key = sessionKey(host, sessionId);
     managementState.sessions[key] = { ...managementState.sessions[key],
       closedSession: persistedAppServerSession(record) };
-    persistManagementState().catch((error) => console.error(`恢复记录保存失败：${error.message}`));
+    const closed = managementState.sessions[key].closedSession;
+    const hostEntry = snapshot.hosts.find((candidate) => candidate.alias === host);
+    if (hostEntry && !historicalSessions.has(key)) {
+      const storedRollout = hostEntry.sessions?.find((item) => item.id === sessionId);
+      const rolloutPath = closed?.path || storedRollout?.path || null;
+      if (rolloutPath) {
+        const policy = runtimePolicy(closed?.yolo !== false);
+        const rollout = storedRollout
+          ? {
+              ...storedRollout,
+              path: rolloutPath,
+              cwd: closed?.cwd || storedRollout.cwd || "",
+              model: closed?.model || storedRollout.model || "",
+              reasoningEffort:
+                closed?.effort || storedRollout.reasoningEffort || "",
+              approvalPolicy: policy.approvalPolicy,
+              sandboxPolicy: policy.sandbox,
+            }
+          : {
+              id: sessionId,
+              rootSessionId: sessionId,
+              cwd: closed?.cwd || "",
+              path: rolloutPath,
+              model: closed?.model || "",
+              reasoningEffort: closed?.effort || "",
+              approvalPolicy: policy.approvalPolicy,
+              sandboxPolicy: policy.sandbox,
+              mtimeMs:
+                Date.parse(record.lastEventAt || record.connectedAt || "") ||
+                Date.now(),
+              startedAt: record.connectedAt || new Date().toISOString(),
+              lastEventAt: record.lastEventAt || new Date().toISOString(),
+              firstUser: "",
+              lastUser: "",
+              lastAssistant: "",
+              lastAction: "",
+              lastError: "",
+              userMessages: [],
+              assistantMessages: [],
+            };
+        historicalSessions.set(
+          key,
+          enrichAgentRelations(hostEntry, historicalAgent(hostEntry, rollout)),
+        );
+      }
+    }
+    persistManagementState()
+      .then(notifyClients)
+      .catch((error) => console.error(`恢复记录保存失败：${error.message}`));
   }
   persistedAppServerSessions.delete(sessionKey(host, sessionId));
   persistAppServerSessions().catch((error) =>
@@ -3342,19 +3391,50 @@ cliConversationsRef = cliConversations;
 const handleSessionCommands = sessionCommandRoutes({manager:appServerManager,jsonResponse});
 const handleMaintenance = maintenanceRoutes(maintenance);
 const handleModels = modelRoutes(() => ({appServerManager, auditLifecycle, checkedProfileSlug, findAgent, hostRuntimeConfig, jsonResponse, listAuthProfiles, localProfilesSupported: LOCAL_NATIVE_CLI_SUPPORTED, persistAppServerSessions, readInstalledModels, readJsonBody, selectTmuxModel, sessionProfileAssignment, sessionProfiles, sessionYolo, snapshot}));
+const appServerWake = createAppServerWakeController(() => ({
+  TAKEOVER_TIMEOUT_MS,
+  appServerManager,
+  appServerRestoreFailures,
+  cleanSshError,
+  codexExecutable,
+  detectRemoteSessionWriter,
+  findLiveAgent,
+  getManagementState: () => managementState,
+  historicalSessions,
+  hostRuntimeConfig,
+  localCodex,
+  localNativeCliSupported: LOCAL_NATIVE_CLI_SUPPORTED,
+  newSessionConnectionKey,
+  notifyClients,
+  recoveryAgent,
+  resolveCatalogCodex,
+  resumeManagedAppServerSession,
+  runHostCommand,
+  runSshCommand,
+  scanAll,
+  sessionKey,
+  sessionYolo,
+  shellQuote,
+}));
 const localDialogue = localHistoryReader({ manager: appServerManager,
   findRollout: (host, id, subagentId) => {
-    const agent = findAgent(host, id) || historicalSessions.get(sessionKey(host, id));
+    const key = sessionKey(host, id);
+    const agent = findAgent(host, id) || historicalSessions.get(key);
     if (subagentId) {
       return agent?.subagents?.find((item) => item.id === subagentId) ||
         snapshot.hosts.find((item) => item.alias === host)?.sessions?.find(
           (item) => item.isSubagent && item.id === subagentId && item.parentThreadId === id,
         ) || null;
     }
-    return agent?.rollout || sessionCatalog.get(JSON.stringify([host, "codex", id]));
+    const closed = managementState.sessions[key]?.closedSession;
+    return (
+      agent?.rollout ||
+      sessionCatalog.get(JSON.stringify([host, "codex", id])) ||
+      (closed?.path ? { id, path: closed.path, cwd: closed.cwd || "" } : null)
+    );
   },
 });
-const handleDialogue = dialogueRoutes(() => ({localDialogue, DIALOGUE_PROBE, DIALOGUE_TIMEOUT_MS, RAW_CONTEXT_PROBE, cleanSshError, findAgent, getSnapshot: () => snapshot, historicalSessions, jsonResponse, readJsonBody, runSshCommand, sessionKey, shellQuote}));
+const handleDialogue = dialogueRoutes(() => ({localDialogue, DIALOGUE_PROBE, DIALOGUE_TIMEOUT_MS, RAW_CONTEXT_PROBE, cleanSshError, findAgent, getManagementState: () => managementState, getSnapshot: () => snapshot, historicalSessions, jsonResponse, readJsonBody, resolveCatalogCodex, runSshCommand, sessionKey, shellQuote}));
 const handleRuntime = runtimeRoutes(() => ({hostRuntimeConfig, jsonResponse, readJsonBody, saveHostRuntimeConfig, snapshot}));
 const accountQuotas = createAccountQuotaService({
   appServerManager,
@@ -3430,6 +3510,7 @@ const pluginHostServices = createBridgePluginServices({
   cliConversations,
   sessionCatalog,
   appServerManager,
+  ensureAppServerConnected: appServerWake.ensureConnected,
   recoverHostAppServerSessions,
   hostCodexExecutable,
   hostRuntimeConfig,
@@ -3749,9 +3830,12 @@ const handleSessionDelivery = sessionDeliveryRoutes(() => ({
   appServerManager,
   auditLifecycle,
   cancelTmuxCapacityRecovery,
+  ensureAppServerConnected: appServerWake.ensureConnected,
   findAgent,
+  findLiveAgent,
   getManagementState: () => managementState,
   getSnapshot: () => snapshot,
+  historicalSessions,
   jsonResponse,
   localCodex,
   notifyClients,
@@ -3759,6 +3843,7 @@ const handleSessionDelivery = sessionDeliveryRoutes(() => ({
   readJsonBody,
   recoverHostAppServerSessions,
   renderResourcePrompt,
+  resolveCatalogCodex,
   resolveUploadedAttachments,
   sendTmuxText,
   sessionKey,

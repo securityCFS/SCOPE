@@ -495,14 +495,6 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                               终端
                             </small>
                           )}
-                          {session.reserved && (
-                            <small
-                              className="project-session-source is-reserved"
-                              title={tr("常驻保留资源", "Reserved session")}
-                            >
-                              {tr("保留", "Pin")}
-                            </small>
-                          )}
                           {(session.activeSubagents || 0) > 0 && (
                             <small
                               className="project-session-source is-subagent"

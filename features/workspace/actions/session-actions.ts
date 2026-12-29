@@ -544,7 +544,7 @@ export async function unarchiveSession(
     }));
     setActionNotice({
       kind: "success",
-      text: "Session 日志已从归档区恢复；现在可以继续查看 Dialogue，或恢复到 App Server/tmux。",
+      text: "Session 日志已从归档区恢复；现在可以直接发送消息继续对话。",
     });
   } catch (error) {
     setActionNotice({ kind: "error", text: (error as Error).message });

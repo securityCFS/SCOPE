@@ -119,8 +119,24 @@ export type DialogueSnapshot = {
   nextBefore: number | null;
 };
 
+export type ClosedSessionRecord = {
+  host: string;
+  sessionId: string;
+  path: string | null;
+  cwd: string;
+  model: string;
+  effort: string;
+  yolo?: boolean;
+  readOnly?: boolean;
+  executable?: string;
+  resumeOnRecovery?: boolean;
+  connectionKey?: string;
+  updatedAt?: string;
+};
+
 export type SessionManagement = {
   archive?: ArchiveRecord;
+  closedSession?: ClosedSessionRecord | null;
   priority?: "P0" | "P1" | "P2" | "P3" | "paused";
   priorityUpdatedAt?: string;
   reserved?: boolean;

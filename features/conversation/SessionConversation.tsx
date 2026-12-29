@@ -3,7 +3,7 @@ import { hostLabel } from "@/lib/execution-host";
 import { openRemoteFilePreview } from "@/lib/file-preview";
 import { readJsonResponse } from "@/lib/http-json";
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, Bot, FolderOpen, Info, LoaderCircle, MessageSquare, Pin, Plus, Square } from "lucide-react";
+import { ArrowLeftRight, Bot, FolderOpen, Info, MessageSquare, Plus, Square } from "lucide-react";
 import { SubagentWorkflowDrawer } from "@/components/subagent-workflow-drawer";
 import { PortForwardsPopover } from "@/components/port-forwards-popover";
 import { PluginConversationSlots } from "@/features/plugins/PluginConversationSlots";
@@ -335,31 +335,6 @@ export function SessionConversation({
           </small>
         </div>
         <div className="conversation-header-actions">
-          {agent.rollout && !agent.historical && (() => {
-            const key = managementKey(agent);
-            const reserved = Boolean(workspace.snapshot.management.sessions[key]?.reserved);
-            const reserveBusy = workspace.busyAction === `reserve:${key}`;
-            return (
-              <button
-                type="button"
-                className={`session-reserve-trigger ${reserved ? "active" : ""}`}
-                disabled={reserveBusy}
-                aria-pressed={reserved}
-                onClick={() => void workspace.toggleSessionReserved(agent)}
-                title={tr(
-                  "设为保留后不会因超出设备常驻池而被自动释放（适合带 Timer 或长期等待的会话）",
-                  "Reserved sessions stay pinned when the host resident pool overflows",
-                )}
-              >
-                {reserveBusy ? (
-                  <LoaderCircle size={13} className="is-spinning" />
-                ) : (
-                  <Pin size={13} />
-                )}
-                <span>{reserved ? tr("常驻保留", "Reserved") : tr("设为保留", "Pin")}</span>
-              </button>
-            );
-          })()}
           {subagentPrefs.showHeaderBadge && codexDrawerItems.length > 0 && (
             <button
               type="button"
@@ -523,13 +498,13 @@ export function SessionConversation({
             ? deliveryMode === "steer"
               ? tr("Enter 立即引导 / Alt+M 切换模式 / Shift + Enter 换行", "Enter to steer now / Alt+M to toggle mode / Shift + Enter for newline")
               : tr("Enter 加入队列 / Ctrl+Enter 或 Alt+M 立即引导 / Shift + Enter 换行", "Enter to queue / Ctrl+Enter or Alt+M to steer now / Shift + Enter for newline")
-            : session
-              ? tr("Enter 发送 / Shift + Enter 换行", "Enter to send / Shift + Enter for newline")
-              : agent.pane
-                ? tr("消息发送到当前终端 / Enter 发送", "Send to active terminal / Enter to send")
-                : workspace.selectedAgentIsExternalTerminal
-                  ? tr("正在监控原终端会话 / 请在原终端输入", "Watching external terminal / Reply in original terminal")
-                  : tr("恢复会话后即可继续对话", "Resume session to continue chatting")}
+            : agent.remoteAppServer
+              ? tr("另一台 SCOPE 实例运行中 · 本轮结束后可直接发消息接管", "Running on another SCOPE · Unlocks when current turn finishes")
+              : workspace.selectedAgentIsExternalTerminal
+                ? tr("正在监控原终端会话 / 请在原终端输入或退出后在此继续", "Watching external terminal / Reply in original terminal or exit to continue here")
+                : agent.pane
+                  ? tr("消息发送到当前终端 / Enter 发送", "Send to active terminal / Enter to send")
+                  : tr("Enter 发送 / Shift + Enter 换行", "Enter to send / Shift + Enter for newline")}
         </p>
       </div>
       <SubagentWorkflowDrawer
