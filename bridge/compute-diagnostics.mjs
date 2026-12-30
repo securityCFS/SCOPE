@@ -11,13 +11,24 @@ function normPath(value) {
   return String(value || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 }
 
+const WINDOW_SECONDS = {
+  "15m": 900,
+  "1h": 3600,
+  "6h": 21600,
+  "24h": 86400,
+};
+
 /**
  * Classify a single GPU using both instant snapshot metrics, rolling window
  * averages/peaks (15m/1h/6h/24h), and live compute process PIDs so agents
- * never confuse a momentary checkpoint pause with a truly idle GPU, and
- * immediately spot VRAM-hoarding or under-batched experiments.
+ * never confuse a momentary checkpoint pause with a truly idle GPU, never
+ * lock out an empty GPU whose previous job already exited, and never falsely
+ * penalize a newly-launched high-utilization job for pre-launch idle history.
  */
-export function classifyGpuEfficiency(gpu, { gpuPids = [], hostCpu = null } = {}) {
+export function classifyGpuEfficiency(
+  gpu,
+  { gpuPids = [], hostCpu = null, activeElapsedSec = 0, windowSec = 3600 } = {},
+) {
   const vramCurrent = Number(gpu?.vramPercent ?? 0);
   const vramAvg = Number(gpu?.vramAvg ?? vramCurrent);
   const vramPeak = Number(gpu?.vramPeak ?? vramCurrent);
@@ -34,36 +45,84 @@ export function classifyGpuEfficiency(gpu, { gpuPids = [], hostCpu = null } = {}
   const totalMiB = Number(gpu?.memoryTotal ?? 0);
   const hasProcess = gpuPids.length > 0;
 
-  if (
-    (!hasProcess || usedMiB < 512) &&
+  // 1. Truly idle: either completely empty right now (0 compute PIDs, <512 MiB VRAM,
+  //    <5% current & window-average SM compute — even if an older job exited earlier
+  //    in the window), or only holding a tiny <512 MiB Xorg/display context with no spikes.
+  const emptyAfterPriorExit =
+    !hasProcess && usedMiB < 512 && vramCurrent < 5 && utilCurrent < 5 && utilAvg < 5;
+  const quietDisplayContext =
+    usedMiB < 512 &&
     vramCurrent < 5 &&
     vramAvg < 5 &&
     utilCurrent < 5 &&
     utilAvg < 5 &&
-    utilPeak < 15
-  ) {
+    utilPeak < 15;
+  if (emptyAfterPriorExit || quietDisplayContext) {
     return {
       state: "truly_idle",
       bottleneck: null,
       allocatable: true,
       headroomFactor: null,
+      effectiveUtilAvg: utilAvg,
+      effectiveVramAvg: vramAvg,
     };
   }
 
+  // 2. Freshly launched job (< 3 min): still compiling XLA/Triton/torch.compile or loading weights.
+  if (hasProcess && activeElapsedSec > 0 && activeElapsedSec < 180) {
+    return {
+      state: "warming_up",
+      bottleneck: null,
+      allocatable: false,
+      headroomFactor: null,
+      effectiveUtilAvg: Math.max(utilAvg, utilCurrent),
+      effectiveVramAvg: Math.max(vramAvg, vramCurrent),
+    };
+  }
+
+  // Duty-cycle adjustment when a live job started more recently than the rolling window span
+  // (e.g. a 7-minute job running at 95% inside a 60-minute window has raw 1h avg ~11%).
+  // Clamping by utilPeak / vramPeak guarantees a genuinely idle/stalled job is never inflated.
+  const dutyScale =
+    hasProcess && activeElapsedSec >= 180 && windowSec > activeElapsedSec
+      ? Math.min(8, windowSec / activeElapsedSec)
+      : 1;
+  const effectiveUtilAvg =
+    dutyScale > 1
+      ? round1(Math.max(utilAvg, Math.min(100, Math.min(utilPeak || 100, utilAvg * dutyScale))))
+      : utilAvg;
+  const effectiveVramAvg =
+    dutyScale > 1
+      ? round1(Math.max(vramAvg, Math.min(100, Math.min(vramPeak || 100, vramAvg * dutyScale))))
+      : vramAvg;
+  const effectiveMemUtilAvg =
+    memUtilAvg !== null && dutyScale > 1
+      ? round1(Math.min(100, memUtilAvg * dutyScale))
+      : memUtilAvg;
+
+  // 3. Momentary checkpoint / epoch / eval pause: instant SM compute is ~0%, but either an active
+  //    process/VRAM allocation is still resident OR window-average compute is substantial (>=20%).
   if (
     utilCurrent < 5 &&
-    (utilAvg >= 20 || utilPeak >= 45) &&
-    (hasProcess || vramCurrent >= 10 || vramAvg >= 15)
+    (effectiveUtilAvg >= 20 || utilPeak >= 45) &&
+    (hasProcess || vramCurrent >= 10 || usedMiB >= 1024 || utilAvg >= 20)
   ) {
     return {
       state: "transient_pause_do_not_hijack",
       bottleneck: "checkpoint_or_eval_boundary",
       allocatable: false,
       headroomFactor: null,
+      effectiveUtilAvg,
+      effectiveVramAvg,
     };
   }
 
-  if ((vramCurrent >= 10 || vramAvg >= 10 || usedMiB >= 1536) && utilAvg < 10 && utilPeak < 25) {
+  // 4. VRAM hoarding / stalled compute: >=10% VRAM (or >=2 GiB) with <10% active-duty SM compute.
+  if (
+    (vramCurrent >= 10 || effectiveVramAvg >= 10 || usedMiB >= 2048) &&
+    effectiveUtilAvg < 10 &&
+    (dutyScale > 1 ? utilCurrent < 15 : utilPeak < 25)
+  ) {
     return {
       state: "vram_hoarding_idle_compute",
       bottleneck: "stalled_or_sequential_low_compute",
@@ -72,15 +131,18 @@ export function classifyGpuEfficiency(gpu, { gpuPids = [], hostCpu = null } = {}
         totalMiB > 0 && usedMiB > 0
           ? round1(Math.max(1, (totalMiB * 0.82) / Math.max(usedMiB, 512)))
           : null,
+      effectiveUtilAvg,
+      effectiveVramAvg,
     };
   }
 
-  if (utilAvg < 35 && (memUtilAvg === null || memUtilAvg < 35)) {
+  // 5. Underutilized active compute (<35% active-duty SM & memory-bus utilization).
+  if (effectiveUtilAvg < 35 && (effectiveMemUtilAvg === null || effectiveMemUtilAvg < 35)) {
     const cpuAvg = Number(hostCpu?.avg ?? hostCpu?.current ?? 0);
     const cores = Number(hostCpu?.cores ?? 0);
     const load1 = Number(hostCpu?.load1 ?? 0);
     const cpuBound = cpuAvg >= 65 || (cores > 0 && load1 >= cores * 0.75);
-    const underBatched = !cpuBound && vramAvg < 45;
+    const underBatched = !cpuBound && effectiveVramAvg < 45;
     return {
       state: "underutilized_compute",
       bottleneck: cpuBound
@@ -93,16 +155,21 @@ export function classifyGpuEfficiency(gpu, { gpuPids = [], hostCpu = null } = {}
         totalMiB > 0 && usedMiB > 0
           ? round1(Math.max(1, (totalMiB * 0.82) / Math.max(usedMiB, 512)))
           : null,
+      effectiveUtilAvg,
+      effectiveVramAvg,
     };
   }
 
   return {
-    state: utilAvg >= 65 || (memUtilAvg !== null && memUtilAvg >= 50)
-      ? "well_saturated"
-      : "healthy_active",
+    state:
+      effectiveUtilAvg >= 65 || (effectiveMemUtilAvg !== null && effectiveMemUtilAvg >= 50)
+        ? "well_saturated"
+        : "healthy_active",
     bottleneck: null,
     allocatable: false,
     headroomFactor: null,
+    effectiveUtilAvg,
+    effectiveVramAvg,
   };
 }
 
@@ -185,22 +252,40 @@ export function diagnoseClusterCompute(
 
     const gpus = Array.isArray(statHost.gpus) ? statHost.gpus : [];
     const workloads = Array.isArray(liveHost?.workloads) ? liveHost.workloads : [];
+    const nominalWindowSec = WINDOW_SECONDS[windowKey] || 3600;
+    const series = Array.isArray(statHost.series) ? statHost.series : [];
+    const observedSpanSec =
+      series.length >= 2
+        ? Math.max(60, Math.round((Number(series[series.length - 1]?.ts ?? 0) - Number(series[0]?.ts ?? 0)) / 1000))
+        : nominalWindowSec;
+    const effectiveWindowSec = Math.min(nominalWindowSec, observedSpanSec);
 
-    // Map GPU index -> active PIDs from workloads
+    // Map GPU index -> active PIDs and max workload elapsed seconds
     const pidsByGpu = new Map();
+    const maxElapsedByGpu = new Map();
     for (const wl of workloads) {
+      const wlElapsed = Math.max(0, Number(wl?.elapsedSeconds ?? 0));
       for (const g of Array.isArray(wl?.gpus) ? wl.gpus : []) {
         if (Number.isInteger(g?.index)) {
           const list = pidsByGpu.get(g.index) || [];
           if (g.pid && !list.includes(g.pid)) list.push(g.pid);
           pidsByGpu.set(g.index, list);
+          if (wlElapsed > (maxElapsedByGpu.get(g.index) || 0)) {
+            maxElapsedByGpu.set(g.index, wlElapsed);
+          }
         }
       }
     }
 
     const classifiedGpus = gpus.map((gpu) => {
       const gpuPids = pidsByGpu.get(gpu.index) || [];
-      const eff = classifyGpuEfficiency(gpu, { gpuPids, hostCpu: statHost.cpu });
+      const activeElapsedSec = maxElapsedByGpu.get(gpu.index) || 0;
+      const eff = classifyGpuEfficiency(gpu, {
+        gpuPids,
+        hostCpu: statHost.cpu,
+        activeElapsedSec,
+        windowSec: effectiveWindowSec,
+      });
       return {
         index: gpu.index,
         name: gpu.name,
@@ -208,9 +293,11 @@ export function diagnoseClusterCompute(
         memoryTotalMiB: gpu.memoryTotal,
         vramCurrentPct: gpu.vramPercent,
         vramAvgPct: gpu.vramAvg,
+        vramEffectiveAvgPct: eff.effectiveVramAvg,
         vramPeakPct: gpu.vramPeak,
         gpuUtilCurrentPct: gpu.utilization,
         gpuUtilAvgPct: gpu.gpuUtilAvg,
+        gpuUtilEffectiveAvgPct: eff.effectiveUtilAvg,
         gpuUtilPeakPct: gpu.gpuUtilPeak,
         memUtilAvgPct: gpu.memUtilAvg,
         samples: gpu.samples,
@@ -233,7 +320,12 @@ export function diagnoseClusterCompute(
       .filter((g) => g.state === "underutilized_compute" || g.state === "vram_hoarding_idle_compute")
       .map((g) => g.index);
     const healthyIndices = classifiedGpus
-      .filter((g) => g.state === "healthy_active" || g.state === "well_saturated")
+      .filter(
+        (g) =>
+          g.state === "healthy_active" ||
+          g.state === "well_saturated" ||
+          g.state === "warming_up",
+      )
       .map((g) => g.index);
 
     totalGpus += classifiedGpus.length;
@@ -317,11 +409,21 @@ export function diagnoseClusterCompute(
       const elapsedSec = Number(wl?.elapsedSeconds ?? 0);
       const avgUtil =
         occupied.length > 0
-          ? round1(occupied.reduce((acc, g) => acc + Number(g.gpuUtilAvgPct ?? 0), 0) / occupied.length)
+          ? round1(
+              occupied.reduce(
+                (acc, g) => acc + Number(g.gpuUtilEffectiveAvgPct ?? g.gpuUtilAvgPct ?? 0),
+                0,
+              ) / occupied.length,
+            )
           : null;
       const avgVramPct =
         occupied.length > 0
-          ? round1(occupied.reduce((acc, g) => acc + Number(g.vramAvgPct ?? 0), 0) / occupied.length)
+          ? round1(
+              occupied.reduce(
+                (acc, g) => acc + Number(g.vramEffectiveAvgPct ?? g.vramAvgPct ?? 0),
+                0,
+              ) / occupied.length,
+            )
           : null;
       const avgHeadroom =
         occupied.length > 0

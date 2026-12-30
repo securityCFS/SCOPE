@@ -106,6 +106,44 @@ test("classifyGpuEfficiency distinguishes truly idle, transient checkpoint pause
   assert.equal(underBatched.state, "underutilized_compute");
   assert.equal(underBatched.bottleneck, "underbatched_low_occupancy");
   assert.ok(underBatched.headroomFactor >= 4.5);
+
+  // Empty GPU (0 PIDs, 0 MiB VRAM, 0% current & <5% avg compute) after an older job exited 50m ago -> truly_idle (not transient_pause)
+  const exitedPriorJob = classifyGpuEfficiency(
+    {
+      index: 4,
+      memoryUsed: 0,
+      memoryTotal: 81920,
+      vramPercent: 0,
+      vramAvg: 13.3,
+      vramPeak: 68,
+      utilization: 0,
+      gpuUtilAvg: 0.9,
+      gpuUtilPeak: 53,
+      memUtilAvg: 0.3,
+    },
+    { gpuPids: [] },
+  );
+  assert.equal(exitedPriorJob.state, "truly_idle");
+  assert.equal(exitedPriorJob.allocatable, true);
+
+  // Newly-launched 7-minute job running at 98% compute / 72% VRAM inside a 60-minute window (raw 1h avg 8%) -> duty-adjusted healthy!
+  const freshHighUtilJob = classifyGpuEfficiency(
+    {
+      index: 5,
+      memoryUsed: 59000,
+      memoryTotal: 81920,
+      vramPercent: 72,
+      vramAvg: 24.2,
+      vramPeak: 72,
+      utilization: 98,
+      gpuUtilAvg: 8.5,
+      gpuUtilPeak: 98,
+      memUtilAvg: 11,
+    },
+    { gpuPids: [2943392], activeElapsedSec: 414, windowSec: 3600 },
+  );
+  assert.equal(freshHighUtilJob.state, "well_saturated");
+  assert.equal(freshHighUtilJob.bottleneck, null);
 });
 
 test("diagnoseClusterCompute ranks idle nodes, protects transient-pause nodes, and audits low-utilization workloads", () => {
