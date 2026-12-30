@@ -183,10 +183,10 @@ def sample_local_node(sample_sec=8.0, interval_sec=2.0):
         total_mib = g["total"]
         headroom = round1(max(1.0, (total_mib * 0.82) / max(used_mib, 512))) if total_mib > 0 and used_mib > 0 else None
 
-        if (not pids or used_mib < 512) and v_cur < 5 and v_avg < 5 and u_cur < 5 and u_avg < 5 and u_peak < 15:
+        if ((not pids and used_mib < 512 and v_cur < 5 and u_cur < 5 and u_avg < 5) or (used_mib < 512 and v_cur < 5 and v_avg < 5 and u_cur < 5 and u_avg < 5 and u_peak < 15)):
             state, bottleneck, alloc = "truly_idle", None, True
             idle_indices.append(idx)
-        elif (v_cur >= 10 or v_avg >= 10 or used_mib >= 1536) and u_avg < 10 and u_peak < 25:
+        elif (v_cur >= 10 or v_avg >= 10 or used_mib >= 2048) and u_avg < 10 and u_peak < 25:
             state, bottleneck, alloc = "vram_hoarding_idle_compute", "stalled_or_sequential_low_compute", False
             under_indices.append(idx)
             alerts.append({
@@ -242,6 +242,10 @@ def sample_local_node(sample_sec=8.0, interval_sec=2.0):
             "suggestedCudaVisibleDevices": ",".join(str(i) for i in idle_indices),
             "perGpuVramMiB": first_idle["memoryTotalMiB"],
             "totalFreeIdleVramMiB": len(idle_indices) * first_idle["memoryTotalMiB"],
+            "transientPauseGpuIndices": [],
+            "hostCpuAvgPct": cpu_avg,
+            "hostCpuCores": cores,
+            "hostRamFreeMiB": max(0, ram_total - ram_used) if (ram_total is not None and ram_used is not None) else None,
             "fullNodeIdle": len(idle_indices) == len(classified),
         })
 
@@ -313,7 +317,7 @@ def render_markdown(data):
         for r in recs:
             tag = " *(Full Node)*" if r.get("fullNodeIdle") else ""
             lines.append(
-                f"| `{r['host']}`{tag} | {r.get('gpuModel')} | {r['trulyIdleGpuCount']} / {r['totalGpuCount']} | `{r['suggestedCudaVisibleDevices']}` | {r.get('perGpuVramMiB')} MiB | {r.get('hostCpuAvgPct')}% |"
+                f"| `{r['host']}`{tag} | {r.get('gpuModel')} | {r['trulyIdleGpuCount']} / {r['totalGpuCount']} | `{r['suggestedCudaVisibleDevices']}` | {r.get('perGpuVramMiB')} MiB | {fmt_pct(r.get('hostCpuAvgPct'))} |"
             )
 
     alerts = data.get("alerts") or []
