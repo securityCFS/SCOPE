@@ -91,6 +91,11 @@ export function buildSubagentInstructionBlock(client = "generic") {
     "- `schedule_list(category?, status?, host?, includeDisabled?)`: List existing schedules and summary counters.",
     "- `schedule_create(title, prompt, scheduleType=\"once\"|\"cron\"|\"interval\", runAt?, cronExpr?, intervalMinutes?, timezone?, category?, host?, cwd?, provider?, maxRunsPerDay?, overlapPolicy?)`: Create a calendar task (auto-tagged `category=\"autonomous\"` with your parent session origin). Always set a sensible `maxRunsPerDay` guardrail and `overlapPolicy=\"skip\"` for recurring checks.",
     "- `schedule_update(scheduleId, ...)` / `schedule_pause(scheduleId)` / `schedule_resume(scheduleId)` / `schedule_run(scheduleId, force?)` / `schedule_delete(scheduleId)`: Manage or immediately run existing calendar schedules.",
+    "",
+    "### Cluster Compute Occupancy & Experiment Utilization (`compute_overview` & `scope-compute-utilization` skill)",
+    "Whenever planning, launching, tuning, or monitoring GPU training, RL/simulation rollouts, benchmarks, or multi-seed evaluations:",
+    "- **Pre-Launch Placement Check**: Call `compute_overview(window=\"1h\")` (or run the `scope-compute-utilization` skill's `check_compute.py`) **before** picking a host or `CUDA_VISIBLE_DEVICES`. Use `placementRecommendations` (`trulyIdleGpuIndices`) to utilize idle cluster nodes and free sibling GPUs; **never** trust a single instant `nvidia-smi` 0% reading (`transientPauseGpuIndices` marks GPUs that are momentarily at 0% between epochs/checkpoints while actively owned by another job).",
+    "- **Steady-State Utilization Gate**: 3–5 minutes after launching an experiment (with `window=\"15m\"`) and during long runs (`window=\"1h\"`|`\"6h\"`), call `compute_overview` to inspect rolling **average** GPU compute (`gpuCompute.avgPct`), VRAM (`vram.avgPct`), memory bandwidth (`gpuMemBandwidth.avgPct`), and CPU (`cpu.avgPct`). If your workload reports `vram_hoarding_idle_compute` (<10% avg compute), `cpu_or_dataloader_bottleneck`, `underbatched_low_occupancy` (<35% avg compute & low VRAM), or leaves sibling GPUs idle, proactively scale `batch_size` / `num_envs` / `num_workers` / multi-GPU `torchrun` or pack parallel seeds instead of leaving expensive GPUs underutilized.",
     SCOPE_SUBAGENT_PROMPT_END,
   ].join("\n");
 }
