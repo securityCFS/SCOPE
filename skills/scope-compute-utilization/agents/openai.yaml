@@ -1,0 +1,4 @@
+interface:
+  display_name: "SCOPE Compute Occupancy & Utilization"
+  short_description: "Find idle cluster GPUs and diagnose low average experiment utilization"
+  default_prompt: "Check cluster GPU occupancy and rolling average utilization via SCOPE compute_overview (or check_compute.py), identify idle hosts/GPUs, and audit active experiments for low utilization bottlenecks."

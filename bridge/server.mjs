@@ -119,6 +119,7 @@ import {
   summarizeResourceStats,
   updateResourceStatsHistory,
 } from "./resource-stats.mjs";
+import { diagnoseClusterCompute } from "./compute-diagnostics.mjs";
 import {
   createEmailNotifier,
   dlcAlertEmailEvent,
@@ -4017,6 +4018,18 @@ const handleSystem = systemRoutes(() => ({
       peerFederation.decorateHosts(snapshot.hosts),
       { window, maxPoints },
     ),
+  getComputeDiagnostics: ({ window = "1h", host = "", cwd = "", onlyActionable = false } = {}) => {
+    const decorated = peerFederation.decorateHosts(snapshot.hosts);
+    const summary = summarizeResourceStats(resourceStatsHistory, decorated, {
+      window,
+      maxPoints: 24,
+    });
+    return diagnoseClusterCompute(summary, decorated, {
+      host,
+      cwd,
+      onlyActionable,
+    });
+  },
   getUpdateBootInfo: () => updateService.bootInfo(),
   historicalAgent,
   historicalSessions,

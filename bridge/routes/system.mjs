@@ -18,6 +18,7 @@ export function systemRoutes(context) {
       enrichAgentRelations,
       getSnapshot,
       getResourceStatsSummary = null,
+      getComputeDiagnostics = null,
       getUpdateBootInfo = null,
       historicalAgent,
       historicalSessions,
@@ -92,6 +93,27 @@ export function systemRoutes(context) {
         : snap;
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       response.end(JSON.stringify(payload));
+      return true;
+    }
+
+    if (url.pathname === "/api/resource-stats/diagnose" && _request.method === "GET") {
+      const windowParam = url.searchParams.get("window") || "1h";
+      const hostParam = url.searchParams.get("host") || url.searchParams.get("hosts") || "";
+      const cwdParam = url.searchParams.get("cwd") || "";
+      const onlyActionable = url.searchParams.get("onlyActionable") === "1";
+      response.setHeader("Cache-Control", "no-store");
+      jsonResponse(
+        response,
+        200,
+        typeof getComputeDiagnostics === "function"
+          ? getComputeDiagnostics({
+              window: windowParam,
+              host: hostParam,
+              cwd: cwdParam,
+              onlyActionable,
+            })
+          : { ok: false, error: "Compute diagnostics unavailable" },
+      );
       return true;
     }
 

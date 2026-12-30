@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   SCOPE_SUBAGENT_PROMPT_BEGIN,
   SCOPE_SUBAGENT_PROMPT_END,
@@ -401,6 +402,33 @@ export function inspectLocalPcClis({
   };
 }
 
+const BUNDLED_SKILLS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "skills",
+);
+
+export function seedBundledScopeSkills(homeDir, bundledDir = BUNDLED_SKILLS_DIR) {
+  if (!existsSync(bundledDir)) return [];
+  const canonicalDir = path.join(homeDir, ".agents", "skills");
+  mkdirSync(canonicalDir, { recursive: true });
+  const seeded = [];
+  for (const entry of readdirSync(bundledDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const srcDir = path.join(bundledDir, entry.name);
+    if (!existsSync(path.join(srcDir, "SKILL.md"))) continue;
+    const destDir = path.join(canonicalDir, entry.name);
+    try {
+      cpSync(srcDir, destDir, { recursive: true, force: true });
+      seeded.push(entry.name);
+    } catch {
+      /* ignore read-only or custom symlinked destination */
+    }
+  }
+  return seeded;
+}
+
 function mirrorCanonicalSkills(homeDir, platform = process.platform) {
   const canonicalDir = path.join(homeDir, ".agents", "skills");
   const targetRoots = [
@@ -458,6 +486,7 @@ export async function unifyLocalPcClis({
     operatorName,
     includeGeminiCli: true,
   });
+  const seededSkills = seedBundledScopeSkills(homeDir);
   const mirroredSkills = mirrorCanonicalSkills(homeDir, platform);
   const status = inspectLocalPcClis({
     homeDir,
@@ -472,6 +501,7 @@ export async function unifyLocalPcClis({
     syncedAt: new Date().toISOString(),
     mcpSync,
     protocolSync,
+    seededSkills,
     mirroredSkills,
   };
 }

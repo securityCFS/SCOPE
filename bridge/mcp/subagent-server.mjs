@@ -583,6 +583,37 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "compute_overview",
+    description:
+      "Inspect cluster-wide and per-host GPU/CPU/VRAM occupancy, rolling average utilization (15m/1h/6h/24h), truly idle GPU placement recommendations, and low-utilization experiment bottlenecks. " +
+      "ALWAYS call this BEFORE launching GPU training/eval/simulation jobs (to discover idle cluster hosts and free CUDA_VISIBLE_DEVICES without mistaking momentary checkpoint pauses for idle GPUs) " +
+      "and AFTER an experiment reaches steady state (to audit whether average GPU compute or VRAM utilization is abnormally low due to small batch/num_envs, CPU DataLoader bottlenecks, idle sibling GPUs, or hung VRAM-hoarding processes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        window: {
+          type: "string",
+          enum: ["15m", "1h", "6h", "24h"],
+          default: "1h",
+          description: "Rolling time window for average/peak GPU compute, memory-bus, VRAM, and CPU statistics ('15m' for fresh launches, '1h' default, '6h'/'24h' for long runs).",
+        },
+        host: {
+          type: "string",
+          description: "Optional host alias or comma-separated aliases to inspect in detail (omit to inspect all online hosts; cluster-wide placementRecommendations are always returned).",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional experiment directory path (defaults to current session cwd) to highlight matchingWorkloads for your project.",
+        },
+        onlyActionable: {
+          type: "boolean",
+          default: false,
+          description: "When true, filters detailed host cards down to idle, partially idle, or underutilized hosts/workloads.",
+        },
+      },
+    },
+  },
 ];
 
 function realHome(env = process.env) {
@@ -948,6 +979,16 @@ export function createMcpHandler({
       if (!id) throw new Error("scheduleId is required");
       return bridgeApi("DELETE", `/api/schedules/${id}`);
     }
+    if (name === "compute_overview") {
+      const qs = new URLSearchParams();
+      qs.set("window", String(args.window || "1h"));
+      if (args.host) qs.set("host", String(args.host));
+      const effectiveCwd =
+        args.cwd !== undefined ? String(args.cwd) : ctx.parentCwd || "";
+      if (effectiveCwd) qs.set("cwd", effectiveCwd);
+      if (args.onlyActionable) qs.set("onlyActionable", "1");
+      return bridgeApi("GET", `/api/resource-stats/diagnose?${qs.toString()}`);
+    }
     throw new Error(`Unknown tool: ${name}`);
   }
 
@@ -970,7 +1011,8 @@ export function createMcpHandler({
           instructions:
             "Use subagent_spawn to delegate work to Codex (GPT), Claude Code, or Antigravity (Gemini) subagents managed by SCOPE (prefer isolation='readonly' for audits and 'worktree' for code edits). " +
             "Use peer_list, peer_peek, peer_ask, and peer_reply to coordinate with other live or same-directory resident/recent sessions across Claude, Codex, and Antigravity (always prefer zero-disturbance peer_peek before peer_ask, and reply promptly with peer_reply when receiving a [SCOPE 跨会话协调询问] inquiry). " +
-            "Use schedule_list, schedule_create, schedule_update, schedule_pause, schedule_resume, schedule_run, and schedule_delete to manage autonomous recurring, cron, or one-shot calendar tasks in SCOPE.",
+            "Use schedule_list, schedule_create, schedule_update, schedule_pause, schedule_resume, schedule_run, and schedule_delete to manage autonomous recurring, cron, or one-shot calendar tasks in SCOPE. " +
+            "Use compute_overview before launching GPU training/eval/simulation jobs to select idle hosts/GPUs and after steady-state startup to audit rolling average GPU compute/VRAM/CPU utilization and fix low-utilization bottlenecks.",
         },
       };
     }
