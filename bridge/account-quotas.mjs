@@ -19,12 +19,12 @@ const PROVIDER_QUOTA_CACHE_TTL_MS = Math.max(
   Number(process.env.SCOPE_PROVIDER_QUOTA_TTL_MS || 5 * 60_000),
 );
 const PROVIDER_ERROR_CACHE_TTL_MS = 15_000;
-const PROVIDER_PROBE_TIMEOUT_MS = 25_000;
+const PROVIDER_PROBE_TIMEOUT_MS = 45_000;
 // Reserve time for SSH startup, process cleanup and returning the JSON result.
 const PROVIDER_CLI_BUDGET_SECONDS = (PROVIDER_PROBE_TIMEOUT_MS - 7_000) / 1000;
 
 export const PROVIDER_AUTH_PROBE_PY = `
-import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
+import base64, concurrent.futures, datetime, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, time
 
 cfg = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "=="))
 home = pathlib.Path.home()
@@ -217,74 +217,26 @@ def parse_claude_usage_text(text):
             groups.append({"name": name, "primary": None, "secondary": win})
     return primary, secondary, groups
 
-def _build_claude_usage_overlay():
-    # On Linux, Claude Code /usage scans every JSONL transcript under
-    # $CLAUDE_CONFIG_DIR/projects/ to build local usage tips, which can take
-    # 30-50s on active hosts and exhaust our probe timeout. Overlaying an empty
-    # projects/ directory lets the unmodified Claude CLI fetch subscription
-    # quota in a few seconds without ever reading any config or auth files.
-    # Skip on macOS because Keychain service names hash CLAUDE_CONFIG_DIR.
-    if os.name != "posix" or sys.platform == "darwin":
-        return None, None
-    if getattr(subprocess.run, "__module__", "") != "subprocess":
-        return None, None
-    real_dir = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or (home / ".claude"))
-    if not real_dir.is_dir() or not (real_dir / "projects").is_dir():
-        return None, None
-    try:
-        tmp = tempfile.TemporaryDirectory(prefix="scope-claude-usage-")
-        tdir = pathlib.Path(tmp.name)
-        (tdir / "projects").mkdir(mode=0o700)
-        for entry in real_dir.iterdir():
-            if entry.name == "projects":
-                continue
-            try:
-                os.symlink(entry, tdir / entry.name)
-            except OSError:
-                pass
-        env = dict(os.environ)
-        env["CLAUDE_CONFIG_DIR"] = str(tdir)
-        return tmp, env
-    except Exception:
-        return None, None
-
 def run_claude_usage(exe):
     # Ask the unmodified Claude Code binary for its own /usage report. It is a
     # local slash command (zero tokens); SCOPE never reads Claude credentials.
+    # Always run against the real CLAUDE_CONFIG_DIR (~/.claude): pointing
+    # CLAUDE_CONFIG_DIR at a temporary symlink overlay breaks Claude Code's
+    # atomic temp+rename OAuth token persistence (destroying rotated single-use
+    # refresh tokens on temp cleanup), bypasses ~/.claude/.oauth_refresh.lock,
+    # and pollutes ~/.claude/backups/ with dummy .claude.json backups.
     base = [exe, "-p", "/usage", "--output-format", "json"]
     hardening = ["--no-session-persistence", "--strict-mcp-config"]
-    tmp, overlay_env = _build_claude_usage_overlay()
     proc = None
-    try:
-        for argv in (base + hardening, base):
-            proc = run_cli(
-                argv,
-                timeout=cli_timeout(25),
-                cwd=str(home),
-                env=overlay_env,
-            )
-            err = (proc.stderr or "").lower()
-            if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
-                break
-        if overlay_env is not None and proc is not None and proc.returncode == 0:
-            parsed = parse_json_object((proc.stdout or "").strip())
-            res_text = str(parsed.get("result") or "") if isinstance(parsed, dict) else ""
-            if "estimated cost:" in res_text.lower() and not any(parse_claude_usage_text(res_text)):
-                for argv in (base + hardening, base):
-                    proc = run_cli(
-                        argv,
-                        timeout=cli_timeout(25),
-                        cwd=str(home),
-                    )
-                    err = (proc.stderr or "").lower()
-                    if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
-                        break
-    finally:
-        if tmp is not None:
-            try:
-                tmp.cleanup()
-            except Exception:
-                pass
+    for argv in (base + hardening, base):
+        proc = run_cli(
+            argv,
+            timeout=cli_timeout(35),
+            cwd=str(home),
+        )
+        err = (proc.stderr or "").lower()
+        if proc.returncode == 0 or not ("unknown option" in err or "unknown argument" in err):
+            break
     return proc
 
 def classify_claude_usage_error(text):

@@ -638,7 +638,7 @@ def fake_run(argv, **kwargs):
 subprocess.run = fake_run
 ${PROVIDER_AUTH_PROBE_PY}
 assert len(timeouts) == 3 and timeouts[0] == 8, timeouts
-assert 0 < timeouts[2] == timeouts[1] - 5 and 6 + timeouts[1] < 25, timeouts
+assert 0 < timeouts[2] == timeouts[1] - 5 and 6 + timeouts[1] < 45, timeouts
 `,
     encoding: "utf8",
     env: { ...process.env, PYTHONIOENCODING: "utf-8" },
@@ -765,14 +765,18 @@ ${PROVIDER_AUTH_PROBE_PY}
   assert.doesNotMatch(result.stdout, /private=1|test-only/);
 });
 
-test("Claude /usage parser handles year-qualified reset dates and skips huge Linux projects dir via empty overlay", { skip: process.platform === "win32" }, async (t) => {
-  const home = await mkdtemp(path.join(tmpdir(), "scope-claude-overlay-"));
+test("Claude /usage parser handles year-qualified reset dates and preserves real CLAUDE_CONFIG_DIR for atomic OAuth refresh persistence", { skip: process.platform === "win32" }, async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "scope-claude-real-config-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const claudeDir = path.join(home, ".claude");
   const projectsDir = path.join(claudeDir, "projects");
   await mkdir(projectsDir, { recursive: true });
-  await writeFile(path.join(projectsDir, "huge-session.jsonl"), "should-not-be-scanned\n");
+  await writeFile(path.join(projectsDir, "session.jsonl"), "transcript\n");
   await writeFile(path.join(claudeDir, "settings.json"), '{"model":"opus"}');
+  const credFile = path.join(claudeDir, ".credentials.json");
+  await writeFile(credFile, JSON.stringify({
+    claudeAiOauth: { accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 },
+  }), { mode: 0o600 });
 
   const markerFile = path.join(home, "seen-config-dir.txt");
   const pyHelper = path.join(home, "fake_claude.py");
@@ -788,10 +792,13 @@ test("Claude /usage parser handles year-qualified reset dates and skips huge Lin
     "if 'auth' in args and 'status' in args:",
     '    print(json.dumps({"loggedIn": True, "email": "dev@example.com", "authMethod": "claude.ai", "subscriptionType": "max", "planTier": "max_20x"}))',
     "elif '/usage' in args:",
-    `    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")`,
-    `    proj_entries = os.listdir(os.path.join(cfg_dir, "projects")) if cfg_dir and os.path.isdir(os.path.join(cfg_dir, "projects")) else ["REAL_DIR"]`,
-    `    settings_ok = bool(cfg_dir and os.path.isfile(os.path.join(cfg_dir, "settings.json")))`,
-    `    pathlib.Path(${JSON.stringify(markerFile)}).write_text(json.dumps({"cfgDir": cfg_dir, "projEntries": proj_entries, "settingsOk": settings_ok}))`,
+    '    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")',
+    '    effective_dir = pathlib.Path(cfg_dir) if cfg_dir else (pathlib.Path.home() / ".claude")',
+    '    # Simulate Claude Code atomic temp+rename OAuth token rotation during /usage',
+    '    tmp_cred = effective_dir / ".credentials.json.tmp"',
+    '    tmp_cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "rotated-access", "refreshToken": "rotated-refresh", "expiresAt": 9999999999999}}))',
+    '    os.replace(tmp_cred, effective_dir / ".credentials.json")',
+    `    pathlib.Path(${JSON.stringify(markerFile)}).write_text(json.dumps({"cfgDir": cfg_dir}))`,
     `    print(json.dumps({"is_error": False, "result": ${JSON.stringify(usageText)}}))`,
   ].join("\n"));
   const claudeExe = path.join(home, "fake-claude");
@@ -821,10 +828,12 @@ test("Claude /usage parser handles year-qualified reset dates and skips huge Lin
   assert.equal(status.claude?.quota?.groups?.[1]?.secondary?.usedPercent, 3);
   assert.equal(status.claude?.quota?.groups?.[1]?.secondary?.resetsAt, Math.floor(Date.UTC(2027, 0, 3, 18, 0, 0) / 1000));
 
-  if (process.platform === "linux") {
-    const seen = JSON.parse(await readFile(markerFile, "utf8"));
-    assert.ok(seen.cfgDir && seen.cfgDir !== claudeDir, "Linux /usage should run with isolated overlay CLAUDE_CONFIG_DIR");
-    assert.deepEqual(seen.projEntries, [], "overlay projects/ directory must be empty");
-    assert.equal(seen.settingsOk, true, "non-projects files must remain visible via symlinks");
-  }
+  const seen = JSON.parse(await readFile(markerFile, "utf8"));
+  assert.equal(seen.cfgDir, "", "must not override CLAUDE_CONFIG_DIR with a disposable symlink overlay");
+  const persisted = JSON.parse(await readFile(credFile, "utf8"));
+  assert.equal(
+    persisted.claudeAiOauth?.refreshToken,
+    "rotated-refresh",
+    "atomic OAuth token rotation during /usage must persist to real ~/.claude/.credentials.json",
+  );
 });
